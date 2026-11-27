@@ -134,4 +134,13 @@ bool brcmf_feat_is_enabled(struct brcmf_if *ifp, enum brcmf_feat_id id);
 bool brcmf_feat_is_quirk_enabled(struct brcmf_if *ifp,
 				 enum brcmf_feat_quirk quirk);
 
+/**
+ * brcmf_feat_6g_sae_board() - query whether 6 GHz and external SAE are used.
+ *
+ * @drvr: driver instance.
+ *
+ * Return: true on the one board these have run on; otherwise false.
+ */
+bool brcmf_feat_6g_sae_board(struct brcmf_pub *drvr);
+
 #endif /* _BRCMF_FEATURE_H */

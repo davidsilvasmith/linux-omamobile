@@ -5,6 +5,7 @@
 
 #include <linux/netdevice.h>
 #include <linux/module.h>
+#include <linux/of.h>
 
 #include <brcm_hw_ids.h>
 #include <brcmu_wifi.h>
@@ -443,4 +444,15 @@ bool brcmf_feat_is_quirk_enabled(struct brcmf_if *ifp,
 				 enum brcmf_feat_quirk quirk)
 {
 	return (ifp->drvr->chip_quirks & BIT(quirk));
+}
+
+bool brcmf_feat_6g_sae_board(struct brcmf_pub *drvr)
+{
+	/*
+	 * 6 GHz and external SAE have run on the Pixel 10a's BCM4383 only.
+	 * Other boards with this chip (the Pixel 9a and 8a among them) keep
+	 * 2.4 and 5 GHz and the firmware's own SAE until they have run it.
+	 */
+	return drvr->bus_if->chip == BRCM_CC_4383_CHIP_ID &&
+	       of_machine_is_compatible("google,zumapro-stallion");
 }
