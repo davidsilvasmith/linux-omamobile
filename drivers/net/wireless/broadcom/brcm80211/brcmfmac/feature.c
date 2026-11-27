@@ -46,6 +46,7 @@ static const struct brcmf_feat_fwcap brcmf_fwcap_map[] = {
 	{ BRCMF_FEAT_SAE, "sae " },
 	{ BRCMF_FEAT_FWAUTH, "idauth" },
 	{ BRCMF_FEAT_SAE_EXT, "sae_ext" },
+	{ BRCMF_FEAT_SAE_EXT, "extsae" },
 	{ BRCMF_FEAT_HOST_SFHLLC, "host_sfhllc" },
 };
 
@@ -261,6 +262,10 @@ static void brcmf_feat_firmware_capabilities(struct brcmf_if *ifp)
 	brcmf_dbg(INFO, "[ %s]\n", caps);
 
 	for (i = 0; i < ARRAY_SIZE(brcmf_fwcap_map); i++) {
+		/* External SAE through the wcc events: see the board check */
+		if (!strcmp(brcmf_fwcap_map[i].fwcap_id, "extsae") &&
+		    !brcmf_feat_6g_sae_board(drvr))
+			continue;
 		if (strnstr(caps, brcmf_fwcap_map[i].fwcap_id, sizeof(caps))) {
 			id = brcmf_fwcap_map[i].feature;
 			brcmf_dbg(INFO, "enabling feature: %s\n",
@@ -439,6 +444,7 @@ bool brcmf_feat_is_enabled(struct brcmf_if *ifp, enum brcmf_feat_id id)
 {
 	return (ifp->drvr->feat_flags & BIT(id));
 }
+BRCMF_EXPORT_SYMBOL_GPL(brcmf_feat_is_enabled);
 
 bool brcmf_feat_is_quirk_enabled(struct brcmf_if *ifp,
 				 enum brcmf_feat_quirk quirk)
@@ -456,3 +462,4 @@ bool brcmf_feat_6g_sae_board(struct brcmf_pub *drvr)
 	return drvr->bus_if->chip == BRCM_CC_4383_CHIP_ID &&
 	       of_machine_is_compatible("google,zumapro-stallion");
 }
+BRCMF_EXPORT_SYMBOL_GPL(brcmf_feat_6g_sae_board);
