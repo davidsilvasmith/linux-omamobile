@@ -18,6 +18,12 @@
  * of full. The guard's settings never outlive it: turning it off, unbinding
  * and shutdown put back the float voltage and current found when it started.
  *
+ * With follow_source=1 the input current limit follows what the Type-C
+ * port's source advertises (the tcpm-source power supply), so a charger that
+ * offers more than the 500 mA the charger is found with is used. A source
+ * that advertises nothing (Type-C default power) gets the limit found, and
+ * so does the charger at unbind and shutdown.
+ *
  * Register fields from Google's driver (google-modules/bms at 183509aff980:
  * max77779_charger.c, GPL, and max77779_v20240115_regs.h).
  */
@@ -58,6 +64,9 @@
 #define  MAX77779_CHG_CV_PRM		GENMASK(5, 0)
 #define MAX77779_CHG_CNFG_09		0xc5
 #define  MAX77779_CHGIN_ILIM		GENMASK(6, 0)
+#define  MAX77779_CHGIN_ILIM_100MA	0x03
+#define  MAX77779_CHGIN_ILIM_MAX	0x7f
+#define  MAX77779_NO_AUTOIBUS		BIT(7)
 
 #define MAX77779_POLL_MS		10000
 /*
@@ -84,6 +93,18 @@ MODULE_PARM_DESC(temp_guard,
 static char guard_psy[32] = "max77779-battery";
 module_param_string(guard_psy, guard_psy, sizeof(guard_psy), 0444);
 MODULE_PARM_DESC(guard_psy, "Battery power supply whose temp and voltage_now the guard reads");
+
+/*
+ * Follow the Type-C source's advertised current. Off by default.
+ */
+static bool follow_source;
+module_param(follow_source, bool, 0444);
+MODULE_PARM_DESC(follow_source,
+		 "Set the input current limit to what the Type-C source advertises (the tcpm-source power supply), at most 3 A; a source that advertises no current keeps the limit the charger was found with. Default off.");
+
+#define SOURCE_PSY_PREFIX		"tcpm-source"
+#define SOURCE_ILIM_MAX_UA		3000000
+#define SOURCE_RETRY_MS			2000
 
 #define GUARD_PERIOD_MS			30000
 #define GUARD_RETRY_MS			2000	/* while there is no reading */
@@ -158,6 +179,12 @@ struct max77779_charger {
 	struct power_supply *psy;
 	struct delayed_work poll;
 	struct delayed_work guard_work;
+	struct delayed_work source_work;
+	struct notifier_block nb;
+	char source_psy[32];
+	bool source_active;
+	unsigned int found_cnfg_09;	/* when the source was first followed */
+	unsigned int source_ua;		/* the limit last set, 0 for the one found */
 	const struct max77779_guard_table *guard_table;
 	/* serialises the mode changes */
 	struct mutex lock;
@@ -188,7 +215,7 @@ static bool max77779_charger_readable(struct device *dev, unsigned int reg)
 static bool max77779_charger_writeable(struct device *dev, unsigned int reg)
 {
 	return reg == MAX77779_CHG_CNFG_00 || reg == MAX77779_CHG_CNFG_02 ||
-	       reg == MAX77779_CHG_CNFG_04;
+	       reg == MAX77779_CHG_CNFG_04 || reg == MAX77779_CHG_CNFG_09;
 }
 
 #define MAX77779_CHARGER_REGMAP_CONFIG(_reg_bits) {	\
@@ -209,8 +236,8 @@ const struct regmap_config max77779_charger_spmi_regmap =
 EXPORT_SYMBOL_GPL(max77779_charger_spmi_regmap);
 
 /*
- * CHG_CNFG_00, 02 and 04 are not behind CHGPROT (unlike CNFG_01, 03, 07-08
- * and 13 on).
+ * CHG_CNFG_00, 02, 04 and 09 are not behind CHGPROT (unlike CNFG_01, 03,
+ * 07-08 and 13 on).
  */
 static int max77779_charger_set_mode(struct max77779_charger *chg,
 				     unsigned int mode)
@@ -273,6 +300,37 @@ static int max77779_charger_cc_to_ua(unsigned int cc)
 	if (cc >= MAX77779_CHGCC_4A)
 		return 4000000;
 	return 133000 + (cc - 2) * 66670;
+}
+
+/* CHGIN_ILIM: 0 off, 1-3 100 mA, then 125 mA in 25 mA steps up to 3.2 A */
+static int max77779_charger_ilim_to_ua(unsigned int ilim)
+{
+	if (!ilim)
+		return 0;
+	if (ilim <= MAX77779_CHGIN_ILIM_100MA)
+		return 100000;
+	return 125000 + (ilim - 4) * 25000;
+}
+
+/*
+ * Rounds down to the charger's steps. Google's driver turns the charger's
+ * own choice of the limit (AUTOIBUS) off with every limit it sets.
+ */
+static int max77779_charger_set_ilim(struct max77779_charger *chg, u32 ua)
+{
+	unsigned int ilim;
+
+	if (ua < 100000)
+		return -EINVAL;
+	if (ua < 125000)
+		ilim = MAX77779_CHGIN_ILIM_100MA;
+	else
+		ilim = min(4 + (ua - 125000) / 25000, MAX77779_CHGIN_ILIM_MAX);
+
+	return regmap_update_bits(chg->map, MAX77779_CHG_CNFG_09,
+				  MAX77779_NO_AUTOIBUS | MAX77779_CHGIN_ILIM,
+				  MAX77779_NO_AUTOIBUS |
+				  FIELD_PREP(MAX77779_CHGIN_ILIM, ilim));
 }
 
 /* Rounds down to the charger's 66.67 mA steps */
@@ -406,12 +464,10 @@ static int max77779_charger_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CHARGE_TYPE:
 		return max77779_charger_charge_type(chg, &val->intval);
 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
-		/* CHGIN_ILIM: 0 off, 1-3 100 mA, then 125 mA in 25 mA steps */
 		ret = regmap_read(chg->map, MAX77779_CHG_CNFG_09, &v);
 		if (ret)
 			return ret;
-		v = FIELD_GET(MAX77779_CHGIN_ILIM, v);
-		val->intval = !v ? 0 : v < 4 ? 100000 : 125000 + (v - 4) * 25000;
+		val->intval = max77779_charger_ilim_to_ua(FIELD_GET(MAX77779_CHGIN_ILIM, v));
 		return 0;
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
 		ret = regmap_read(chg->map, MAX77779_CHG_CNFG_02, &v);
@@ -906,14 +962,124 @@ out:
 			   msecs_to_jiffies(next_ms));
 }
 
+/* The input current limit as the charger was found, its own choice included */
+static void source_release(struct max77779_charger *chg)
+{
+	if (!chg->source_active)
+		return;
+
+	if (regmap_write(chg->map, MAX77779_CHG_CNFG_09, chg->found_cnfg_09))
+		dev_err(chg->dev, "failed to put the input current limit back\n");
+	chg->source_active = false;
+	chg->source_ua = 0;
+}
+
+static void max77779_charger_source(struct work_struct *work)
+{
+	struct max77779_charger *chg =
+		container_of(to_delayed_work(work), struct max77779_charger,
+			     source_work);
+	union power_supply_propval max = {}, online = {};
+	struct power_supply *psy;
+	unsigned int ua = 0;
+	int ret;
+
+	psy = power_supply_get_by_name(chg->source_psy);
+	if (!psy)
+		return;
+	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_CURRENT_MAX, &max);
+	if (!ret)
+		ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_ONLINE,
+						&online);
+	power_supply_put(psy);
+	if (ret)
+		goto retry;
+
+	if (online.intval && max.intval >= 100000)
+		ua = min(max.intval, SOURCE_ILIM_MAX_UA);
+	if (ua == chg->source_ua)
+		return;
+
+	if (!ua) {
+		source_release(chg);
+		dev_info(chg->dev,
+			 "the source advertises no current: input limit as found\n");
+		power_supply_changed(chg->psy);
+		return;
+	}
+
+	if (!chg->source_active) {
+		ret = regmap_read(chg->map, MAX77779_CHG_CNFG_09,
+				  &chg->found_cnfg_09);
+		if (ret)
+			goto retry;
+		chg->source_active = true;
+	}
+	ret = max77779_charger_set_ilim(chg, ua);
+	if (ret)
+		goto retry;
+	chg->source_ua = ua;
+	dev_info(chg->dev, "the source advertises %d uA: input limit %u uA\n",
+		 max.intval, ua);
+	power_supply_changed(chg->psy);
+	return;
+
+retry:
+	dev_err_ratelimited(chg->dev, "failed to follow the source: %d\n", ret);
+	queue_delayed_work(system_freezable_wq, &chg->source_work,
+			   msecs_to_jiffies(SOURCE_RETRY_MS));
+}
+
+static bool max77779_charger_is_source(struct power_supply *psy)
+{
+	return strstarts(psy->desc->name, SOURCE_PSY_PREFIX);
+}
+
+static int max77779_charger_psy_changed(struct notifier_block *nb,
+					unsigned long evt, void *data)
+{
+	struct max77779_charger *chg =
+		container_of(nb, struct max77779_charger, nb);
+	struct power_supply *psy = data;
+
+	if (evt != PSY_EVENT_PROP_CHANGED || !max77779_charger_is_source(psy))
+		return NOTIFY_OK;
+
+	/* One port, one source: its name never changes once it is known */
+	if (!chg->source_psy[0])
+		strscpy(chg->source_psy, psy->desc->name);
+	mod_delayed_work(system_freezable_wq, &chg->source_work, 0);
+
+	return NOTIFY_OK;
+}
+
+/* A source that is already there when the driver starts */
+static int max77779_charger_find_source(struct power_supply *psy, void *data)
+{
+	struct max77779_charger *chg = data;
+
+	if (!max77779_charger_is_source(psy))
+		return 0;
+	strscpy(chg->source_psy, psy->desc->name);
+	return 1;
+}
+
+static void max77779_charger_unreg_notifier(void *data)
+{
+	struct max77779_charger *chg = data;
+
+	power_supply_unreg_notifier(&chg->nb);
+}
+
 /*
  * Leave the charger charging under the settings it was found with. The
- * guard's work is stopped by now.
+ * guard's and the source's work is stopped by now.
  */
 static void max77779_charger_restore(void *data)
 {
 	struct max77779_charger *chg = data;
 
+	source_release(chg);
 	guard_release(chg);
 	if (chg->otg)
 		regulator_disable(chg->boost);
@@ -925,6 +1091,7 @@ static void max77779_charger_cancel_work(void *data)
 {
 	struct max77779_charger *chg = data;
 
+	cancel_delayed_work_sync(&chg->source_work);
 	cancel_delayed_work_sync(&chg->guard_work);
 	cancel_delayed_work_sync(&chg->poll);
 }
@@ -949,6 +1116,7 @@ int max77779_charger_probe(struct device *dev, struct regmap *map)
 	chg->last = ~0U;
 	INIT_DELAYED_WORK(&chg->poll, max77779_charger_poll);
 	INIT_DELAYED_WORK(&chg->guard_work, max77779_charger_guard);
+	INIT_DELAYED_WORK(&chg->source_work, max77779_charger_source);
 	for (i = 0; i < ARRAY_SIZE(max77779_guard_tables); i++)
 		if (of_machine_is_compatible(max77779_guard_tables[i].machine))
 			chg->guard_table = &max77779_guard_tables[i];
@@ -1026,6 +1194,22 @@ int max77779_charger_probe(struct device *dev, struct regmap *map)
 
 	queue_delayed_work(system_freezable_wq, &chg->poll, 0);
 	queue_delayed_work(system_freezable_wq, &chg->guard_work, 0);
+	if (!follow_source)
+		return 0;
+
+	/*
+	 * The notifier goes first on unwind, then the work it queues is
+	 * stopped. The power supply class is up: the supply above is in it.
+	 */
+	chg->nb.notifier_call = max77779_charger_psy_changed;
+	ret = power_supply_reg_notifier(&chg->nb);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to register the notifier\n");
+	ret = devm_add_action_or_reset(dev, max77779_charger_unreg_notifier, chg);
+	if (ret)
+		return ret;
+	if (power_supply_for_each_psy(chg, max77779_charger_find_source))
+		mod_delayed_work(system_freezable_wq, &chg->source_work, 0);
 	return 0;
 }
 EXPORT_SYMBOL_GPL(max77779_charger_probe);
@@ -1040,6 +1224,8 @@ void max77779_charger_shutdown(struct device *dev)
 
 	if (!chg)
 		return;
+	if (chg->nb.notifier_call)
+		power_supply_unreg_notifier(&chg->nb);
 	max77779_charger_cancel_work(chg);
 	max77779_charger_restore(chg);
 }
