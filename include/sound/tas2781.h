@@ -161,6 +161,8 @@ struct tasdevice {
 	short cur_conf;
 	bool is_loading;
 	bool is_loaderr;
+	/* TAS2572 TDM TX slots of the V, I and VBAT sense data; -1: unset */
+	short sense_slot[3];
 };
 
 struct cali_reg {

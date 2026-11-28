@@ -1895,6 +1895,91 @@ out:
 	release_firmware(fmw);
 }
 
+/*
+ * TAS2572: the TDM TX slots of the voltage, current and battery voltage
+ * sense data, in 8-bit units, each enabled by bit 6.
+ */
+#define TAS2572_VSNS_SLOT_REG	TASDEVICE_REG(0x0, 0x0, 0x0d)
+#define TAS2572_ISNS_SLOT_REG	TASDEVICE_REG(0x0, 0x0, 0x0e)
+#define TAS2572_VBAT_SLOT_REG	TASDEVICE_REG(0x0, 0x0, 0x0f)
+#define TAS2572_SLOT_EN		BIT(6)
+#define TAS2572_SLOT_MASK	GENMASK(5, 0)
+
+static const char * const tas2572_sense_slot_props[] = {
+	"ti,vmon-slot-no", "ti,imon-slot-no", "ti,vbat-slot-no",
+};
+
+static const unsigned int tas2572_sense_slot_regs[] = {
+	TAS2572_VSNS_SLOT_REG, TAS2572_ISNS_SLOT_REG, TAS2572_VBAT_SLOT_REG,
+};
+
+static void tasdevice_parse_sense_slots(struct tasdevice_priv *tas_priv)
+{
+	const char *prop;
+	int i, j;
+	u32 slot;
+
+	for (i = 0; i < tas_priv->ndev; i++)
+		for (j = 0; j < ARRAY_SIZE(tas2572_sense_slot_props); j++)
+			tas_priv->tasdevice[i].sense_slot[j] = -1;
+
+	for (j = 0; j < ARRAY_SIZE(tas2572_sense_slot_props); j++) {
+		prop = tas2572_sense_slot_props[j];
+		if (device_property_read_u32(tas_priv->dev, prop, &slot))
+			continue;
+		if (tas_priv->chip_id != TAS2572 || tas_priv->ndev != 1) {
+			dev_warn(tas_priv->dev,
+				 "%s is for a node with one TAS2572 only\n",
+				 prop);
+			continue;
+		}
+		if (slot > TAS2572_SLOT_MASK) {
+			dev_err(tas_priv->dev, "%s: slot %u too high\n", prop,
+				slot);
+			continue;
+		}
+		tas_priv->tasdevice[0].sense_slot[j] = slot;
+	}
+}
+
+/* Without its firmware, tasdevice_tuning_switch() applies no profile. */
+static bool tasdevice_fw_loaded(struct tasdevice_priv *tas_priv)
+{
+	return tas_priv->fw_state == TASDEVICE_RCA_FW_OK ||
+	       tas_priv->fw_state == TASDEVICE_DSP_FW_ALL_OK;
+}
+
+/*
+ * The register profiles also set the sense slots, and they are applied at
+ * every power-up. Where the board names the slots its host reads, set them
+ * after the profile: a host that protects the speaker from the sense data
+ * (Google's AoC on the Pixel 10a) otherwise reads the wrong slots and holds
+ * its output about 13 dB down.
+ */
+static void tasdevice_set_sense_slots(struct tasdevice_priv *tas_priv)
+{
+	const unsigned int mask = TAS2572_SLOT_EN | TAS2572_SLOT_MASK;
+	int i, j, slot, rc;
+
+	if (!tasdevice_fw_loaded(tas_priv))
+		return;
+
+	for (i = 0; i < tas_priv->ndev; i++) {
+		for (j = 0; j < ARRAY_SIZE(tas2572_sense_slot_regs); j++) {
+			slot = tas_priv->tasdevice[i].sense_slot[j];
+			if (slot < 0)
+				continue;
+			rc = tasdevice_dev_update_bits(tas_priv, i,
+						       tas2572_sense_slot_regs[j],
+						       mask, TAS2572_SLOT_EN | slot);
+			if (rc < 0)
+				dev_err(tas_priv->dev,
+					"dev %d: %s not set: %d\n", i,
+					tas2572_sense_slot_props[j], rc);
+		}
+	}
+}
+
 static int tasdevice_dapm_event(struct snd_soc_dapm_widget *w,
 			struct snd_kcontrol *kcontrol, int event)
 {
@@ -1906,6 +1991,8 @@ static int tasdevice_dapm_event(struct snd_soc_dapm_widget *w,
 	if (event == SND_SOC_DAPM_PRE_PMD)
 		state = 1;
 	tasdevice_tuning_switch(tas_priv, state, false);
+	if (!state)
+		tasdevice_set_sense_slots(tas_priv);
 
 	return 0;
 }
@@ -1921,6 +2008,8 @@ static int tasdevice_capture_dapm_event(struct snd_soc_dapm_widget *w,
 	if (event == SND_SOC_DAPM_PRE_PMD)
 		state = 1;
 	tasdevice_tuning_switch(tas_priv, state, true);
+	if (!state)
+		tasdevice_set_sense_slots(tas_priv);
 
 	return 0;
 }
@@ -2171,6 +2260,7 @@ static void tasdevice_parse_dt(struct tasdevice_priv *tas_priv)
 	tas_priv->ndev = ndev;
 	for (i = 0; i < ndev; i++)
 		tas_priv->tasdevice[i].dev_addr = dev_addrs[i];
+	tasdevice_parse_sense_slots(tas_priv);
 
 	tas_priv->reset = devm_gpiod_get_optional(&client->dev,
 			"reset", GPIOD_OUT_HIGH);
