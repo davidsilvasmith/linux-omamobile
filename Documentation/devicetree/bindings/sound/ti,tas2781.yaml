@@ -156,12 +156,43 @@ properties:
   '#sound-dai-cells':
     const: 0
 
+  ti,vmon-slot-no:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description:
+      TAS2572 with one device in reg only. The TDM TX time slot of its
+      voltage sense data, in 8-bit units. Set after the register profile at
+      every power-up, for a host that reads the sense data in fixed slots.
+    maximum: 63
+
+  ti,imon-slot-no:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description:
+      TAS2572 only. As ti,vmon-slot-no, for the current sense data.
+    maximum: 63
+
+  ti,vbat-slot-no:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description:
+      TAS2572 only. As ti,vmon-slot-no, for the battery voltage sense data.
+    maximum: 63
+
 required:
   - compatible
   - reg
 
 allOf:
   - $ref: dai-common.yaml#
+  - if:
+      not:
+        properties:
+          compatible:
+            contains:
+              const: ti,tas2572
+    then:
+      properties:
+        ti,vmon-slot-no: false
+        ti,imon-slot-no: false
+        ti,vbat-slot-no: false
   - if:
       properties:
         compatible:
@@ -309,6 +340,21 @@ examples:
             reset-gpios = <&gpio1 10 GPIO_ACTIVE_HIGH>;
             interrupt-parent = <&gpio1>;
             interrupts = <15>;
+        };
+    };
+  - |
+    i2c {
+        /* a TAS2572 whose host reads its sense data in fixed slots */
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        amplifier@48 {
+            compatible = "ti,tas2572", "ti,tas2781";
+            reg = <0x48>;
+            #sound-dai-cells = <0>;
+            ti,vmon-slot-no = <0>;
+            ti,imon-slot-no = <8>;
+            ti,vbat-slot-no = <10>;
         };
     };
 ...
