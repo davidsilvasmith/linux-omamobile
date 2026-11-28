@@ -14,6 +14,7 @@
 //
 
 #include <linux/cleanup.h>
+#include <linux/bitfield.h>
 #include <linux/crc8.h>
 #include <linux/firmware.h>
 #include <linux/gpio/consumer.h>
@@ -1952,9 +1953,8 @@ static bool tasdevice_fw_loaded(struct tasdevice_priv *tas_priv)
 /*
  * The register profiles also set the sense slots, and they are applied at
  * every power-up. Where the board names the slots its host reads, set them
- * after the profile: a host that protects the speaker from the sense data
- * (Google's AoC on the Pixel 10a) otherwise reads the wrong slots and holds
- * its output about 13 dB down.
+ * after the profile, so that a host that protects the speaker from the sense
+ * data (Google's AoC on the Pixel 10a) finds each value where it looks.
  */
 static void tasdevice_set_sense_slots(struct tasdevice_priv *tas_priv)
 {
@@ -1980,6 +1980,92 @@ static void tasdevice_set_sense_slots(struct tasdevice_priv *tas_priv)
 	}
 }
 
+/*
+ * TAS2572 TDM TX configuration (TDM_CFG4, the field names of the TAS2770's,
+ * whose layout it shares): the LSB driven for half a cycle, the bus keeper
+ * and its mode, and the TX offset in bit clocks.
+ */
+#define TAS2572_TDM_CFG4_REG	TASDEVICE_REG(0x0, 0x0, 0x0c)
+#define TAS2572_TX_LSB_HALF	BIT(7)
+#define TAS2572_TX_KEEPER_CFG	BIT(6)
+#define TAS2572_TX_KEEPER	BIT(5)
+#define TAS2572_TX_OFFSET_MASK	GENMASK(3, 1)
+#define TAS2572_TX_OFFSET_MAX	7
+
+static void tasdevice_parse_tdm_tx(struct tasdevice_priv *tas_priv)
+{
+	bool one = tas_priv->chip_id == TAS2572 && tas_priv->ndev == 1;
+	u32 offset;
+	int i;
+
+	for (i = 0; i < tas_priv->ndev; i++) {
+		tas_priv->tasdevice[i].tx_offset = -1;
+		tas_priv->tasdevice[i].sdout_shared = false;
+	}
+
+	if (!device_property_read_u32(tas_priv->dev, "ti,tx-offset", &offset)) {
+		if (!one)
+			dev_warn(tas_priv->dev,
+				 "ti,tx-offset is for a node with one TAS2572 only\n");
+		else if (offset > TAS2572_TX_OFFSET_MAX)
+			dev_err(tas_priv->dev, "ti,tx-offset: %u too high\n",
+				offset);
+		else
+			tas_priv->tasdevice[0].tx_offset = offset;
+	}
+
+	if (device_property_read_bool(tas_priv->dev, "ti,sdout-shared")) {
+		if (!one)
+			dev_warn(tas_priv->dev,
+				 "ti,sdout-shared is for a node with one TAS2572 only\n");
+		else
+			tas_priv->tasdevice[0].sdout_shared = true;
+	}
+}
+
+/*
+ * The register profiles set TDM_CFG4 for one device alone on the line, with
+ * the data a bit clock after the frame start, and they are applied at every
+ * power-up. Where the board says otherwise, set it after the profile. On the
+ * Pixel 10a two TAS2572s share the line to the AoC, which reads their sense
+ * data with no offset; with the profile's setting it read every sample a bit
+ * out of place, took the speakers' resistance for 17 to 36 % above their
+ * calibration, believed them hot and held its output about 22 dB down.
+ */
+static void tasdevice_set_tdm_tx(struct tasdevice_priv *tas_priv)
+{
+	unsigned int mask, val;
+	int i, rc;
+
+	if (!tasdevice_fw_loaded(tas_priv))
+		return;
+
+	for (i = 0; i < tas_priv->ndev; i++) {
+		struct tasdevice *tasdev = &tas_priv->tasdevice[i];
+
+		mask = 0;
+		val = 0;
+		if (tasdev->sdout_shared) {
+			mask |= TAS2572_TX_LSB_HALF | TAS2572_TX_KEEPER_CFG |
+				TAS2572_TX_KEEPER;
+			val |= TAS2572_TX_LSB_HALF;
+		}
+		if (tasdev->tx_offset >= 0) {
+			mask |= TAS2572_TX_OFFSET_MASK;
+			val |= FIELD_PREP(TAS2572_TX_OFFSET_MASK,
+					  tasdev->tx_offset);
+		}
+		if (!mask)
+			continue;
+		rc = tasdevice_dev_update_bits(tas_priv, i,
+					       TAS2572_TDM_CFG4_REG, mask, val);
+		if (rc < 0)
+			dev_err(tas_priv->dev,
+				"dev %d: TDM TX configuration not set: %d\n",
+				i, rc);
+	}
+}
+
 static int tasdevice_dapm_event(struct snd_soc_dapm_widget *w,
 			struct snd_kcontrol *kcontrol, int event)
 {
@@ -1991,8 +2077,10 @@ static int tasdevice_dapm_event(struct snd_soc_dapm_widget *w,
 	if (event == SND_SOC_DAPM_PRE_PMD)
 		state = 1;
 	tasdevice_tuning_switch(tas_priv, state, false);
-	if (!state)
+	if (!state) {
 		tasdevice_set_sense_slots(tas_priv);
+		tasdevice_set_tdm_tx(tas_priv);
+	}
 
 	return 0;
 }
@@ -2008,8 +2096,10 @@ static int tasdevice_capture_dapm_event(struct snd_soc_dapm_widget *w,
 	if (event == SND_SOC_DAPM_PRE_PMD)
 		state = 1;
 	tasdevice_tuning_switch(tas_priv, state, true);
-	if (!state)
+	if (!state) {
 		tasdevice_set_sense_slots(tas_priv);
+		tasdevice_set_tdm_tx(tas_priv);
+	}
 
 	return 0;
 }
@@ -2267,6 +2357,7 @@ static void tasdevice_parse_dt(struct tasdevice_priv *tas_priv)
 	for (i = 0; i < ndev; i++)
 		tas_priv->tasdevice[i].dev_addr = dev_addrs[i];
 	tasdevice_parse_sense_slots(tas_priv);
+	tasdevice_parse_tdm_tx(tas_priv);
 
 	tas_priv->reset = devm_gpiod_get_optional(&client->dev,
 			"reset", GPIOD_OUT_HIGH);

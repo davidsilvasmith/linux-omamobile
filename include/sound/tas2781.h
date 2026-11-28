@@ -163,6 +163,9 @@ struct tasdevice {
 	bool is_loaderr;
 	/* TAS2572 TDM TX slots of the V, I and VBAT sense data; -1: unset */
 	short sense_slot[3];
+	/* TAS2572 TDM TX bit offset, -1: unset; SDOUT shared with others */
+	short tx_offset;
+	bool sdout_shared;
 };
 
 struct cali_reg {
