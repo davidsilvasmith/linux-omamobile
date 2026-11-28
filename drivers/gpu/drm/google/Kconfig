@@ -50,5 +50,10 @@ config DRM_GOOGLE_MALIBU_DC9X00
 	  Reserve the output-0 frame-start IRQ on Google Malibu for display
 	  bring-up. The IRQ remains masked until the controller can safely
 	  check and acknowledge the source. The driver does not enable scanout.
+
+	  With sample_be_csr=1 the driver also reads the BE output mux once
+	  at probe. That needs display_be_selector4_gate=1 in the Malibu CPM
+	  clock driver, and is refused when display_wrapper=1 is set there.
+
 	  To build this driver as a module, choose M here. The module is
 	  called malibu-dc9x00.
