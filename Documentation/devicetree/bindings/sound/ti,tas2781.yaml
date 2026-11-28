@@ -176,6 +176,24 @@ properties:
       TAS2572 only. As ti,vmon-slot-no, for the battery voltage sense data.
     maximum: 63
 
+  ti,tx-offset:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description:
+      TAS2572 with one device in reg only. The bit clock cycles from the
+      start of the frame to the first bit the device transmits, for a host
+      that expects another offset than the register profile sets. Set after
+      the register profile at every power-up.
+    maximum: 7
+
+  ti,sdout-shared:
+    type: boolean
+    description:
+      TAS2572 with one device in reg only. The device shares its TDM data
+      output line with other devices. It drives the last bit of each slot
+      for half a bit clock and keeps no bus keeper, so it releases the line
+      before the next device's slot. Set after the register profile at every
+      power-up.
+
 required:
   - compatible
   - reg
@@ -193,6 +211,8 @@ allOf:
         ti,vmon-slot-no: false
         ti,imon-slot-no: false
         ti,vbat-slot-no: false
+        ti,tx-offset: false
+        ti,sdout-shared: false
   - if:
       properties:
         compatible:
@@ -355,6 +375,8 @@ examples:
             ti,vmon-slot-no = <0>;
             ti,imon-slot-no = <8>;
             ti,vbat-slot-no = <10>;
+            ti,tx-offset = <0>;
+            ti,sdout-shared;
         };
     };
 ...
