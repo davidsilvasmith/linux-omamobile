@@ -11198,6 +11198,7 @@ C:	irc://irc.oftc.net/pixel6-kernel-dev
 F:	Documentation/devicetree/bindings/clock/google,gs101-clock.yaml
 F:	Documentation/devicetree/bindings/clock/google,gs201-clock.yaml
 F:	Documentation/devicetree/bindings/clock/google,malibu-cpm-io.yaml
+F:	Documentation/devicetree/bindings/display/google,malibu-dc9x00.yaml
 F:	Documentation/devicetree/bindings/gpio/google,malibu-aoss-alert-gpio.yaml
 F:	Documentation/devicetree/bindings/interrupt-controller/google,malibu-sgia.yaml
 F:	Documentation/devicetree/bindings/mailbox/google,malibu-mba-v3-queue.yaml
@@ -11229,6 +11230,7 @@ F:	drivers/clk/samsung/clk-zuma.c
 F:	drivers/clk/samsung/clk-zumapro.c
 F:	drivers/devfreq/gs201-mif-devfreq.c
 F:	drivers/gpio/gpio-google-malibu-aoss-alert.c
+F:	drivers/gpu/drm/google/malibu-dc9x00.c
 F:	drivers/irqchip/irq-google-malibu-sgia.c
 F:	drivers/mailbox/google-malibu-mba.c
 F:	drivers/phy/phy-google-malibu-cdphy.c
