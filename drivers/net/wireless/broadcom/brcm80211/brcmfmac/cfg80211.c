@@ -407,6 +407,9 @@ u16 channel_to_chanspec(struct brcmu_d11inf *d11inf,
 
 	ch_inf.chnum = ieee80211_frequency_to_channel(ch->center_freq);
 	ch_inf.bw = BRCMU_CHAN_BW_20;
+	ch_inf.band = ch->band == NL80211_BAND_6GHZ ? BRCMU_CHAN_BAND_6G :
+		      ch->band == NL80211_BAND_2GHZ ? BRCMU_CHAN_BAND_2G :
+		      BRCMU_CHAN_BAND_5G;
 	d11inf->encchspec(&ch_inf);
 
 	return ch_inf.chspec;
