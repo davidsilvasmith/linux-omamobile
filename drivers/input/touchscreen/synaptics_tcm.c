@@ -45,9 +45,12 @@
 #include <linux/slab.h>
 #include <linux/spi/spi.h>
 #include <linux/unaligned.h>
+#include <linux/workqueue.h>
 
 #define TCM_MARKER			0xa5
 #define TCM_PADDING			0x5a
+/* No report for this long while touched: the lift report was lost */
+#define TCM_RELEASE_MS			250
 #define TCM_HEADER_SIZE			4
 
 /* Largest payload we read in one go; longer messages are read in chunks. */
@@ -179,6 +182,12 @@ struct tcm_ts {
 	unsigned int bad_reports;
 	unsigned int resyncs;
 
+	/* Releases the contacts when their lift report was lost */
+	struct delayed_work release_work;
+	bool touching;
+	unsigned int lost_lifts;
+	/* A report, read or resync was misframed this boot */
+	bool misframed;
 	/* The report's first used field starts past byte 0 */
 	bool realign_early_ok;
 
@@ -324,12 +333,14 @@ static int tcm_read_payload(struct tcm_ts *ts, unsigned int len)
 
 	if (ts->rx[1] != TCM_STATUS_CONTINUED_READ &&
 	    tcm_bit_resync(ts, xfer_len, extra)) {
+		ts->misframed = true;
 		if (!ts->resyncs++)
 			dev_warn(&ts->spi->dev,
 				 "continued read restarted part way, shifted back (more are only counted)\n");
 	}
 
 	if (ts->rx[1] != TCM_STATUS_CONTINUED_READ) {
+		ts->misframed = true;
 		dev_err_ratelimited(&ts->spi->dev,
 				    "bad continued read header %02x %02x\n",
 				    ts->rx[0], ts->rx[1]);
@@ -587,6 +598,53 @@ static void tcm_report_touch(struct tcm_ts *ts, const u8 *report,
 
 	input_mt_sync_frame(input);
 	input_sync(input);
+
+	/*
+	 * While touched the controller reports at the scan rate, also for a
+	 * finger that doesn't move. If its last report (the lift) is lost,
+	 * nothing follows: release the contacts after a quiet spell. Only once
+	 * this boot has seen a misframe: a controller that never misframes
+	 * never loses its lift, and may pause its reports for a still finger.
+	 */
+	ts->touching = false;
+	for (i = 0; i < ts->max_objects; i++)
+		if (input_mt_is_active(&input->mt->slots[i]))
+			ts->touching = true;
+	if (ts->touching && READ_ONCE(ts->misframed))
+		mod_delayed_work(system_wq, &ts->release_work,
+				 msecs_to_jiffies(TCM_RELEASE_MS));
+}
+
+static void tcm_cancel_release(void *data)
+{
+	struct tcm_ts *ts = data;
+
+	cancel_delayed_work_sync(&ts->release_work);
+}
+
+static void tcm_release_work(struct work_struct *work)
+{
+	struct tcm_ts *ts = container_of(to_delayed_work(work), struct tcm_ts,
+					 release_work);
+	struct input_dev *input = ts->input;
+	unsigned int i;
+
+	/* Keep the IRQ thread out while the slots are released */
+	disable_irq(ts->spi->irq);
+	if (ts->touching && !delayed_work_pending(&ts->release_work)) {
+		for (i = 0; i < ts->max_objects; i++) {
+			input_mt_slot(input, i);
+			input_mt_report_slot_inactive(input);
+		}
+		input_mt_sync_frame(input);
+		input_sync(input);
+		ts->touching = false;
+		if (!ts->lost_lifts++)
+			dev_warn(&ts->spi->dev,
+				 "no touch report for %u ms, releasing contacts (more are only counted)\n",
+				 TCM_RELEASE_MS);
+	}
+	enable_irq(ts->spi->irq);
 }
 
 /*
@@ -605,6 +663,7 @@ static const u8 *tcm_realign_touch(struct tcm_ts *ts, unsigned int len)
 	if (p[len] == TCM_PADDING)
 		return p;
 
+	ts->misframed = true;
 	if (len && p[len - 1] == TCM_PADDING && ts->realign_early_ok) {
 		memmove(p + 1, p, len - 1);
 		p[0] = 0;
@@ -1089,6 +1148,9 @@ static int tcm_probe(struct spi_device *spi)
 		return dev_err_probe(dev, error, "failed to enable digital supply\n");
 	msleep(200);
 
+	/* Cancelled after the input device is registered: see below */
+	INIT_DELAYED_WORK(&ts->release_work, tcm_release_work);
+
 	error = devm_request_threaded_irq(dev, spi->irq, NULL, tcm_irq,
 					  IRQF_ONESHOT | IRQF_NO_AUTOEN,
 					  dev_name(dev), ts);
@@ -1126,6 +1188,15 @@ static int tcm_probe(struct spi_device *spi)
 	if (error)
 		return dev_err_probe(dev, error, "failed to register input\n");
 
+	/*
+	 * Both actions are registered after the input device so on unbind
+	 * tcm_quiesce() stops the IRQ thread first, then tcm_cancel_release()
+	 * cancels any pending work before the input device is freed.
+	 */
+	error = devm_add_action_or_reset(dev, tcm_cancel_release, ts);
+	if (error)
+		return error;
+
 	return devm_add_action_or_reset(dev, tcm_quiesce, ts);
 }
 
@@ -1143,6 +1214,9 @@ static int tcm_suspend(struct device *dev)
 {
 	struct tcm_ts *ts = dev_get_drvdata(dev);
 	int irq = ts->spi->irq;
+
+	/* Runs the release now if one is pending, so no contact stays down */
+	flush_delayed_work(&ts->release_work);
 
 	if (!device_may_wakeup(dev)) {
 		disable_irq(irq);
