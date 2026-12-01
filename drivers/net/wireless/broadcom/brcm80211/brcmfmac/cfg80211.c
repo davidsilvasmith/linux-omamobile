@@ -5430,6 +5430,7 @@ brcmf_cfg80211_start_ap(struct wiphy *wiphy, struct net_device *ndev,
 				goto exit;
 			}
 		}
+
 		/*
 		 * Security before BRCMF_C_UP: BCM4389 firmware builds the
 		 * beacon's RSN element at UP; wpa_auth set after it leaves only
@@ -5442,12 +5443,9 @@ brcmf_cfg80211_start_ap(struct wiphy *wiphy, struct net_device *ndev,
 			goto exit;
 		}
 
-		err = brcmf_fil_cmd_int_set(ifp, BRCMF_C_UP, 1);
-		if (err < 0) {
-			bphy_err(drvr, "BRCMF_C_UP error (%d)\n", err);
-			goto exit;
-		}
-
+		/* The PSK/SAE offload too: set after UP, the firmware's beacon
+		 * kept no RSN element (clients saw WEP) with hostapd.
+		 */
 		if (crypto->psk) {
 			brcmf_dbg(INFO, "using PSK offload\n");
 			profile->use_fwauth |= BIT(BRCMF_PROFILE_FWAUTH_PSK);
@@ -5465,6 +5463,11 @@ brcmf_cfg80211_start_ap(struct wiphy *wiphy, struct net_device *ndev,
 		}
 		if (profile->use_fwauth == 0)
 			profile->use_fwauth = BIT(BRCMF_PROFILE_FWAUTH_NONE);
+		err = brcmf_fil_cmd_int_set(ifp, BRCMF_C_UP, 1);
+		if (err < 0) {
+			bphy_err(drvr, "BRCMF_C_UP error (%d)\n", err);
+			goto exit;
+		}
 
 		/* On DOWN the firmware removes the WEP keys, reconfigure
 		 * them if they were set.
