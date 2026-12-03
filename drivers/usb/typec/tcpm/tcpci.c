@@ -899,6 +899,7 @@ struct tcpci *tcpci_register_port(struct device *dev, struct tcpci_data *data)
 	tcpci->regmap = data->regmap;
 	tcpci->init_status = -EAGAIN;
 
+	tcpci->tcpc.resample_sink_after_reset = data->resample_sink_after_reset;
 	tcpci->tcpc.init = tcpci_init;
 	tcpci->tcpc.get_vbus = tcpci_get_vbus;
 	tcpci->tcpc.set_vbus = tcpci_set_vbus;

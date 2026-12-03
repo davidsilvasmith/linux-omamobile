@@ -194,6 +194,8 @@ struct tcpci;
  *		roles, e.g. on attach (@attached true), so that chip level
  *		drivers can set up vendor specific data paths. A negative
  *		return value reports a path setup error.
+ * @resample_sink_after_reset:
+ *		Optional; Resample CC and VBUS when a fixed sink exits port reset.
  * @skip_pd:
  *		Optional; Disable PD receive, transmit and fast-role-swap for a
  *		port whose firmware describes USB Type-C without USB PD.
@@ -225,6 +227,7 @@ struct tcpci_data {
 	unsigned char cable_comm_capable:1;
 	unsigned char set_orientation:1;
 	unsigned char skip_pd:1;
+	unsigned char resample_sink_after_reset:1;
 
 	int (*init)(struct tcpci *tcpci, struct tcpci_data *data);
 	int (*set_vconn)(struct tcpci *tcpci, struct tcpci_data *data,

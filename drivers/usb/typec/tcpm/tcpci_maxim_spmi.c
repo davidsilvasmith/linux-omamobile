@@ -254,6 +254,7 @@ static int max77779_spmi_probe(struct spmi_device *sdev)
 		return dev_err_probe(dev, ret, "failed to start with USB2 disconnected\n");
 
 	chip->data.skip_pd = true;
+	chip->data.resample_sink_after_reset = true;
 	chip->data.init = max77779_spmi_init;
 	chip->data.set_vbus = max77779_spmi_set_vbus;
 	chip->data.set_roles = max77779_spmi_set_roles;
