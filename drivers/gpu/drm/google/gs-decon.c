@@ -1054,7 +1054,7 @@ static void gs_decon_crtc_atomic_flush(struct drm_crtc *crtc,
 		WARN_ON(dc->event);
 		dc->event = event;
 		dc->flip_armed = ktime_get();
-		mod_delayed_work(system_wq, &dc->flip_timeout,
+		mod_delayed_work(system_percpu_wq, &dc->flip_timeout,
 				 msecs_to_jiffies(GS_DECON_FLIP_TIMEOUT_MS));
 	} else {
 		spin_lock(&crtc->dev->event_lock);
