@@ -625,7 +625,8 @@ static int ufs_malibu_run_probe(struct platform_device *pdev, bool *retain)
 	ufs->psm_hci = ufs_malibu_map(pdev, "psm-hci", MALIBU_UFS_HC_PSM_ADDR, sizeof(u32));
 	if (IS_ERR(ufs->psm_hci))
 		return PTR_ERR(ufs->psm_hci);
-	if (of_machine_is_compatible("google,malibu-grizzly")) {
+	if (of_machine_is_compatible("google,malibu-grizzly") ||
+	    of_machine_is_compatible("google,malibu-kodiak")) {
 		vote_regs.ap.hsios = malibu_ufs_map_psm(dev, dev->of_node, "psm-hsios",
 						      MALIBU_HSIOS_PSM_ADDR);
 		vote_regs.ap.hc = ufs->psm_hci;
@@ -828,7 +829,8 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 	bool retain = false;
 	int ret;
 
-	if (!of_machine_is_compatible("google,malibu-grizzly"))
+	if (!of_machine_is_compatible("google,malibu-grizzly") &&
+	    !of_machine_is_compatible("google,malibu-kodiak"))
 		return -ENODEV;
 
 	if (IS_ENABLED(CONFIG_COMMON_CLK_GOOGLE_MALIBU_CPM_UFS_PREP_RELEASE)) {
@@ -891,7 +893,8 @@ static DECLARE_DELAYED_WORK(ufs_malibu_register_work, ufs_malibu_register_guarde
 static int __init ufs_malibu_schedule_guarded(void)
 {
 	/* Give the late genpd work time to release prep before probe. */
-	if (of_machine_is_compatible("google,malibu-grizzly"))
+	if (of_machine_is_compatible("google,malibu-grizzly") ||
+	    of_machine_is_compatible("google,malibu-kodiak"))
 		schedule_delayed_work(&ufs_malibu_register_work, msecs_to_jiffies(2000));
 	return 0;
 }

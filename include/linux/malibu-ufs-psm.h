@@ -46,7 +46,8 @@ static inline bool malibu_ufs_map_psms(struct device *dev, struct malibu_ufs_psm
 {
 	struct device_node *ufs;
 
-	if (!of_machine_is_compatible("google,malibu-grizzly"))
+	if (!of_machine_is_compatible("google,malibu-grizzly") &&
+	    !of_machine_is_compatible("google,malibu-kodiak"))
 		return false;
 
 	ufs = of_find_node_by_path("ufs0");
