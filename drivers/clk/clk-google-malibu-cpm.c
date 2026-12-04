@@ -936,7 +936,7 @@ static int malibu_mbfs_root(struct malibu_cpm *cpm, u32 *root)
 
 static bool display_query;
 module_param(display_query, bool, 0400);
-MODULE_PARM_DESC(display_query, "Log Grizzly display MBFS handles and CPM clock rates");
+MODULE_PARM_DESC(display_query, "Log supported Malibu display MBFS handles and CPM clock rates");
 
 static void malibu_cpm_query_display(struct malibu_cpm *cpm)
 {
@@ -1503,7 +1503,8 @@ static int malibu_cpm_register_domains(struct malibu_cpm *cpm)
 		return ret;
 
 	provider->published = true;
-	if (display_query && of_machine_is_compatible("google,malibu-grizzly"))
+	if (display_query && (of_machine_is_compatible("google,malibu-grizzly") ||
+			      of_machine_is_compatible("google,malibu-kodiak")))
 		malibu_cpm_query_display(cpm);
 	return 0;
 }
