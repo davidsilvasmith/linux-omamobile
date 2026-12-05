@@ -5,7 +5,6 @@
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/limits.h>
-#include <linux/module.h>
 #include <linux/of.h>
 #include <linux/reset.h>
 
@@ -313,6 +312,3 @@ assert_reset:
 		dev_err(hba->dev, "failed to reassert M-PHY reset: %d\n", reset_ret);
 	return ret;
 }
-
-MODULE_DESCRIPTION("Google Tensor G6 Malibu UFS PHY initialization");
-MODULE_LICENSE("GPL");
