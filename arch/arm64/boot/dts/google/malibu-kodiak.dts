@@ -60,3 +60,64 @@
 		no-map;
 	};
 };
+
+&cpm {
+	usb2_rails: regulators {
+		status = "disabled";
+
+		ldo_19m: ldo-19m {
+			regulator-name = "ldo_19m";
+			regulator-min-microvolt = <3300000>;
+			regulator-max-microvolt = <3300000>;
+		};
+
+		buck_12s: buck-12s {
+			regulator-name = "buck_12s";
+			regulator-min-microvolt = <1850000>;
+			regulator-max-microvolt = <1850000>;
+			regulator-always-on;
+		};
+
+		ldo_12s: ldo-12s {
+			regulator-name = "ldo_12s";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-always-on;
+		};
+	};
+};
+
+&lsioe_i2c3 {
+	eusb2_repeater: repeater@3e {
+		compatible = "ti,tusb2e11";
+		reg = <0x3e>;
+		vdd3v3-supply = <&ldo_19m>;
+		#phy-cells = <0>;
+		status = "disabled";
+	};
+};
+
+&spmi_cpm {
+	/* The bootloader updates this connector by its full DT path. */
+	tcpc: max77759tcpc-spmi@4 {
+		compatible = "maxim,max77779-tcpc-spmi";
+		reg = <4 0>;
+		interrupts-extended = <&aoss_alert_gpio 0x61 IRQ_TYPE_LEVEL_LOW>;
+		maxim,usb2-role-switch = <&usb>;
+		status = "disabled";
+
+		connector {
+			compatible = "usb-c-connector";
+			power-role = "sink";
+			data-role = "device";
+			typec-power-opmode = "default";
+			pd-disable;
+		};
+	};
+};
+
+&usb {
+	usb-role-switch;
+	phys = <&eusb2_repeater>;
+	phy-names = "repeater";
+};
