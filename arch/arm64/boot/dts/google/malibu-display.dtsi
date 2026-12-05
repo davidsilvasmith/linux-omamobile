@@ -35,5 +35,109 @@
 		interrupt-names = "frame-start";
 		power-domains = <&cpm MALIBU_CPM_PD_DPU_BE>;
 		status = "disabled";
+
+		port {
+			dc9x00_out: endpoint {
+				remote-endpoint = <&dsi2h0_in>;
+			};
+		};
+	};
+
+	dsi0_pllref: clock-dsi0-pllref {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <38400000>;
+	};
+
+	dsi0_phy: phy@f7c0000 {
+		compatible = "google,malibu-dsi-cdphy", "synopsys,dw-mipi-cdphy-v2";
+		reg = <0x0 0x0f7c0000 0x0 0x18000>,
+		      <0x0 0x0f7d8800 0x0 0x800>;
+		reg-names = "cdphy-tx", "u0-apb-regbank";
+		clocks = <&dsi0_pllref>;
+		clock-names = "pllref";
+		power-domains = <&cpm MALIBU_CPM_PD_DSI0>;
+		#phy-cells = <1>;
+		is_cphy = <0>;
+		status = "disabled";
+	};
+
+	dsi2h0: dsi@f7d8000 {
+		compatible = "verisilicon,dc9x00-mipi-dsi2h";
+		reg = <0x0 0x0f7d8000 0x0 0x800>;
+		clocks = <&cpm MALIBU_CPM_CLK_DSI0_PIXEL>,
+			 <&cpm MALIBU_CPM_CLK_DISPLAY_BE>;
+		clock-names = "pix", "sys";
+		phys = <&dsi0_phy 0>;
+		phy-names = "dphy";
+		power-domains = <&cpm MALIBU_CPM_PD_DSI0>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		lanes = <4>;
+		max_data_lanes = <4>;
+		is_cphy = <0>;
+		datarate = <0x558>;
+		ppi_width = <1>;
+		ipi_clk = <0x124f8>;
+		phy_clk = <0x124f80>;
+		sys_clk = <0x493e0>;
+		lptx_clk = <0x4e20>;
+		eotp = <1>;
+		bta = <1>;
+		tear_effect = <1>;
+		vid_mode_type = <2>;
+		mode_ctrl = <3>;
+		auto_calc_en = <1>;
+		status = "disabled";
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				dsi2h0_in: endpoint {
+					remote-endpoint = <&dc9x00_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+
+				dsi2h0_out: endpoint {
+					remote-endpoint = <&panel_in>;
+				};
+			};
+		};
+	};
+
+	dsi1_phy: phy@f7e0000 {
+		compatible = "google,malibu-dsi-cdphy", "synopsys,dw-mipi-cdphy-v2";
+		reg = <0x0 0x0f7e0000 0x0 0x18000>,
+		      <0x0 0x0f7f8800 0x0 0x800>;
+		reg-names = "cdphy-tx", "u1-apb-regbank";
+		clocks = <&dsi0_pllref>;
+		clock-names = "pllref";
+		power-domains = <&cpm MALIBU_CPM_PD_DSI0>;
+		#phy-cells = <1>;
+		is_cphy = <0>;
+		status = "disabled";
+	};
+
+	dsi2h1: dsi@f7f8000 {
+		compatible = "verisilicon,dc9x00-mipi-dsi2h";
+		reg = <0x0 0x0f7f8000 0x0 0x800>;
+		phys = <&dsi1_phy 0>;
+		phy-names = "dphy";
+		power-domains = <&cpm MALIBU_CPM_PD_DSI0>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		lanes = <4>;
+		max_data_lanes = <4>;
+		is_cphy = <0>;
+		datarate = <0x4b0>;
+		ppi_width = <1>;
+		status = "disabled";
 	};
 };
