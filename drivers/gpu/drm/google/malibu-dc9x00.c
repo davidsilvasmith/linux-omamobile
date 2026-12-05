@@ -1,26 +1,189 @@
 // SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Google Malibu (Tensor G6) DC9x00 IRQ scaffold and flip-only KMS driver.
+ *
+ * stage=0 (default): preserves the safe masked frame-start IRQ reservation and
+ * optional guarded BE mux CSR sampling for cold power bring-up.
+ * stage=1: maps the DC9x00 block under CPM runtime PM, clears and unmasks BE0
+ * frame-start/vblank interrupts, and counts hardware interrupts.
+ * stage=2: also registers a flip-only atomic KMS device (shared across
+ * Grizzly 1280x2856 and Kodiak 1344x2992) preserving active DSI2/CDPHY setup
+ * and restoring saved bootloader layer-0 state on unbind or shutdown.
+ */
 
+#include <linux/aperture.h>
 #include <linux/device.h>
+#include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/irq.h>
 #include <linux/irqdomain.h>
+#include <linux/jiffies.h>
+#include <linux/ktime.h>
 #include <linux/malibu-cpm.h>
 #include <linux/module.h>
+#include <linux/mod_devicetable.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
+#include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/spinlock.h>
 #include <linux/timekeeping.h>
+#include <linux/workqueue.h>
+
+#include <drm/clients/drm_client_setup.h>
+#include <drm/drm_atomic.h>
+#include <drm/drm_atomic_helper.h>
+#include <drm/drm_connector.h>
+#include <drm/drm_crtc.h>
+#include <drm/drm_drv.h>
+#include <drm/drm_encoder.h>
+#include <drm/drm_fb_dma_helper.h>
+#include <drm/drm_fbdev_dma.h>
+#include <drm/drm_fourcc.h>
+#include <drm/drm_framebuffer.h>
+#include <drm/drm_gem_atomic_helper.h>
+#include <drm/drm_gem_dma_helper.h>
+#include <drm/drm_gem_framebuffer_helper.h>
+#include <drm/drm_managed.h>
+#include <drm/drm_modeset_helper_vtables.h>
+#include <drm/drm_plane.h>
+#include <drm/drm_print.h>
+#include <drm/drm_probe_helper.h>
+#include <drm/drm_vblank.h>
 
 #include <dt-bindings/clock/google,malibu-cpm-io.h>
 
-#define MALIBU_DC_BE_MUX	0x0f6d4004
-#define MALIBU_BE_SGIA	0x0f46e020
+#define MALIBU_DC_BE_MUX		0x0f6d4004
+#define MALIBU_BE_SGIA			0x0f46e020
+
+/* FE layer 0 (offsets from DC9x00 base 0x0f600000) */
+#define DC9X00_LAYER_Y_ADDR_LO		0x1802c
+#define DC9X00_LAYER_Y_ADDR_HI		0x18030
+#define DC9X00_LAYER_Y_STRIDE		0x18044
+#define DC9X00_LAYER_FB_SIZE		0x1805c
+#define DC9X00_LAYER_CTRL		0x18088
+#define DC9X00_LAYER_CTRL_PRESERVE	0xc080c7feU
+#define DC9X00_LAYER_CTRL_EN		BIT(0)
+#define DC9X00_LAYER_CTRL_FMT_SHIFT	24
+#define DC9X00_LAYER_SHADOW_CTRL	0x28000
+#define DC9X00_LAYER_SHADOW_EN		BIT(0)
+
+#define DC9X00_FMT_ARGB8888		0x0U
+#define DC9X00_FMT_XRGB8888		0x1U
+
+/* BE0 interrupts & commit triggers */
+#define DC9X00_BE_INTR_EN0		0x80004
+#define DC9X00_BE_EN0_DISP0_VBLANK	(BIT(25) | BIT(26))
+#define DC9X00_BE_INTR_STS0		0x80008
+#define DC9X00_BE_STS0_DISP0_FS		BIT(0)
+#define DC9X00_BE_STS0_DISP0_VB		BIT(25)
+#define DC9X00_BE_STS0_CLEAR_MASK	0xffff1fffU
+#define DC9X00_BE_CONFIG_COMMIT		0x8001c
+#define DC9X00_BE_COMMIT_DISP0		BIT(0)
+
+/* CMD-mode SOF trigger */
+#define DC9X00_DISP0_SW_SOF_TRIGGER	0xb6004
+
+#define DC9X00_FLIP_TIMEOUT_MS		100U
+#define DC9X00_IRQ_STORM_LIMIT		2000U
+
+enum malibu_dc9x00_stage {
+	DC9X00_STAGE_SCAFFOLD,
+	DC9X00_STAGE_MEASURE,
+	DC9X00_STAGE_KMS,
+};
+
+static int stage = DC9X00_STAGE_SCAFFOLD;
+module_param(stage, int, 0444);
+MODULE_PARM_DESC(stage,
+		 "0 = IRQ scaffold + optional BE CSR sample (default), 1 = count IRQs, 2 = flip KMS");
+
+static bool fbdev;
+module_param(fbdev, bool, 0444);
+MODULE_PARM_DESC(fbdev, "Expose an fbdev console over DRM in stage=2 (default: off)");
 
 static bool sample_be_csr;
 module_param(sample_be_csr, bool, 0400);
 MODULE_PARM_DESC(sample_be_csr, "Read the Grizzly BE output mux once with guarded AP votes");
+
+static const struct drm_display_mode grizzly_panel_mode = {
+	.clock = (1280 + 80 + 24 + 42) * (2856 + 12 + 4 + 22) * 120 / 1000,
+	.hdisplay = 1280,
+	.hsync_start = 1280 + 80,
+	.hsync_end = 1280 + 80 + 24,
+	.htotal = 1280 + 80 + 24 + 42,
+	.vdisplay = 2856,
+	.vsync_start = 2856 + 12,
+	.vsync_end = 2856 + 12 + 4,
+	.vtotal = 2856 + 12 + 4 + 22,
+	.width_mm = 66,
+	.height_mm = 147,
+	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
+};
+
+static const struct drm_display_mode kodiak_panel_mode = {
+	.clock = (1344 + 80 + 24 + 42) * (2992 + 12 + 4 + 22) * 120 / 1000,
+	.hdisplay = 1344,
+	.hsync_start = 1344 + 80,
+	.hsync_end = 1344 + 80 + 24,
+	.htotal = 1344 + 80 + 24 + 42,
+	.vdisplay = 2992,
+	.vsync_start = 2992 + 12,
+	.vsync_end = 2992 + 12 + 4,
+	.vtotal = 2992 + 12 + 4 + 22,
+	.width_mm = 70,
+	.height_mm = 155,
+	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
+};
+
+struct malibu_dc9x00 {
+	struct drm_device drm;
+	struct device *dev;
+	void __iomem *regs;
+
+	struct drm_plane plane;
+	struct drm_crtc crtc;
+	struct drm_encoder encoder;
+	struct drm_connector connector;
+	struct drm_display_mode mode;
+
+	struct resource boot_fb;
+	bool has_boot_fb;
+
+	u32 width;
+	u32 height;
+	u32 pitch;
+
+	u32 boot_y_lo;
+	u32 boot_y_hi;
+	u32 boot_stride;
+	u32 boot_size;
+	u32 boot_ctrl;
+	u32 boot_intr_en;
+
+	int irq;
+	bool pm_held;
+	bool irqs_on;
+	bool kms;
+	bool going_down;
+
+	/* Protects scanout register updates and pending vblank flip event */
+	spinlock_t lock;
+	struct drm_pending_vblank_event *event;
+	bool flip_pending;
+	struct delayed_work flip_timeout;
+
+	u64 frame_irqs;
+	u32 storm_count;
+	ktime_t storm_window;
+};
+
+static inline struct malibu_dc9x00 *drm_to_dc9x00(struct drm_device *drm)
+{
+	return container_of(drm, struct malibu_dc9x00, drm);
+}
 
 static int malibu_dc9x00_sample_be_csr(struct platform_device *pdev, int irq)
 {
@@ -54,8 +217,8 @@ static int malibu_dc9x00_sample_be_csr(struct platform_device *pdev, int irq)
 	if (ret)
 		return ret;
 
-	ret = of_parse_phandle_with_args(dev->of_node, "power-domains", "#power-domain-cells",
-					 0, &domain);
+	ret = of_parse_phandle_with_args(dev->of_node, "power-domains",
+					 "#power-domain-cells", 0, &domain);
 	if (ret)
 		return ret;
 	supplier = NULL;
@@ -91,7 +254,8 @@ static int malibu_dc9x00_sample_be_csr(struct platform_device *pdev, int irq)
 	dev_info(dev, "BE CSR before_read addr=0x%08x frame-start irq=%d masked\n",
 		 MALIBU_DC_BE_MUX, irq);
 	value = readl(mux);
-	dev_info(dev, "BE CSR sampled raw=0x%08x mono_ns=%llu\n", value, ktime_get_mono_fast_ns());
+	dev_info(dev, "BE CSR sampled raw=0x%08x mono_ns=%llu\n", value,
+		 ktime_get_mono_fast_ns());
 
 	/* Keep BE active across the driver core's runtime PM get/put at unbind. */
 	goto put_supplier;
@@ -103,40 +267,594 @@ put_supplier:
 	return ret;
 }
 
+static void dc9x00_complete_flip_locked(struct malibu_dc9x00 *dc)
+{
+	struct drm_pending_vblank_event *event = dc->event;
+
+	dc->flip_pending = false;
+	if (!event)
+		return;
+
+	dc->event = NULL;
+	spin_lock(&dc->drm.event_lock);
+	drm_crtc_send_vblank_event(&dc->crtc, event);
+	spin_unlock(&dc->drm.event_lock);
+	drm_crtc_vblank_put(&dc->crtc);
+}
+
+static void dc9x00_flip_timeout(struct work_struct *work)
+{
+	struct malibu_dc9x00 *dc = container_of(to_delayed_work(work),
+						struct malibu_dc9x00,
+						flip_timeout);
+	unsigned long flags;
+
+	spin_lock_irqsave(&dc->lock, flags);
+	if (dc->flip_pending) {
+		dev_warn_ratelimited(dc->dev, "flip timed out waiting for vblank\n");
+		dc9x00_complete_flip_locked(dc);
+	}
+	spin_unlock_irqrestore(&dc->lock, flags);
+}
+
+static void dc9x00_restore_boot_fb(struct malibu_dc9x00 *dc)
+{
+	if (!dc->regs)
+		return;
+
+	writel(dc->boot_y_lo, dc->regs + DC9X00_LAYER_Y_ADDR_LO);
+	writel(dc->boot_y_hi, dc->regs + DC9X00_LAYER_Y_ADDR_HI);
+	writel(dc->boot_stride, dc->regs + DC9X00_LAYER_Y_STRIDE);
+	writel(dc->boot_size, dc->regs + DC9X00_LAYER_FB_SIZE);
+	writel(dc->boot_ctrl, dc->regs + DC9X00_LAYER_CTRL);
+	writel(DC9X00_BE_COMMIT_DISP0, dc->regs + DC9X00_BE_CONFIG_COMMIT);
+	writel(1, dc->regs + DC9X00_DISP0_SW_SOF_TRIGGER);
+}
+
+static void dc9x00_irqs_off(struct malibu_dc9x00 *dc)
+{
+	if (!dc->irqs_on || !dc->regs)
+		return;
+
+	writel(dc->boot_intr_en, dc->regs + DC9X00_BE_INTR_EN0);
+	writel(DC9X00_BE_STS0_CLEAR_MASK, dc->regs + DC9X00_BE_INTR_STS0);
+	dc->irqs_on = false;
+}
+
 static irqreturn_t malibu_dc9x00_frame_start(int irq, void *data)
 {
-	/* The BE status and acknowledgment path is not qualified yet. */
-	return IRQ_NONE;
+	struct malibu_dc9x00 *dc = data;
+	u32 sts;
+	unsigned long flags;
+	ktime_t now;
+
+	if (!dc->regs || stage == DC9X00_STAGE_SCAFFOLD)
+		return IRQ_NONE;
+
+	sts = readl(dc->regs + DC9X00_BE_INTR_STS0);
+	if (!sts)
+		return IRQ_NONE;
+
+	writel(sts, dc->regs + DC9X00_BE_INTR_STS0);
+	if (!(sts & (DC9X00_BE_STS0_DISP0_FS | DC9X00_BE_STS0_DISP0_VB)))
+		return IRQ_HANDLED;
+
+	now = ktime_get();
+	spin_lock_irqsave(&dc->lock, flags);
+	dc->frame_irqs++;
+	if (ktime_ms_delta(now, dc->storm_window) > 1000) {
+		dc->storm_window = now;
+		dc->storm_count = 0;
+	} else if (++dc->storm_count > DC9X00_IRQ_STORM_LIMIT) {
+		writel(dc->boot_intr_en, dc->regs + DC9X00_BE_INTR_EN0);
+		dev_err_ratelimited(dc->dev, "BE0 IRQ storm suppressed\n");
+		spin_unlock_irqrestore(&dc->lock, flags);
+		return IRQ_HANDLED;
+	}
+	spin_unlock_irqrestore(&dc->lock, flags);
+
+	if (dc->kms)
+		drm_crtc_handle_vblank(&dc->crtc);
+
+	spin_lock_irqsave(&dc->lock, flags);
+	if (dc->flip_pending) {
+		dc9x00_complete_flip_locked(dc);
+		cancel_delayed_work(&dc->flip_timeout);
+	}
+	spin_unlock_irqrestore(&dc->lock, flags);
+
+	return IRQ_HANDLED;
+}
+
+static int dc9x00_plane_atomic_check(struct drm_plane *plane,
+				     struct drm_atomic_commit *state)
+{
+	struct drm_plane_state *new = drm_atomic_get_new_plane_state(state, plane);
+	struct drm_crtc_state *crtc_state;
+	struct malibu_dc9x00 *dc = drm_to_dc9x00(plane->dev);
+	struct drm_framebuffer *fb = new->fb;
+
+	if (!new->crtc || !fb)
+		return 0;
+
+	crtc_state = drm_atomic_get_new_crtc_state(state, new->crtc);
+	if (!crtc_state)
+		return -EINVAL;
+
+	if (fb->width != dc->width || fb->height != dc->height ||
+	    new->src_x || new->src_y || fb->pitches[0] < dc->width * 4)
+		return -EINVAL;
+
+	return drm_atomic_helper_check_plane_state(new, crtc_state,
+						   DRM_PLANE_NO_SCALING,
+						   DRM_PLANE_NO_SCALING,
+						   false, false);
+}
+
+static void dc9x00_plane_atomic_update(struct drm_plane *plane,
+				       struct drm_atomic_commit *state)
+{
+	struct drm_plane_state *new = drm_atomic_get_new_plane_state(state, plane);
+	struct malibu_dc9x00 *dc = drm_to_dc9x00(plane->dev);
+	struct drm_framebuffer *fb = new->fb;
+	dma_addr_t addr;
+	u32 fmt, ctrl, shadow;
+	unsigned long flags;
+
+	if (!fb || !new->visible)
+		return;
+
+	addr = drm_fb_dma_get_gem_addr(fb, new, 0);
+	fmt = (fb->format->format == DRM_FORMAT_ARGB8888) ?
+	      DC9X00_FMT_ARGB8888 : DC9X00_FMT_XRGB8888;
+
+	spin_lock_irqsave(&dc->lock, flags);
+	shadow = readl(dc->regs + DC9X00_LAYER_SHADOW_CTRL);
+	writel(shadow | DC9X00_LAYER_SHADOW_EN,
+	       dc->regs + DC9X00_LAYER_SHADOW_CTRL);
+
+	writel(lower_32_bits(addr), dc->regs + DC9X00_LAYER_Y_ADDR_LO);
+	writel(upper_32_bits(addr), dc->regs + DC9X00_LAYER_Y_ADDR_HI);
+	writel(fb->pitches[0], dc->regs + DC9X00_LAYER_Y_STRIDE);
+	writel((dc->height << 16) | dc->width, dc->regs + DC9X00_LAYER_FB_SIZE);
+
+	ctrl = readl(dc->regs + DC9X00_LAYER_CTRL) & DC9X00_LAYER_CTRL_PRESERVE;
+	ctrl |= DC9X00_LAYER_CTRL_EN | (fmt << DC9X00_LAYER_CTRL_FMT_SHIFT);
+	writel(ctrl, dc->regs + DC9X00_LAYER_CTRL);
+
+	writel(DC9X00_BE_COMMIT_DISP0, dc->regs + DC9X00_BE_CONFIG_COMMIT);
+	writel(1, dc->regs + DC9X00_DISP0_SW_SOF_TRIGGER);
+	dc->flip_pending = true;
+	spin_unlock_irqrestore(&dc->lock, flags);
+}
+
+static void dc9x00_plane_atomic_disable(struct drm_plane *plane,
+					struct drm_atomic_commit *state)
+{
+	struct malibu_dc9x00 *dc = drm_to_dc9x00(plane->dev);
+	unsigned long flags;
+
+	spin_lock_irqsave(&dc->lock, flags);
+	dc9x00_restore_boot_fb(dc);
+	spin_unlock_irqrestore(&dc->lock, flags);
+}
+
+static const struct drm_plane_helper_funcs dc9x00_plane_helper_funcs = {
+	DRM_GEM_SHADOW_PLANE_HELPER_FUNCS,
+	.atomic_check = dc9x00_plane_atomic_check,
+	.atomic_update = dc9x00_plane_atomic_update,
+	.atomic_disable = dc9x00_plane_atomic_disable,
+};
+
+static const struct drm_plane_funcs dc9x00_plane_funcs = {
+	.update_plane = drm_atomic_helper_update_plane,
+	.disable_plane = drm_atomic_helper_disable_plane,
+	.destroy = drm_plane_cleanup,
+	DRM_GEM_SHADOW_PLANE_FUNCS,
+};
+
+static const u32 dc9x00_formats[] = {
+	DRM_FORMAT_XRGB8888,
+	DRM_FORMAT_ARGB8888,
+};
+
+static int dc9x00_crtc_atomic_check(struct drm_crtc *crtc,
+				    struct drm_atomic_commit *state)
+{
+	struct drm_crtc_state *new = drm_atomic_get_new_crtc_state(state, crtc);
+
+	if (!new->active)
+		return 0;
+
+	return drm_atomic_helper_check_crtc_primary_plane(new);
+}
+
+static void dc9x00_crtc_atomic_flush(struct drm_crtc *crtc,
+				     struct drm_atomic_commit *state)
+{
+	struct malibu_dc9x00 *dc = drm_to_dc9x00(crtc->dev);
+	struct drm_pending_vblank_event *event = crtc->state->event;
+	unsigned long flags;
+
+	if (!event)
+		return;
+	crtc->state->event = NULL;
+
+	spin_lock_irqsave(&dc->lock, flags);
+	if (crtc->state->active && dc->flip_pending &&
+	    !drm_crtc_vblank_get(crtc)) {
+		WARN_ON(dc->event);
+		dc->event = event;
+		mod_delayed_work(system_wq, &dc->flip_timeout,
+				 msecs_to_jiffies(DC9X00_FLIP_TIMEOUT_MS));
+	} else {
+		spin_lock(&crtc->dev->event_lock);
+		drm_crtc_send_vblank_event(crtc, event);
+		spin_unlock(&crtc->dev->event_lock);
+	}
+	spin_unlock_irqrestore(&dc->lock, flags);
+}
+
+static void dc9x00_crtc_atomic_enable(struct drm_crtc *crtc,
+				      struct drm_atomic_commit *state)
+{
+	drm_crtc_vblank_on(crtc);
+}
+
+static void dc9x00_crtc_atomic_disable(struct drm_crtc *crtc,
+				       struct drm_atomic_commit *state)
+{
+	struct malibu_dc9x00 *dc = drm_to_dc9x00(crtc->dev);
+	unsigned long flags;
+
+	spin_lock_irqsave(&dc->lock, flags);
+	dc9x00_restore_boot_fb(dc);
+	spin_unlock_irqrestore(&dc->lock, flags);
+
+	drm_crtc_vblank_off(crtc);
+
+	spin_lock_irq(&crtc->dev->event_lock);
+	if (crtc->state->event && !crtc->state->active) {
+		drm_crtc_send_vblank_event(crtc, crtc->state->event);
+		crtc->state->event = NULL;
+	}
+	spin_unlock_irq(&crtc->dev->event_lock);
+}
+
+static int dc9x00_enable_vblank(struct drm_crtc *crtc)
+{
+	return 0;
+}
+
+static void dc9x00_disable_vblank(struct drm_crtc *crtc)
+{
+}
+
+static const struct drm_crtc_helper_funcs dc9x00_crtc_helper_funcs = {
+	.atomic_check = dc9x00_crtc_atomic_check,
+	.atomic_flush = dc9x00_crtc_atomic_flush,
+	.atomic_enable = dc9x00_crtc_atomic_enable,
+	.atomic_disable = dc9x00_crtc_atomic_disable,
+};
+
+static const struct drm_crtc_funcs dc9x00_crtc_funcs = {
+	.reset = drm_atomic_helper_crtc_reset,
+	.destroy = drm_crtc_cleanup,
+	.set_config = drm_atomic_helper_set_config,
+	.page_flip = drm_atomic_helper_page_flip,
+	.atomic_duplicate_state = drm_atomic_helper_crtc_duplicate_state,
+	.atomic_destroy_state = drm_atomic_helper_crtc_destroy_state,
+	.enable_vblank = dc9x00_enable_vblank,
+	.disable_vblank = dc9x00_disable_vblank,
+};
+
+static int dc9x00_connector_get_modes(struct drm_connector *connector)
+{
+	struct malibu_dc9x00 *dc = drm_to_dc9x00(connector->dev);
+	struct drm_display_mode *mode;
+
+	mode = drm_mode_duplicate(connector->dev, &dc->mode);
+	if (!mode)
+		return 0;
+
+	drm_mode_set_name(mode);
+	drm_mode_probed_add(connector, mode);
+	connector->display_info.width_mm = dc->mode.width_mm;
+	connector->display_info.height_mm = dc->mode.height_mm;
+
+	return 1;
+}
+
+static const struct drm_connector_helper_funcs dc9x00_connector_helper_funcs = {
+	.get_modes = dc9x00_connector_get_modes,
+};
+
+static const struct drm_connector_funcs dc9x00_connector_funcs = {
+	.reset = drm_atomic_helper_connector_reset,
+	.fill_modes = drm_helper_probe_single_connector_modes,
+	.atomic_duplicate_state = drm_atomic_helper_connector_duplicate_state,
+	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
+};
+
+static const struct drm_encoder_funcs dc9x00_encoder_funcs = {
+	.destroy = drm_encoder_cleanup,
+};
+
+static const struct drm_mode_config_funcs dc9x00_mode_config_funcs = {
+	.fb_create = drm_gem_fb_create,
+	.atomic_check = drm_atomic_helper_check,
+	.atomic_commit = drm_atomic_helper_commit,
+};
+
+static void dc9x00_commit_tail(struct drm_atomic_commit *state)
+{
+	struct drm_device *drm = state->dev;
+
+	drm_atomic_helper_commit_modeset_disables(drm, state);
+	drm_atomic_helper_commit_modeset_enables(drm, state);
+	drm_atomic_helper_commit_planes(drm, state, DRM_PLANE_COMMIT_ACTIVE_ONLY);
+	drm_atomic_helper_commit_hw_done(state);
+	drm_atomic_helper_wait_for_flip_done(drm, state);
+	drm_atomic_helper_cleanup_planes(drm, state);
+}
+
+static const struct drm_mode_config_helper_funcs dc9x00_mode_config_helpers = {
+	.atomic_commit_tail = dc9x00_commit_tail,
+};
+
+DEFINE_DRM_GEM_DMA_FOPS(dc9x00_fops);
+
+static const struct drm_driver dc9x00_drm_driver = {
+	.driver_features = DRIVER_GEM | DRIVER_MODESET | DRIVER_ATOMIC,
+	.fops = &dc9x00_fops,
+	DRM_GEM_DMA_DRIVER_OPS,
+	DRM_FBDEV_DMA_DRIVER_OPS,
+	.name = "malibu-dc9x00",
+	.desc = "Google Malibu DC9x00 (flip only)",
+	.major = 0,
+	.minor = 1,
+};
+
+static int dc9x00_kms_init(struct malibu_dc9x00 *dc)
+{
+	struct drm_device *drm = &dc->drm;
+	int ret;
+
+	ret = drmm_mode_config_init(drm);
+	if (ret)
+		return ret;
+
+	drm->mode_config.min_width = dc->width;
+	drm->mode_config.max_width = dc->width;
+	drm->mode_config.min_height = dc->height;
+	drm->mode_config.max_height = dc->height;
+	drm->mode_config.preferred_depth = 24;
+	drm->mode_config.funcs = &dc9x00_mode_config_funcs;
+	drm->mode_config.helper_private = &dc9x00_mode_config_helpers;
+
+	ret = drm_universal_plane_init(drm, &dc->plane, 1, &dc9x00_plane_funcs,
+				       dc9x00_formats, ARRAY_SIZE(dc9x00_formats),
+				       NULL, DRM_PLANE_TYPE_PRIMARY, NULL);
+	if (ret)
+		return ret;
+	drm_plane_helper_add(&dc->plane, &dc9x00_plane_helper_funcs);
+
+	ret = drm_crtc_init_with_planes(drm, &dc->crtc, &dc->plane, NULL,
+					&dc9x00_crtc_funcs, NULL);
+	if (ret)
+		return ret;
+	drm_crtc_helper_add(&dc->crtc, &dc9x00_crtc_helper_funcs);
+
+	ret = drm_encoder_init(drm, &dc->encoder, &dc9x00_encoder_funcs,
+			       DRM_MODE_ENCODER_DSI, NULL);
+	if (ret)
+		return ret;
+	dc->encoder.possible_crtcs = drm_crtc_mask(&dc->crtc);
+
+	ret = drmm_connector_init(drm, &dc->connector, &dc9x00_connector_funcs,
+				  DRM_MODE_CONNECTOR_DSI, NULL);
+	if (ret)
+		return ret;
+	drm_connector_helper_add(&dc->connector, &dc9x00_connector_helper_funcs);
+
+	ret = drm_connector_attach_encoder(&dc->connector, &dc->encoder);
+	if (ret)
+		return ret;
+
+	ret = drm_vblank_init(drm, 1);
+	if (ret)
+		return ret;
+
+	drm_mode_config_reset(drm);
+
+	return 0;
+}
+
+static void malibu_dc9x00_select_default_mode(struct malibu_dc9x00 *dc)
+{
+	if (of_machine_is_compatible("google,malibu-kodiak"))
+		dc->mode = kodiak_panel_mode;
+	else
+		dc->mode = grizzly_panel_mode;
+
+	if (dc->width && dc->height &&
+	    (dc->width != dc->mode.hdisplay || dc->height != dc->mode.vdisplay)) {
+		dc->mode.hdisplay = dc->width;
+		dc->mode.hsync_start = dc->width + 80;
+		dc->mode.hsync_end = dc->width + 104;
+		dc->mode.htotal = dc->width + 146;
+		dc->mode.vdisplay = dc->height;
+		dc->mode.vsync_start = dc->height + 12;
+		dc->mode.vsync_end = dc->height + 16;
+		dc->mode.vtotal = dc->height + 38;
+		dc->mode.clock = dc->mode.htotal * dc->mode.vtotal * 120 / 1000;
+	}
 }
 
 static int malibu_dc9x00_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
-	int irq, ret;
+	struct malibu_dc9x00 *dc;
+	unsigned long irq_flags = 0;
+	int ret;
 
-	irq = platform_get_irq_byname(pdev, "frame-start");
-	if (irq < 0)
-		return irq;
+	dc = devm_drm_dev_alloc(dev, &dc9x00_drm_driver, struct malibu_dc9x00, drm);
+	if (IS_ERR(dc))
+		return PTR_ERR(dc);
 
-	ret = devm_request_irq(dev, irq, malibu_dc9x00_frame_start,
-			       IRQF_NO_AUTOEN, dev_name(dev), dev);
-	if (ret)
-		return dev_err_probe(dev, ret, "failed to reserve frame-start IRQ\n");
+	dc->dev = dev;
+	spin_lock_init(&dc->lock);
+	INIT_DELAYED_WORK(&dc->flip_timeout, dc9x00_flip_timeout);
+	platform_set_drvdata(pdev, dc);
 
-	dev_info(dev, "frame-start IRQ %d reserved and masked\n", irq);
-	if (sample_be_csr) {
-		ret = malibu_dc9x00_sample_be_csr(pdev, irq);
+	dc->irq = platform_get_irq_byname(pdev, "frame-start");
+	if (dc->irq < 0)
+		return dc->irq;
+
+	if (stage == DC9X00_STAGE_SCAFFOLD)
+		irq_flags = IRQF_NO_AUTOEN;
+
+	if (stage == DC9X00_STAGE_SCAFFOLD) {
+		ret = devm_request_irq(dev, dc->irq, malibu_dc9x00_frame_start,
+				       irq_flags, dev_name(dev), dc);
 		if (ret)
-			return dev_err_probe(dev, ret, "BE CSR guard failed\n");
+			return dev_err_probe(dev, ret, "failed to reserve frame-start IRQ\n");
+
+		dev_info(dev, "frame-start IRQ %d reserved and masked\n", dc->irq);
+		if (sample_be_csr) {
+			ret = malibu_dc9x00_sample_be_csr(pdev, dc->irq);
+			if (ret)
+				return dev_err_probe(dev, ret, "BE CSR guard failed\n");
+		}
+		return 0;
 	}
 
+	dc->regs = devm_platform_ioremap_resource(pdev, 0);
+	if (IS_ERR(dc->regs))
+		return PTR_ERR(dc->regs);
+
+	if (dev->pm_domain) {
+		ret = devm_pm_runtime_enable(dev);
+		if (ret)
+			return ret;
+		ret = pm_runtime_resume_and_get(dev);
+		if (ret < 0)
+			return ret;
+		dc->pm_held = true;
+	}
+
+	dc->boot_y_lo = readl(dc->regs + DC9X00_LAYER_Y_ADDR_LO);
+	dc->boot_y_hi = readl(dc->regs + DC9X00_LAYER_Y_ADDR_HI);
+	dc->boot_stride = readl(dc->regs + DC9X00_LAYER_Y_STRIDE);
+	dc->boot_size = readl(dc->regs + DC9X00_LAYER_FB_SIZE);
+	dc->boot_ctrl = readl(dc->regs + DC9X00_LAYER_CTRL);
+	dc->boot_intr_en = readl(dc->regs + DC9X00_BE_INTR_EN0);
+
+	dc->width = dc->boot_size & 0xffffU;
+	dc->height = dc->boot_size >> 16;
+	malibu_dc9x00_select_default_mode(dc);
+	if (!dc->width || !dc->height) {
+		dc->width = dc->mode.hdisplay;
+		dc->height = dc->mode.vdisplay;
+	}
+	dc->pitch = dc->boot_stride ? dc->boot_stride : dc->width * 4U;
+
+	dev_info(dev, "DC9x00 stage=%d %ux%u pitch=%u y=0x%08x%08x ctrl=0x%08x\n",
+		 stage, dc->width, dc->height, dc->pitch,
+		 dc->boot_y_hi, dc->boot_y_lo, dc->boot_ctrl);
+
+	ret = devm_request_irq(dev, dc->irq, malibu_dc9x00_frame_start,
+			       0, dev_name(dev), dc);
+	if (ret)
+		goto err_pm;
+
+	dc->storm_window = ktime_get();
+	writel(DC9X00_BE_STS0_CLEAR_MASK, dc->regs + DC9X00_BE_INTR_STS0);
+	writel(dc->boot_intr_en | DC9X00_BE_EN0_DISP0_VBLANK,
+	       dc->regs + DC9X00_BE_INTR_EN0);
+	dc->irqs_on = true;
+
+	if (stage < DC9X00_STAGE_KMS)
+		return 0;
+
+	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(36));
+	if (ret)
+		goto err_irqs;
+
+	if (!of_reserved_mem_region_to_resource_byname(dev->of_node,
+						       "boot-framebuffer",
+						       &dc->boot_fb))
+		dc->has_boot_fb = true;
+
+	ret = dc9x00_kms_init(dc);
+	if (ret)
+		goto err_irqs;
+
+	if (dc->has_boot_fb) {
+		ret = aperture_remove_conflicting_devices(dc->boot_fb.start,
+							  resource_size(&dc->boot_fb),
+							  dc9x00_drm_driver.name);
+		if (ret)
+			goto err_irqs;
+
+		ret = devm_aperture_acquire_for_platform_device(pdev, dc->boot_fb.start,
+								resource_size(&dc->boot_fb));
+		if (ret)
+			goto err_irqs;
+	}
+
+	dc->kms = true;
+	ret = drm_dev_register(&dc->drm, 0);
+	if (ret) {
+		dc->kms = false;
+		goto err_irqs;
+	}
+
+	if (fbdev)
+		drm_client_setup(&dc->drm, NULL);
+
+	dev_info(dev, "flip-only KMS registered (%ux%u@120)\n",
+		 dc->width, dc->height);
 	return 0;
+
+err_irqs:
+	dc9x00_irqs_off(dc);
+err_pm:
+	if (dc->pm_held) {
+		pm_runtime_put_sync(dev);
+		dc->pm_held = false;
+	}
+	return ret;
 }
 
 static void malibu_dc9x00_remove(struct platform_device *pdev)
 {
-	if (sample_be_csr)
+	struct malibu_dc9x00 *dc = platform_get_drvdata(pdev);
+
+	if (dc->kms) {
+		dc->going_down = true;
+		drm_dev_unplug(&dc->drm);
+		drm_atomic_helper_shutdown(&dc->drm);
+		cancel_delayed_work_sync(&dc->flip_timeout);
+		dc9x00_restore_boot_fb(dc);
+	}
+	dc9x00_irqs_off(dc);
+	if (stage == DC9X00_STAGE_SCAFFOLD && sample_be_csr)
 		pm_runtime_put_sync(&pdev->dev);
+	else if (dc->pm_held)
+		pm_runtime_put_sync(&pdev->dev);
+}
+
+static void malibu_dc9x00_shutdown(struct platform_device *pdev)
+{
+	struct malibu_dc9x00 *dc = platform_get_drvdata(pdev);
+
+	if (dc->kms) {
+		dc->going_down = true;
+		drm_atomic_helper_shutdown(&dc->drm);
+		dc9x00_restore_boot_fb(dc);
+	}
+	dc9x00_irqs_off(dc);
 }
 
 static const struct of_device_id malibu_dc9x00_of_match[] = {
@@ -148,6 +866,7 @@ MODULE_DEVICE_TABLE(of, malibu_dc9x00_of_match);
 static struct platform_driver malibu_dc9x00_driver = {
 	.probe = malibu_dc9x00_probe,
 	.remove = malibu_dc9x00_remove,
+	.shutdown = malibu_dc9x00_shutdown,
 	.driver = {
 		.name = "malibu-dc9x00",
 		.of_match_table = malibu_dc9x00_of_match,
@@ -155,5 +874,5 @@ static struct platform_driver malibu_dc9x00_driver = {
 };
 module_platform_driver(malibu_dc9x00_driver);
 
-MODULE_DESCRIPTION("Google Malibu DC9x00 frame-start IRQ scaffold");
+MODULE_DESCRIPTION("Google Malibu DC9x00 frame-start IRQ and flip-only KMS driver");
 MODULE_LICENSE("GPL");
