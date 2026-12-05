@@ -135,6 +135,23 @@ properties:
       - buck-11s
       - buck-13s
 
+  rtc:
+    type: object
+    $ref: /schemas/rtc/rtc.yaml#
+    description: DA9188 PMIC real-time clock exposed through CPM.
+    unevaluatedProperties: false
+    properties:
+      compatible:
+        const: google,da9188-rtc
+    required:
+      - compatible
+
+  tmu-thermal:
+    $ref: /schemas/thermal/google,malibu-cpm-thermal.yaml#
+
+  ntc-thermal:
+    $ref: /schemas/thermal/google,malibu-cpm-thermal.yaml#
+
 patternProperties:
   '^v?gpio$':
     type: object

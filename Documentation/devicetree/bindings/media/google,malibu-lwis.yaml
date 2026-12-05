@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/google,malibu-lwis.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Google Tensor G6 (Malibu) LWIS Camera Subsystem Devices
+
+maintainers:
+  - Peter Griffin <peter.griffin@linaro.org>
+
+description: |
+  Lightweight Imaging Subsystem (LWIS) platform and I/O devices on Google
+  Tensor G6 (Malibu) platforms, covering ISP front-end, ISP back-end, GCV,
+  and top-level management nodes.
+
+properties:
+  compatible:
+    enum:
+      - google,lwis-top-device
+      - google,lwis-dpm-device
+      - google,lwis-test-device
+      - google,lwis-ioreg-device
+      - google,lwis-i2c-device
+      - google,lwis-spi-device
+
+  reg:
+    minItems: 1
+    maxItems: 4
+
+  reg-names:
+    minItems: 1
+    maxItems: 4
+
+  interrupts:
+    minItems: 1
+    maxItems: 16
+
+  interrupt-names:
+    minItems: 1
+    maxItems: 16
+
+  iommus:
+    minItems: 1
+    maxItems: 256
+
+  power-domains:
+    maxItems: 1
+
+required:
+  - compatible
+
+additionalProperties: false
+
+examples:
+  - |
+    soc {
+        #address-cells = <2>;
+        #size-cells = <2>;
+
+        lwis-top {
+            compatible = "google,lwis-top-device";
+            status = "disabled";
+        };
+
+        lwis-ispfe@3e000000 {
+            compatible = "google,lwis-ioreg-device";
+            reg = <0x0 0x3e000000 0x0 0x1000000>;
+            reg-names = "ispfe";
+            status = "disabled";
+        };
+    };

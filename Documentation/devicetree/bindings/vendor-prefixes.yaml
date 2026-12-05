@@ -1327,6 +1327,8 @@ patternProperties:
     description: Shenzhen PineRiver Designs Co., Ltd.
   "^pixcir,.*":
     description: PIXCIR MICROELECTRONICS Co., Ltd
+  "^pkvm,.*":
+    description: Protected KVM (pKVM) hypervisor
   "^plantower,.*":
     description: Plantower Co., Ltd
   "^plathome,.*":

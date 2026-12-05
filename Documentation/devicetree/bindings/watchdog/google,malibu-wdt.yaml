@@ -19,7 +19,11 @@ allOf:
 
 properties:
   compatible:
-    const: google,malibu-wdt
+    oneOf:
+      - const: google,malibu-wdt
+      - items:
+          - const: google,malibu-wdt
+          - const: google,wdt
 
   reg:
     maxItems: 1
