@@ -20,7 +20,13 @@ allOf:
 
 properties:
   compatible:
-    const: syna,s3908
+    oneOf:
+      - enum:
+          - syna,s3908
+          - synaptics,tcm-spi
+      - items:
+          - const: synaptics,tcm-spi
+          - const: syna,s3908
 
   reg:
     maxItems: 1

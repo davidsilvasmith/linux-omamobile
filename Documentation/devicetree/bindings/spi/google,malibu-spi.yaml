@@ -18,7 +18,13 @@ allOf:
 
 properties:
   compatible:
-    const: google,malibu-spi
+    oneOf:
+      - enum:
+          - google,malibu-spi
+          - google,spi
+      - items:
+          - const: google,spi
+          - const: google,malibu-spi
 
   reg:
     maxItems: 1

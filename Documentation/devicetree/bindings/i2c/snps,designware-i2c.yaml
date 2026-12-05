@@ -38,6 +38,8 @@ properties:
     oneOf:
       - description: Generic Synopsys DesignWare I2C controller
         const: snps,designware-i2c
+      - description: Google Tensor G6 Malibu DesignWare I2C controller
+        const: google,i2c-mbu
       - description: Renesas RZ/N1D I2C controller
         items:
           - const: renesas,r9a06g032-i2c  # RZ/N1D
@@ -49,8 +51,14 @@ properties:
               - mobileye,eyeq7h-i2c
           - const: mobileye,eyeq6lplus-i2c
           - const: snps,designware-i2c
+      - description: Google Tensor G6 Malibu DesignWare I2C controller with fallbacks
+        items:
+          - const: google,i2c-mbu
+          - const: google,malibu-i2c
+          - const: snps,designware-i2c
       - items:
           - enum:
+              - google,i2c-mbu
               - google,malibu-i2c
               - mobileye,eyeq6lplus-i2c
               - mscc,ocelot-i2c

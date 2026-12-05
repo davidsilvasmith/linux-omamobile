@@ -21,7 +21,8 @@ description: |
   SPMI bus (spmi@ebf1000, PMIC block at USID 0xf). Vendor stock device trees
   use "maxim,max77779pmic-spmi" with a nested "max77779-pmic-irq" node; in
   mainline DT this reconciles to "maxim,max77779-pmic-spmi" with flat
-  interrupt-controller properties matching "maxim,max77779-pmic".
+  interrupt-controller properties matching "maxim,max77779-pmic". The stock
+  compatible alias is also accepted alongside the mainline SPMI string.
 
   The PMIC block owns the chip's interrupt line (INTB) and is the interrupt
   controller for the chip's interrupt sources. The first cell of an
@@ -45,6 +46,7 @@ properties:
     enum:
       - maxim,max77779-pmic
       - maxim,max77779-pmic-spmi
+      - maxim,max77779pmic-spmi
 
   reg:
     maxItems: 1
