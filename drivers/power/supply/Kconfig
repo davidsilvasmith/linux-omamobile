@@ -461,15 +461,40 @@ config BATTERY_MAX17042
 
 config BATTERY_MAX77779
 	tristate "Maxim MAX77779 Fuel Gauge"
-	depends on I2C
-	select REGMAP_I2C
+	depends on I2C || SPMI
 	help
 	  Report battery measurements from a MAX77779 fuel gauge. The gauge
 	  keeps its battery model; after a power-on reset the driver loads
 	  the model given in the device tree, if there is one. Charger
 	  control is not provided.
 
-	  The module is named max77779_battery.
+	  The core module is named max77779_battery.
+
+config BATTERY_MAX77779_I2C
+	tristate "Maxim MAX77779 Fuel Gauge (I2C)"
+	depends on BATTERY_MAX77779 && I2C
+	default BATTERY_MAX77779
+	select REGMAP_I2C
+	help
+	  Say Y or M here to enable I2C transport support for the Maxim
+	  MAX77779 fuel gauge, as used on the Google Pixel 9a. This driver
+	  initializes the I2C regmap, reads PMIC firmware revisions, and
+	  delegates gauge logic to the core driver.
+
+	  The module is named max77779_battery_i2c.
+
+config BATTERY_MAX77779_SPMI
+	tristate "Maxim MAX77779 Fuel Gauge (SPMI)"
+	depends on BATTERY_MAX77779 && SPMI
+	default BATTERY_MAX77779
+	select REGMAP_SPMI
+	help
+	  Say Y or M here to enable SPMI transport support for the Maxim
+	  MAX77779 fuel gauge, as used on Google Tensor G6 (Malibu) boards.
+	  This driver initializes the extended SPMI regmap and delegates
+	  gauge logic to the core driver.
+
+	  The module is named max77779_battery_spmi.
 
 config CHARGER_MAX77779
 	tristate "Maxim MAX77779 battery charger"
