@@ -92,14 +92,17 @@ config PHY_ECONET_PCIE
 	  EcoNet SoCs including EN751221 and EN7528.
 
 config PHY_GOOGLE_MALIBU_CDPHY
-	tristate "Google Malibu display C/D-PHY scaffold"
+	tristate "Google Malibu Synopsys DW MIPI CD-PHY G301 driver"
 	depends on OF && (ARM64 || COMPILE_TEST)
 	select GENERIC_PHY
+	select GENERIC_PHY_MIPI_DPHY
+	select REGMAP_MMIO
 	help
-	  Register the DSI0 PHY provider on Google Malibu.
-	  This bring-up scaffold does not program hardware or enable DSI output.
-	  PHY initialization and power-on fail until those operations are implemented.
-	  To build the provider as a module, choose M here.
+	  Enable support for the Synopsys DesignWare MIPI CD-PHY G301
+	  transmitter on Google Malibu (Tensor G6). Provides initialization,
+	  D-PHY/ULPS mode control, 38.4 MHz PLL and lane timing calculation,
+	  and power-on/power-off sequencing.
+	  To build this driver as a module, choose M here.
 
 config PHY_GOOGLE_USB
 	tristate "Google Tensor SoC USB PHY driver"
