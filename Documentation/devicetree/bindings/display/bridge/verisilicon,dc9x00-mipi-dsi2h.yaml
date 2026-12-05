@@ -132,7 +132,7 @@ examples:
 
     dsi@f7d8000 {
         compatible = "verisilicon,dc9x00-mipi-dsi2h";
-        reg = <0x0 0x0f7d8000 0x0 0x800>;
+        reg = <0x0f7d8000 0x800>;
         phys = <&dsi0_phy 0>;
         phy-names = "dphy";
         power-domains = <&cpm MALIBU_CPM_PD_DSI0>;
