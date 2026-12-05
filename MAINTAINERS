@@ -11234,6 +11234,7 @@ F:	Documentation/devicetree/bindings/usb/google,malibu-dwc3.yaml
 F:	Documentation/devicetree/bindings/usb/maxim,max77779-tcpc-spmi.yaml
 F:	arch/arm64/boot/dts/exynos/google/
 F:	arch/arm64/boot/dts/google/
+F:	arch/arm64/configs/malibu_waydroid.config
 F:	drivers/clk/clk-google-malibu-cpm.c
 F:	drivers/clk/samsung/clk-gs101.c
 F:	drivers/clk/samsung/clk-gs201.c
