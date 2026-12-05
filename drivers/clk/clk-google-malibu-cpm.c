@@ -12,6 +12,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
 #include <linux/regulator/driver.h>
@@ -40,6 +41,10 @@
 #define MALIBU_CPM_HSION_DOMAIN		7
 #define MALIBU_CPM_HSIOS_DOMAIN		8
 #define MALIBU_CPM_LSIOE_DOMAIN		5
+#define MALIBU_CPM_THERMAL_DESTINATION	0x0c
+#define MALIBU_CPM_THERMAL_TIMEOUT_MS	1000
+#define MALIBU_CPM_THERMAL_REQ		GENMASK(31, 24)
+#define MALIBU_CPM_THERMAL_STATUS	GENMASK(31, 24)
 #define MALIBU_CPM_CLOCK_TIMEOUT_MS	1000
 #define MALIBU_CPM_RESET_TIMEOUT_MS	3000
 #define MALIBU_CPM_DISPLAY_DOMAIN	0x23
@@ -296,6 +301,47 @@ int malibu_cpm_ufs_decouple_enable(struct device *supplier)
 	return malibu_cpm_write_ufs_enable(cpm, MALIBU_CPM_UFS_VCCQ_CONTROL);
 }
 EXPORT_SYMBOL_GPL(malibu_cpm_ufs_decouple_enable);
+
+/**
+ * malibu_cpm_read_thermal - read a Malibu CPM TMU or NTC sensor temperature
+ * @supplier: parent CPM device (google,malibu-cpm-io)
+ * @service: sensor domain selector (0 = on-die TMU, 1 = board NTC)
+ * @sensor_id: DT thermal-sensor channel index
+ * @temp_mc: output temperature in millidegrees Celsius
+ */
+int malibu_cpm_read_thermal(struct device *supplier, u8 service, u8 sensor_id,
+			    int *temp_mc)
+{
+	const u32 payload[] = {
+		FIELD_PREP(MALIBU_CPM_THERMAL_REQ, service) | sensor_id, 0, 0,
+	};
+	struct malibu_cpm *cpm;
+	u32 reply[3];
+	int ret;
+
+	if (!supplier || !temp_mc)
+		return -EINVAL;
+
+	guard(device)(supplier);
+	if (supplier->driver != &malibu_cpm_driver.driver)
+		return -EPROBE_DEFER;
+
+	cpm = dev_get_drvdata(supplier);
+	if (!cpm)
+		return -EPROBE_DEFER;
+
+	ret = malibu_cpm_request(cpm, MALIBU_CPM_THERMAL_DESTINATION, payload,
+				 MALIBU_CPM_THERMAL_TIMEOUT_MS, 0, reply);
+	if (ret)
+		return ret;
+
+	if (FIELD_GET(MALIBU_CPM_THERMAL_STATUS, reply[0]))
+		return -EPIPE;
+
+	*temp_mc = (s32)reply[1];
+	return 0;
+}
+EXPORT_SYMBOL_GPL(malibu_cpm_read_thermal);
 
 struct malibu_cpm_usb2_rail {
 	struct regulator_desc desc;
@@ -1325,6 +1371,9 @@ static int malibu_cpm_probe(struct platform_device *pdev)
 	if (ret)
 		dev_warn(dev, "UFS regulator service unavailable: %pe\n", ERR_PTR(ret));
 	platform_set_drvdata(pdev, cpm);
+	ret = devm_of_platform_populate(dev);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to populate CPM children\n");
 	return 0;
 }
 
