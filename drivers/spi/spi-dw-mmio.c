@@ -519,6 +519,8 @@ static const struct of_device_id dw_spi_mmio_of_match[] = {
 	{ .compatible = "canaan,k210-spi", dw_spi_canaan_k210_init},
 	{ .compatible = "amd,pensando-elba-spi", .data = dw_spi_elba_init},
 	{ .compatible = "starfive,jhb100-sfc", .data = dw_spi_jhb100_init},
+	{ .compatible = "google,malibu-spi", .data = dw_spi_pssi_init},
+	{ .compatible = "google,spi", .data = dw_spi_pssi_init},
 	{ /* end of table */}
 };
 MODULE_DEVICE_TABLE(of, dw_spi_mmio_of_match);
