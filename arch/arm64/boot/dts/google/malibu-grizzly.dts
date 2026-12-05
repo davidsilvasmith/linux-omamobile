@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 /dts-v1/;
 
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/i3c/i3c.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/leds/common.h>
+
 #include "malibu.dtsi"
 
 / {
@@ -33,8 +38,13 @@
 	};
 
 	/* Keep the case-sensitive path used by the bootloader console fixup. */
-	pinctrl@3BCE0000 {
+	lsios_pinctrl: pinctrl@3BCE0000 {
+		compatible = "google,malibu-lsios-pinctrl";
 		reg = <0x0 0x3bce0000 0x0 0x44000>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
 		status = "disabled";
 	};
 
@@ -89,9 +99,137 @@
 		#phy-cells = <0>;
 		status = "disabled";
 	};
+
+	nfc@8 {
+		compatible = "st,st54j-i2c", "st,st21nfcc-i2c";
+		reg = <0x08>;
+		interrupts-extended = <&gdmc_pinctrl 1 IRQ_TYPE_LEVEL_HIGH>;
+		reset-gpios = <&lsioe_pinctrl 0x13 GPIO_ACTIVE_HIGH>;
+		status = "disabled";
+	};
+
+	haptic-driver@43 {
+		compatible = "cirrus,cs40l26a";
+		reg = <0x43>;
+		interrupts-extended = <&aoss_alert_gpio 0x3f IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&lsioe_pinctrl 0x24 GPIO_ACTIVE_LOW>;
+		cirrus,boost-peak-microamp = <2500000>;
+		cirrus,boost-ctl-microvolt = <11000000>;
+		cirrus,vpbr-threshold-microvolt = <3008000>;
+		cirrus,lra-f0-hz = <130>;
+		cirrus,lra-redc-micro-ohms = <13000000>;
+		status = "disabled";
+	};
+};
+
+&lsioe_i2c0 {
+	led-controller@63 {
+		compatible = "ti,lm3644";
+		reg = <0x63>;
+		enable-gpios = <&lsios_pinctrl 0x18 GPIO_ACTIVE_HIGH>;
+		status = "disabled";
+
+		led {
+			function = LED_FUNCTION_TORCH;
+			color = <LED_COLOR_ID_WHITE>;
+			led-sources = <1 2>;
+			led-max-microamp = <50000>;
+		};
+	};
+};
+
+&aoss_pg_i3c0 {
+	amplifier@48 {
+		compatible = "ti,tas25xx";
+		reg = <0x48 0x0 (I2C_FM | I2C_NO_FILTER_LOW_FREQUENCY)>;
+		interrupts-extended = <&aoss_alert_gpio 0x41 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&lsios_pinctrl 0x2d GPIO_ACTIVE_LOW>;
+		#sound-dai-cells = <0>;
+		ti,max-channels = <2>;
+		ti,channel-0 = <0x48>;
+		ti,channel-1 = <0x49>;
+		status = "disabled";
+	};
+
+	amplifier@49 {
+		compatible = "ti,tas25xx";
+		reg = <0x49 0x0 (I2C_FM | I2C_NO_FILTER_LOW_FREQUENCY)>;
+		#sound-dai-cells = <0>;
+		ti,max-channels = <0>;
+		status = "disabled";
+	};
+};
+
+&aoss_pg_spi0 {
+	uwb@0 {
+		compatible = "samsung,u100";
+		reg = <0>;
+		spi-max-frequency = <20000000>;
+		interrupts-extended = <&aoss_alert_gpio 0x2c IRQ_TYPE_LEVEL_HIGH>;
+		reset-gpios = <&lsios_pinctrl 0x2b GPIO_ACTIVE_LOW>;
+		enable-gpios = <&aoss_alert_gpio 0x2b GPIO_ACTIVE_HIGH>;
+		samsung,power-switch-gpios = <&lsios_pinctrl 0x32 GPIO_ACTIVE_HIGH>;
+		samsung,sync-gpios = <&aoss_alert_gpio 0x2d GPIO_ACTIVE_HIGH>;
+		status = "disabled";
+	};
+};
+
+&aoss_pg_spi2 {
+	touchscreen@0 {
+		compatible = "syna,s3908";
+		reg = <0>;
+		spi-max-frequency = <19200000>;
+		interrupts-extended = <&aoss_alert_gpio 0x36 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&da9188_gpio 0x11 GPIO_ACTIVE_LOW>;
+		status = "disabled";
+	};
+};
+
+&aoss_pg_uart0 {
+	bluetooth {
+		compatible = "brcm,bcm4390-bt", "brcm,bcm4389-bt";
+		max-speed = <3000000>;
+		shutdown-gpios = <&da9188_vgpio 0x13 GPIO_ACTIVE_HIGH>;
+		brcm,ble-dbo-gpios = <&da9188_vgpio 0x14 GPIO_ACTIVE_HIGH>;
+		device-wakeup-gpios = <&aoss_alert_gpio 0x29 GPIO_ACTIVE_HIGH>;
+		interrupts-extended = <&aoss_alert_gpio 0x2a IRQ_TYPE_EDGE_RISING>;
+		interrupt-names = "host-wakeup";
+		status = "disabled";
+	};
+};
+
+&pcie1 {
+	pcie@0,0 {
+		compatible = "pci1ae0,c001", "pciclass,0604";
+		device_type = "pci";
+		reg = <0x0 0x0 0x0 0x0 0x0>;
+		bus-range = <0x01 0xff>;
+		#address-cells = <3>;
+		#size-cells = <2>;
+		ranges;
+		status = "disabled";
+
+		wifi@0,0 {
+			compatible = "pci14e4,4438";
+			reg = <0x10000 0x0 0x0 0x0 0x0>;
+			brcm,board-type = "google,malibu-grizzly";
+			reset-gpios = <&hsios_ufs_gpio 0x0a GPIO_ACTIVE_LOW>;
+			interrupts-extended = <&aoss_alert_gpio 0x5a IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "host-wake";
+			status = "disabled";
+		};
+	};
 };
 
 &spmi_cpm {
+	max77779_charger: charger@3 {
+		compatible = "maxim,max77779-charger-spmi";
+		reg = <0x3 0>;
+		interrupt-parent = <&max77779_pmic>;
+		interrupts = <2 IRQ_TYPE_LEVEL_LOW>;
+		status = "disabled";
+	};
+
 	/* The bootloader updates this connector by its full DT path. */
 	tcpc: max77759tcpc-spmi@4 {
 		compatible = "maxim,max77779-tcpc-spmi";
@@ -106,6 +244,32 @@
 			data-role = "device";
 			typec-power-opmode = "default";
 			pd-disable;
+		};
+	};
+
+	max77779_fg: fuel-gauge@6 {
+		compatible = "maxim,max77779-fg-spmi";
+		reg = <0x6 0>;
+		interrupt-parent = <&max77779_pmic>;
+		interrupts = <1 IRQ_TYPE_LEVEL_LOW>;
+		power-supplies = <&max77779_charger>;
+		status = "disabled";
+	};
+
+	max77779_pmic: pmic@f {
+		compatible = "maxim,max77779-pmic-spmi";
+		reg = <0xf 0>;
+		interrupts-extended = <&aoss_alert_gpio 0x60 IRQ_TYPE_LEVEL_LOW>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		status = "disabled";
+
+		max77779_sgpio: gpio {
+			compatible = "maxim,max77779-sgpio";
+			gpio-controller;
+			#gpio-cells = <2>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
 		};
 	};
 };
