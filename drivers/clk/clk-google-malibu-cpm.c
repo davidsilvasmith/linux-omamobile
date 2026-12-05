@@ -42,6 +42,12 @@
 #define MALIBU_CPM_LSIOE_DOMAIN		5
 #define MALIBU_CPM_CLOCK_TIMEOUT_MS	1000
 #define MALIBU_CPM_RESET_TIMEOUT_MS	3000
+#define MALIBU_CPM_DISPLAY_DOMAIN	0x23
+#define MALIBU_CPM_DSI0_PIXEL_CLOCK	0x01
+#define MALIBU_CPM_DSI_PHY_CLOCK	0x03
+#define MALIBU_CPM_DISPLAY_BE_CLOCK	0x04
+#define MALIBU_CPM_DISPLAY_FE0_CLOCK	0x05
+#define MALIBU_CPM_CLOCK_GET_STATUS	2
 
 #define MALIBU_MBFS_DESTINATION		0x14
 #define MALIBU_MBFS_TIMEOUT_MS		10000
@@ -55,8 +61,11 @@
 #define MALIBU_MBFS_READ			0x70000000
 #define MALIBU_MBFS_WRITE		0x80000000
 #define MALIBU_MBFS_NAME_SIZE		16
-#define MALIBU_MBFS_DOMAIN_COUNT	(MALIBU_CPM_PD_UFS + 1)
+#define MALIBU_MBFS_DOMAIN_COUNT	(MALIBU_CPM_PD_DSI0 + 1)
 #define MALIBU_MBFS_NO_PARENT		-1
+#define MALIBU_MBFS_DISPLAY_WRAPPER_ID	0x08
+#define MALIBU_MBFS_DISPLAY_BE_ID	0x200
+#define MALIBU_MBFS_DISPLAY_DSI0_ID	0x203
 
 struct malibu_cpm {
 	struct device *dev;
@@ -881,9 +890,93 @@ static int malibu_mbfs_set_domain(struct malibu_cpm_domain *domain, bool on)
 	return ret;
 }
 
+static bool display_be_selector4_gate;
+module_param(display_be_selector4_gate, bool, 0400);
+MODULE_PARM_DESC(display_be_selector4_gate, "Sample DPU LPCM selector 4 gate around BE votes");
+
+static bool malibu_mbfs_trace_be_gate(const struct malibu_cpm_domain *domain)
+{
+	return display_be_selector4_gate && domain->id == MALIBU_MBFS_DISPLAY_BE_ID;
+}
+
+static int malibu_cpm_read_display_gate(struct malibu_cpm *cpm, u8 selector, s32 *reply)
+{
+	u32 command = malibu_cpm_command(MALIBU_CPM_CLOCK_SERVICE,
+					 MALIBU_CPM_DISPLAY_DOMAIN, selector,
+					 MALIBU_CPM_CLOCK_GET_STATUS);
+
+	/* D1 status op 2 with bit 0 set compares this cell's gate acknowledgment. */
+	return malibu_cpm_lpcm_request(cpm, command, BIT(0), MALIBU_CPM_CLOCK_TIMEOUT_MS, reply);
+}
+
+static int malibu_cpm_sample_be_gate(struct malibu_cpm *cpm, const char *phase)
+{
+	s32 reply;
+	int ret;
+
+	ret = malibu_cpm_read_display_gate(cpm, MALIBU_CPM_DISPLAY_BE_CLOCK, &reply);
+	if (ret)
+		dev_info(cpm->dev, "display-be-selector4-gate: %s transport=%d\n", phase, ret);
+	else
+		dev_info(cpm->dev, "display-be-selector4-gate: %s firmware=%d\n", phase, reply);
+	return ret;
+}
+
+int malibu_cpm_check_be_csr(struct device *supplier)
+{
+	static const struct {
+		const char *name;
+		bool expected;
+	} votes[] = {
+		{ "dpu.v", true }, { "DpuBe.v", true },
+		{ "DpuFe0.v", false }, { "DpuFe1.v", false },
+		{ "DpuDsi0.v", false }, { "DpuDsi1.v", false },
+		{ "DpuDp0.v", false },
+	};
+	struct malibu_cpm *cpm;
+	unsigned int i;
+	s32 gate;
+	int ret;
+
+	if (!display_be_selector4_gate ||
+	    !of_machine_is_compatible("google,malibu") ||
+	    !of_device_is_compatible(supplier->of_node, "google,malibu-cpm-io"))
+		return -EOPNOTSUPP;
+
+	guard(device)(supplier);
+	cpm = dev_get_drvdata(supplier);
+	if (!cpm || !cpm->mbfs_root)
+		return -ENODEV;
+
+	for (i = 0; i < ARRAY_SIZE(votes); i++) {
+		u32 handle;
+		bool on;
+
+		ret = malibu_mbfs_lookup(cpm, cpm->mbfs_root, votes[i].name, &handle);
+		if (!ret)
+			ret = malibu_mbfs_read_domain(&(struct malibu_cpm_domain){
+				.cpm = cpm,
+				.handle = handle,
+			}, &on);
+		if (ret)
+			return ret;
+		dev_info(supplier, "display-be-csr: %s AP vote=%u\n", votes[i].name, on);
+		if (on != votes[i].expected)
+			return -EBUSY;
+	}
+
+	ret = malibu_cpm_read_display_gate(cpm, MALIBU_CPM_DISPLAY_BE_CLOCK, &gate);
+	if (ret)
+		return ret;
+	dev_info(supplier, "display-be-csr: powered selector 4 gate=%d\n", gate);
+	return gate == 1 ? 0 : -EIO;
+}
+EXPORT_SYMBOL_GPL(malibu_cpm_check_be_csr);
+
 static int malibu_mbfs_power_on(struct generic_pm_domain *genpd)
 {
 	struct malibu_cpm_domain *domain = container_of(genpd, struct malibu_cpm_domain, genpd);
+	bool trace_be_gate = malibu_mbfs_trace_be_gate(domain);
 	bool on;
 	int ret;
 
@@ -899,23 +992,37 @@ static int malibu_mbfs_power_on(struct generic_pm_domain *genpd)
 	if (ret || on)
 		return ret;
 
+	if (trace_be_gate) {
+		ret = malibu_cpm_sample_be_gate(domain->cpm, "before-on");
+		if (ret)
+			return ret;
+	}
 	ret = malibu_mbfs_set_domain(domain, true);
-	if (!ret)
+	if (!ret) {
 		domain->powered_here = true;
+		if (trace_be_gate)
+			malibu_cpm_sample_be_gate(domain->cpm, "after-on");
+	}
 	return ret;
 }
 
 static int malibu_mbfs_power_off(struct generic_pm_domain *genpd)
 {
 	struct malibu_cpm_domain *domain = container_of(genpd, struct malibu_cpm_domain, genpd);
+	bool trace_be_gate = malibu_mbfs_trace_be_gate(domain);
 	int ret;
 
 	if (domain->lazy && !domain->powered_here)
 		return 0;
 
+	if (trace_be_gate)
+		malibu_cpm_sample_be_gate(domain->cpm, "before-off");
 	ret = malibu_mbfs_set_domain(domain, false);
-	if (!ret)
+	if (!ret) {
 		domain->powered_here = false;
+		if (trace_be_gate)
+			malibu_cpm_sample_be_gate(domain->cpm, "after-off");
+	}
 	return ret;
 }
 
@@ -963,6 +1070,18 @@ static int malibu_cpm_register_domains(struct malibu_cpm *cpm)
 		},
 		[MALIBU_CPM_PD_UFS] = {
 			"HsioSUfs.v", 0x220, MALIBU_CPM_PD_UFS_PREP, .lazy = true,
+		},
+		[MALIBU_CPM_PD_DPU_WRAPPER] = {
+			"dpu.v", MALIBU_MBFS_DISPLAY_WRAPPER_ID, MALIBU_MBFS_NO_PARENT,
+			.lazy = true,
+		},
+		[MALIBU_CPM_PD_DPU_BE] = {
+			"DpuBe.v", MALIBU_MBFS_DISPLAY_BE_ID, MALIBU_CPM_PD_DPU_WRAPPER,
+			.lazy = true,
+		},
+		[MALIBU_CPM_PD_DSI0] = {
+			"DpuDsi0.v", MALIBU_MBFS_DISPLAY_DSI0_ID, MALIBU_CPM_PD_DPU_BE,
+			.lazy = true,
 		},
 	};
 	struct device *dev = cpm->dev;
@@ -1065,6 +1184,22 @@ static int malibu_cpm_register_clocks(struct malibu_cpm *cpm)
 		},
 		[MALIBU_CPM_CLK_UFS_DEEP_H8] = {
 			"malibu-ufs-deep-h8", MALIBU_CPM_HSIOS_DOMAIN, 4, &malibu_cpm_ufs_clock_ops,
+		},
+		[MALIBU_CPM_CLK_DSI0_PIXEL] = {
+			"malibu-dsi0-pixel", MALIBU_CPM_DISPLAY_DOMAIN,
+			MALIBU_CPM_DSI0_PIXEL_CLOCK,
+		},
+		[MALIBU_CPM_CLK_DSI_PHY] = {
+			"malibu-dsi-phy", MALIBU_CPM_DISPLAY_DOMAIN,
+			MALIBU_CPM_DSI_PHY_CLOCK,
+		},
+		[MALIBU_CPM_CLK_DISPLAY_BE] = {
+			"malibu-display-be", MALIBU_CPM_DISPLAY_DOMAIN,
+			MALIBU_CPM_DISPLAY_BE_CLOCK,
+		},
+		[MALIBU_CPM_CLK_DISPLAY_FE0] = {
+			"malibu-display-fe0", MALIBU_CPM_DISPLAY_DOMAIN,
+			MALIBU_CPM_DISPLAY_FE0_CLOCK,
 		},
 	};
 	struct clk_hw_onecell_data *clocks;
