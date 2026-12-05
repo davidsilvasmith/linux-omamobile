@@ -66,6 +66,7 @@ properties:
           - pci14e4,4434  # BCM4388
           - pci14e4,4441  # BCM4389
           - pci14e4,4449  # BCM4383
+          - pci14e4,4438  # BCM4390
           - pci14e4,449d  # BCM43752
 
   reg:

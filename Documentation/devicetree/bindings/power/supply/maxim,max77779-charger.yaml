@@ -9,20 +9,27 @@ title: Maxim MAX77779 battery charger
 maintainers:
   - W4HO <87742609+W4HO-ham@users.noreply.github.com>
 
-description:
+description: |
   The switching charger of the Maxim MAX77779 power management IC, on the
-  same I2C bus as its fuel gauge. It charges the battery from USB and
-  powers the system from it. The MAX77779's charger, fuel gauge and Type-C
-  controller answer at their own I2C addresses with their own register
-  maps, so each is described as its own I2C device rather than as a cell
-  of one multi-function device.
+  same I2C or SPMI bus as its fuel gauge. It charges the battery from USB
+  and powers the system from it. The MAX77779's charger, fuel gauge and
+  Type-C controller answer at their own bus addresses with their own
+  register maps, so each is described as its own device rather than as a
+  cell of one multi-function device.
+
+  On Google Tensor G6 (Malibu), the charger sits on the SmartDV SPMI bus
+  at USID 0x3. Vendor stock device trees use "maxim,max77779chrg-spmi",
+  which reconciles in mainline to "maxim,max77779-charger-spmi" alongside
+  I2C "maxim,max77779-charger".
 
 allOf:
   - $ref: power-supply.yaml#
 
 properties:
   compatible:
-    const: maxim,max77779-charger
+    enum:
+      - maxim,max77779-charger
+      - maxim,max77779-charger-spmi
 
   reg:
     maxItems: 1

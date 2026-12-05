@@ -20,7 +20,9 @@ properties:
               - infineon,cyw43439-bt
           - const: brcm,bcm4329-bt
       - items:
-          - const: brcm,bcm4398-bt
+          - enum:
+              - brcm,bcm4390-bt
+              - brcm,bcm4398-bt
           - const: brcm,bcm4389-bt
       - enum:
           - brcm,bcm20702a1
