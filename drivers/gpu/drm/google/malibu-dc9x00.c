@@ -35,6 +35,7 @@
 #include <drm/clients/drm_client_setup.h>
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
+#include <drm/drm_bridge.h>
 #include <drm/drm_connector.h>
 #include <drm/drm_crtc.h>
 #include <drm/drm_drv.h>
@@ -48,6 +49,7 @@
 #include <drm/drm_gem_framebuffer_helper.h>
 #include <drm/drm_managed.h>
 #include <drm/drm_modeset_helper_vtables.h>
+#include <drm/drm_of.h>
 #include <drm/drm_plane.h>
 #include <drm/drm_print.h>
 #include <drm/drm_probe_helper.h>
@@ -618,6 +620,7 @@ static const struct drm_driver dc9x00_drm_driver = {
 static int dc9x00_kms_init(struct malibu_dc9x00 *dc)
 {
 	struct drm_device *drm = &dc->drm;
+	struct drm_bridge *bridge;
 	int ret;
 
 	ret = drmm_mode_config_init(drm);
@@ -651,15 +654,31 @@ static int dc9x00_kms_init(struct malibu_dc9x00 *dc)
 		return ret;
 	dc->encoder.possible_crtcs = drm_crtc_mask(&dc->crtc);
 
-	ret = drmm_connector_init(drm, &dc->connector, &dc9x00_connector_funcs,
-				  DRM_MODE_CONNECTOR_DSI, NULL);
-	if (ret)
-		return ret;
-	drm_connector_helper_add(&dc->connector, &dc9x00_connector_helper_funcs);
+	/*
+	 * Attach downstream DSI2H bridge when enabled in DT; otherwise keep
+	 * the self-contained flip-only DSI connector over bootloader scanout.
+	 */
+	bridge = devm_drm_of_get_bridge(dc->dev, dc->dev->of_node, 0, 0);
+	if (IS_ERR(bridge)) {
+		if (PTR_ERR(bridge) != -ENODEV)
+			return PTR_ERR(bridge);
 
-	ret = drm_connector_attach_encoder(&dc->connector, &dc->encoder);
-	if (ret)
-		return ret;
+		ret = drmm_connector_init(drm, &dc->connector,
+					  &dc9x00_connector_funcs,
+					  DRM_MODE_CONNECTOR_DSI, NULL);
+		if (ret)
+			return ret;
+		drm_connector_helper_add(&dc->connector,
+					 &dc9x00_connector_helper_funcs);
+
+		ret = drm_connector_attach_encoder(&dc->connector, &dc->encoder);
+		if (ret)
+			return ret;
+	} else {
+		ret = drm_bridge_attach(&dc->encoder, bridge, NULL, 0);
+		if (ret)
+			return ret;
+	}
 
 	ret = drm_vblank_init(drm, 1);
 	if (ret)
