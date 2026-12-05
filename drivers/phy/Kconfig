@@ -66,6 +66,16 @@ config PHY_CAN_TRANSCEIVER
 	  functional modes using gpios and sets the attribute max link
 	  rate, for CAN drivers.
 
+config PHY_GOOGLE_MALIBU_CDPHY
+	tristate "Google Malibu DSI0 C/D-PHY scaffold"
+	depends on OF && (ARM64 || COMPILE_TEST)
+	select GENERIC_PHY
+	help
+	  Register a generic PHY provider for the Malibu DSI0 C/D-PHY and
+	  manage its CPM power domain during bring-up.
+	  To build this driver as a module, choose M here. The module is
+	  called phy-google-malibu-cdphy.
+
 config PHY_EYEQ5_ETH
 	tristate "Ethernet PHY Driver on EyeQ5"
 	depends on OF
