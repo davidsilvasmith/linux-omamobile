@@ -453,3 +453,4 @@
 	};
 };
 
+#include "malibu-usb2.dtsi"
