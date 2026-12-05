@@ -93,6 +93,8 @@
 	lsioe_pinctrl: pinctrl@3a0e0000 {
 		compatible = "google,malibu-lsioe-i2c3-pinctrl";
 		reg = <0x0 0x3a0e0000 0x0 0x25000>;
+		gpio-controller;
+		#gpio-cells = <2>;
 		power-domains = <&cpm MALIBU_CPM_PD_LSIOE_CLI>;
 		power-domain-names = "csr_access_pd";
 		status = "disabled";

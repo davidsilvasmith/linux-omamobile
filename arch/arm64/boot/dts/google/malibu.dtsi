@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 
 #include <dt-bindings/clock/google,malibu-cpm-io.h>
+#include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 
 / {
@@ -391,6 +392,22 @@
 		mboxes = <&cpm_tx 0>, <&cpm_rx 0>;
 		mbox-names = "tx", "rx";
 		status = "disabled";
+
+		da9188_gpio: gpio {
+			compatible = "google,da9188-gpio";
+			gpio-controller;
+			#gpio-cells = <2>;
+			ngpios = <19>;
+			status = "disabled";
+		};
+
+		da9188_vgpio: vgpio {
+			compatible = "google,da9188-vgpio";
+			gpio-controller;
+			#gpio-cells = <2>;
+			ngpios = <31>;
+			status = "disabled";
+		};
 	};
 
 	lsioe_sgia: interrupt-controller@3a0d2020 {
@@ -449,6 +466,193 @@
 		reg = <0x0 0x200c5000 0x0 0x1000>;
 		clocks = <&gtc_clk>;
 		timeout-sec = <30>;
+		status = "disabled";
+	};
+
+	pcie_level_sgia: interrupt-controller@49b00a0 {
+		compatible = "google,malibu-level-sgia";
+		reg = <0x0 0x049b00a0 0x0 0x20>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		#address-cells = <0>;
+		interrupts = <GIC_SPI 0x1dc IRQ_TYPE_LEVEL_HIGH 0>;
+		status = "disabled";
+	};
+
+	pcie_pulse_sgia: interrupt-controller@49b0000 {
+		compatible = "google,malibu-pulse-sgia";
+		reg = <0x0 0x049b0000 0x0 0x20>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		#address-cells = <0>;
+		interrupt-parent = <&pcie_level_sgia>;
+		interrupts = <0>;
+		status = "disabled";
+	};
+
+	pcie_multicast_sgia: interrupt-controller@49b0040 {
+		compatible = "google,malibu-level-sgia";
+		reg = <0x0 0x049b0040 0x0 0x20>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		#address-cells = <0>;
+		interrupt-parent = <&pcie_level_sgia>;
+		interrupts = <4>;
+		status = "disabled";
+	};
+
+	pcie_pinctrl: pinctrl@49be000 {
+		compatible = "google,malibu-pcie-pinctrl";
+		reg = <0x0 0x049be000 0x0 0x5000>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		status = "disabled";
+	};
+
+	pcie_phy: phy@49de000 {
+		compatible = "google,malibu-pcie-phy";
+		reg = <0x0 0x049de000 0x0 0x24>,
+		      <0x0 0x04a20000 0x0 0x14000>,
+		      <0x0 0x04b47000 0x0 0x1000>;
+		reg-names = "top", "phy_sram", "phy";
+		#phy-cells = <0>;
+		status = "disabled";
+	};
+
+	pcie1: pcie@49de08c {
+		compatible = "google,malibu-pcie";
+		reg = <0x0 0x049de08c 0x0 0x68>,
+		      <0x0 0x04b41000 0x0 0x1000>,
+		      <0x0 0x04fee000 0x0 0xd00>,
+		      <0x0 0x052ee000 0x0 0x1ff24>,
+		      <0x0 0x0480a038 0x0 0x4>,
+		      <0x4 0x00000000 0x0 0x100000>;
+		reg-names = "top", "sii", "dbi", "atu", "psm_state", "config";
+		#address-cells = <3>;
+		#size-cells = <2>;
+		device_type = "pci";
+		ranges = <0x01000000 0x0 0x100000 0x4 0x100000 0x0 0x100000>,
+			 <0x02000000 0x0 0x200000 0x4 0x200000 0x0 0xfe00000>,
+			 <0x03000000 0x4 0x10000000 0x4 0x10000000 0x0 0x10000000>;
+		bus-range = <0x00 0xff>;
+		interrupts-extended =
+			<&gic GIC_SPI 0x1b4 IRQ_TYPE_LEVEL_HIGH 0>,
+			<&gic GIC_SPI 0x1b5 IRQ_TYPE_LEVEL_HIGH 0>,
+			<&gic GIC_SPI 0x1b6 IRQ_TYPE_LEVEL_HIGH 0>,
+			<&gic GIC_SPI 0x1b7 IRQ_TYPE_LEVEL_HIGH 0>,
+			<&gic GIC_SPI 0x1b8 IRQ_TYPE_LEVEL_HIGH 0>,
+			<&gic GIC_SPI 0x1b9 IRQ_TYPE_LEVEL_HIGH 0>,
+			<&gic GIC_SPI 0x1ba IRQ_TYPE_LEVEL_HIGH 0>,
+			<&gic GIC_SPI 0x1bb IRQ_TYPE_LEVEL_HIGH 0>,
+			<&pcie_pulse_sgia 9>,
+			<&pcie_multicast_sgia 0x19>,
+			<&pcie_multicast_sgia 0x0d>;
+		interrupt-names = "msi0", "msi1", "msi2", "msi3", "msi4",
+				  "msi5", "msi6", "msi7", "link_down",
+				  "ltssm_int", "aggr_err";
+		phys = <&pcie_phy>;
+		phy-names = "pcie";
+		reset-gpios = <&pcie_pinctrl 3 GPIO_ACTIVE_LOW>;
+		iommu-map = <0x100 &amb_smmu 0x8308 1>;
+		dma-coherent;
+		linux,pci-domain = <1>;
+		max-link-speed = <3>;
+		#interrupt-cells = <1>;
+		interrupt-map-mask = <0 0 0 7>;
+		interrupt-map = <0 0 0 1 &pcie1_intc 0>,
+				<0 0 0 2 &pcie1_intc 1>,
+				<0 0 0 3 &pcie1_intc 2>,
+				<0 0 0 4 &pcie1_intc 3>;
+		status = "disabled";
+
+		pcie1_intc: legacy-interrupt-controller {
+			#address-cells = <0>;
+			interrupt-controller;
+			#interrupt-cells = <1>;
+		};
+	};
+
+	gdmc_pinctrl: pinctrl@6480000 {
+		compatible = "google,malibu-gdmc-pinctrl";
+		reg = <0x0 0x06480000 0x0 0x15000>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		status = "disabled";
+	};
+
+	aoss_pg_sgia: interrupt-controller@d105000 {
+		compatible = "google,malibu-level-sgia";
+		reg = <0x0 0x0d105000 0x0 0x20>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		#address-cells = <0>;
+		interrupts = <GIC_SPI 0x0d IRQ_TYPE_LEVEL_HIGH 0>;
+		status = "disabled";
+	};
+
+	aoss_pg_i3c0_clk: clock-aoss-pg-i3c0 {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <192000000>;
+	};
+
+	aoss_pg_i3c0: i3c@da21000 {
+		compatible = "snps,dw-i3c-master-1.00a";
+		reg = <0x0 0x0da21000 0x0 0x2a0>;
+		#address-cells = <3>;
+		#size-cells = <0>;
+		interrupts-extended = <&aoss_pg_sgia 0x0c>;
+		clocks = <&aoss_pg_i3c0_clk>;
+		clock-names = "core";
+		i2c-scl-hz = <400000>;
+		status = "disabled";
+	};
+
+	aoss_pg_uart0: serial@da24000 {
+		compatible = "google,malibu-uart", "snps,dw-apb-uart";
+		reg = <0x0 0x0da24000 0x0 0x100>;
+		reg-shift = <2>;
+		reg-io-width = <4>;
+		interrupts-extended = <&aoss_pg_sgia 0x07>;
+		uart-has-rtscts;
+		status = "disabled";
+	};
+
+	aoss_pg_spi0: spi@da2a000 {
+		compatible = "google,malibu-spi";
+		reg = <0x0 0x0da2a000 0x0 0x100>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		interrupts-extended = <&aoss_pg_sgia 0x00>;
+		num-cs = <1>;
+		cs-gpios = <&aoss_alert_gpio 0x0b GPIO_ACTIVE_LOW>;
+		status = "disabled";
+	};
+
+	aoss_pg_spi2: spi@da2c000 {
+		compatible = "google,malibu-spi";
+		reg = <0x0 0x0da2c000 0x0 0x100>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		interrupts-extended = <&aoss_pg_sgia 0x03>;
+		num-cs = <1>;
+		cs-gpios = <&aoss_alert_gpio 0x17 GPIO_ACTIVE_LOW>;
+		status = "disabled";
+	};
+
+	lsioe_i2c0: i2c@3a1ca000 {
+		compatible = "google,malibu-i2c", "snps,designware-i2c";
+		reg = <0x0 0x3a1ca000 0x0 0x100>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		interrupts-extended = <&lsioe_sgia 0x14>;
+		power-domains = <&cpm MALIBU_CPM_PD_LSIOE_CLI>;
+		clock-frequency = <400000>;
+		i2c-sda-hold-time-ns = <5>;
 		status = "disabled";
 	};
 };
