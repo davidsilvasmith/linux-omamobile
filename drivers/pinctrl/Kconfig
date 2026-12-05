@@ -37,6 +37,20 @@ config DEBUG_PINCTRL
 	help
 	  Say Y here to add some extra checks and diagnostics to PINCTRL calls.
 
+config PINCTRL_GOOGLE_MALIBU
+	tristate "Google Malibu generic pad and GPIO controller"
+	depends on ARM64 || COMPILE_TEST
+	depends on OF && HAS_IOMEM
+	select GENERIC_PINCONF
+	select PINMUX
+	select GPIOLIB
+	select GPIOLIB_IRQCHIP
+	help
+	  Support the LSIOS, GDMC, and PCIe pad and GPIO controllers on
+	  Google Tensor G6 (Malibu) SoCs. Each block provides memory-mapped
+	  pin multiplexing, pin configuration, GPIOs, and optional pad
+	  interrupts.
+
 config PINCTRL_GOOGLE_MALIBU_HSIOS
 	tristate "Google Malibu HSIO-S UFS pin control"
 	depends on ARM64 || COMPILE_TEST
