@@ -1,0 +1,141 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/bridge/verisilicon,dc9x00-mipi-dsi2h.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Verisilicon DC9x00 MIPI DSI2 Host controller
+
+maintainers:
+  - Peter Griffin <peter.griffin@linaro.org>
+
+description:
+  The Verisilicon DC9x00 MIPI DSI2 Host controller (DW DSI2 IP variant)
+  bridges the DC9x00 display controller to a Synopsys DW MIPI CD-PHY G301
+  and downstream MIPI DSI panel on Google Malibu (Tensor G6).
+
+allOf:
+  - $ref: /schemas/display/dsi-controller.yaml#
+
+properties:
+  compatible:
+    const: verisilicon,dc9x00-mipi-dsi2h
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  clocks:
+    minItems: 1
+    maxItems: 3
+
+  clock-names:
+    items:
+      - const: pix
+      - const: sys
+      - const: pclk
+    minItems: 1
+
+  phys:
+    maxItems: 1
+
+  phy-names:
+    enum:
+      - dphy
+      - cdphy
+
+  power-domains:
+    maxItems: 1
+
+  lanes:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    minimum: 1
+    maximum: 4
+
+  max_data_lanes:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    minimum: 1
+    maximum: 4
+
+  is_cphy:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    enum: [0, 1]
+
+  datarate:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Target per-lane data rate in Mbps.
+
+  ppi_width:
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  ipi_clk:
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  phy_clk:
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  sys_clk:
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  lptx_clk:
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  hs_en:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+
+  eotp:
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  bta:
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  tear_effect:
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  vid_mode_type:
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  mode_ctrl:
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  auto_calc_en:
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  dynamic_hs_clk_en:
+    type: boolean
+
+  ports:
+    $ref: /schemas/graph.yaml#/properties/ports
+
+    properties:
+      port@0:
+        $ref: /schemas/graph.yaml#/properties/port
+        description: Input pixel stream from DC9x00 display controller.
+
+      port@1:
+        $ref: /schemas/graph.yaml#/properties/port
+        description: Output DSI link to the downstream panel.
+
+required:
+  - compatible
+  - reg
+  - phys
+  - power-domains
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/clock/google,malibu-cpm-io.h>
+
+    dsi@f7d8000 {
+        compatible = "verisilicon,dc9x00-mipi-dsi2h";
+        reg = <0x0 0x0f7d8000 0x0 0x800>;
+        phys = <&dsi0_phy 0>;
+        phy-names = "dphy";
+        power-domains = <&cpm MALIBU_CPM_PD_DSI0>;
+        #address-cells = <1>;
+        #size-cells = <0>;
+    };

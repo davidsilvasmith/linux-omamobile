@@ -11,7 +11,13 @@ maintainers:
 
 properties:
   compatible:
-    const: google,malibu-dsi-cdphy
+    oneOf:
+      - items:
+          - const: google,malibu-dsi-cdphy
+          - const: synopsys,dw-mipi-cdphy-v2
+      - enum:
+          - synopsys,dw-mipi-cdphy-v2
+          - google,malibu-dsi-cdphy
 
   reg:
     items:
@@ -21,7 +27,10 @@ properties:
   reg-names:
     items:
       - const: cdphy-tx
-      - const: apb
+      - enum:
+          - apb
+          - u0-apb-regbank
+          - u1-apb-regbank
 
   clocks:
     maxItems: 1
@@ -33,7 +42,17 @@ properties:
     maxItems: 1
 
   '#phy-cells':
-    const: 0
+    enum: [0, 1]
+
+  is_cphy:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    enum: [0, 1]
+    default: 0
+    description: Select D-PHY (0) or C-PHY (1) operating mode.
+
+  non24x_fix:
+    type: boolean
+    description: Enable non-24x PLL divider workaround on G301.
 
 required:
   - compatible

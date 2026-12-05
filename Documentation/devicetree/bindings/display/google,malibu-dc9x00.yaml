@@ -29,6 +29,16 @@ properties:
   power-domains:
     maxItems: 1
 
+  memory-region:
+    maxItems: 1
+
+  memory-region-names:
+    const: boot-framebuffer
+
+  port:
+    $ref: /schemas/graph.yaml#/properties/port
+    description: Output port connected to the MIPI DSI2 host bridge.
+
 required:
   - compatible
   - reg
