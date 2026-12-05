@@ -711,7 +711,7 @@
 	};
 
 	aoss_pg_spi0: spi@da2a000 {
-		compatible = "google,malibu-spi";
+		compatible = "google,spi", "google,malibu-spi";
 		reg = <0x0 0x0da2a000 0x0 0x100>;
 		#address-cells = <1>;
 		#size-cells = <0>;
@@ -722,7 +722,7 @@
 	};
 
 	aoss_pg_spi2: spi@da2c000 {
-		compatible = "google,malibu-spi";
+		compatible = "google,spi", "google,malibu-spi";
 		reg = <0x0 0x0da2c000 0x0 0x100>;
 		#address-cells = <1>;
 		#size-cells = <0>;
@@ -733,7 +733,7 @@
 	};
 
 	lsioe_i2c0: i2c@3a1ca000 {
-		compatible = "google,malibu-i2c", "snps,designware-i2c";
+		compatible = "google,i2c-mbu", "google,malibu-i2c", "snps,designware-i2c";
 		reg = <0x0 0x3a1ca000 0x0 0x100>;
 		#address-cells = <1>;
 		#size-cells = <0>;
