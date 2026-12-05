@@ -1009,12 +1009,14 @@ static DEFINE_SIMPLE_DEV_PM_OPS(tcm_pm_ops, tcm_suspend, tcm_resume);
 
 static const struct of_device_id tcm_of_match[] = {
 	{ .compatible = "syna,s3908" },
+	{ .compatible = "synaptics,tcm-spi" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, tcm_of_match);
 
 static const struct spi_device_id tcm_spi_ids[] = {
 	{ "s3908" },
+	{ "tcm-spi" },
 	{ }
 };
 MODULE_DEVICE_TABLE(spi, tcm_spi_ids);
