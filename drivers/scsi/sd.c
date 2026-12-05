@@ -3056,6 +3056,11 @@ sd_read_write_protect_flag(struct scsi_disk *sdkp, unsigned char *buffer)
 	int old_wp = sdkp->write_prot;
 
 	set_disk_ro(sdkp->disk, 0);
+	if (sdp->force_read_only) {
+		sdkp->write_prot = 1;
+		set_disk_ro(sdkp->disk, 1);
+		return;
+	}
 	if (sdp->skip_ms_page_3f) {
 		sd_first_printk(KERN_NOTICE, sdkp, "Assuming Write Enabled\n");
 		return;
