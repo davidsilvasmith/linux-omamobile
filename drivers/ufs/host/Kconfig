@@ -38,6 +38,28 @@ config SCSI_UFSHCD_PLATFORM
 
 	  If unsure, say N.
 
+config SCSI_UFS_MALIBU
+	tristate "Google Malibu UFS host controller driver"
+	depends on SCSI_UFSHCD_PLATFORM && COMMON_CLK_GOOGLE_MALIBU_CPM
+	depends on GPIOLIB && PINCTRL
+	depends on ARM_SMMU_V3 && IOMMU_DMA
+	help
+	  Select this to build the Google Tensor G6 (Malibu) UFS host
+	  controller and M-PHY driver for Pixel 11 Pro (grizzly) and
+	  Pixel 11 Pro XL (kodiak).
+
+	  If unsure, say N.
+
+config SCSI_UFS_MALIBU_READ_ONLY
+	bool "Enforce read-only UFS guard (ro=1) on Malibu by default"
+	depends on SCSI_UFS_MALIBU
+	default y
+	help
+	  Keep all discovered Malibu UFS disks read-only (ro=1), skip
+	  WriteBooster/timestamp/auto-bkops attribute writes, and reject
+	  mutating SCSI write/unmap/format commands by default. This can
+	  be overridden at boot/load time via ufs_malibu.read_only=0.
+
 config SCSI_UFS_CDNS_PLATFORM
 	tristate "Cadence UFS Controller platform driver"
 	depends on SCSI_UFSHCD_PLATFORM

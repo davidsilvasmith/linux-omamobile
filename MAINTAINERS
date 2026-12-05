@@ -11234,6 +11234,7 @@ F:	drivers/pinctrl/pinctrl-google-malibu-hsios.c
 F:	drivers/pinctrl/pinctrl-google-malibu-lsioe.c
 F:	drivers/spmi/spmi-google-malibu.c
 F:	drivers/thermal/samsung/gs101_acpm_tmu.c
+F:	drivers/ufs/host/ufs-malibu*
 F:	drivers/usb/dwc3/dwc3-google-malibu.c
 F:	drivers/usb/dwc3/dwc3-google.c
 F:	drivers/usb/typec/tcpm/tcpci_maxim_spmi.c
