@@ -11207,6 +11207,7 @@ F:	Documentation/devicetree/bindings/clock/google,zumapro*
 F:	Documentation/devicetree/bindings/devfreq/google,gs201-mif.yaml
 F:	Documentation/devicetree/bindings/phy/google,lga-usb-phy.yaml
 F:	Documentation/devicetree/bindings/phy/google,malibu-usb2-phy.yaml
+F:	Documentation/devicetree/bindings/pinctrl/google,malibu-hsios-ufs-pinctrl.yaml
 F:	Documentation/devicetree/bindings/pinctrl/google,malibu-lsioe-i2c3-pinctrl.yaml
 F:	Documentation/devicetree/bindings/phy/google,zuma-pcie-phy.yaml
 F:	Documentation/devicetree/bindings/soc/google/google,gs101-dtzpc.yaml
@@ -11214,6 +11215,7 @@ F:	Documentation/devicetree/bindings/soc/google/google,gs101-pmu.yaml
 F:	Documentation/devicetree/bindings/soc/google/google,gs101-pmu-intr-gen.yaml
 F:	Documentation/devicetree/bindings/soc/google/google,gs201-bcl.yaml
 F:	Documentation/devicetree/bindings/spmi/google,malibu-smartdv-spmi.yaml
+F:	Documentation/devicetree/bindings/ufs/google,malibu-ufshc.yaml
 F:	Documentation/devicetree/bindings/usb/google,lga-dwc3.yaml
 F:	Documentation/devicetree/bindings/usb/google,malibu-dwc3.yaml
 F:	Documentation/devicetree/bindings/usb/maxim,max77779-tcpc-spmi.yaml
