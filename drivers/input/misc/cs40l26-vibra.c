@@ -893,6 +893,7 @@ static int cs40l26_probe(struct i2c_client *client)
 
 static const struct of_device_id cs40l26_of_match[] = {
 	{ .compatible = "cirrus,cs40l26a" },
+	{ .compatible = "cirrus,cs40l27b" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, cs40l26_of_match);
