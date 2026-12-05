@@ -429,6 +429,8 @@ struct brcmf_pciedev_info {
 	struct brcmf_mp_device *settings;
 	struct brcmf_otp_params otp;
 	bool fwseed;
+	/* The firmware reported a halt; don't DB7-trap it again. */
+	bool fw_halted;
 #ifdef DEBUG
 	u32 console_interval;
 	bool console_active;
@@ -1196,6 +1198,7 @@ static void brcmf_pcie_process_mb_data(struct brcmf_pciedev_info *devinfo,
 	}
 	if (dtoh_mb_data & BRCMF_D2H_DEV_FWHALT) {
 		brcmf_dbg(PCIE, "D2H_MB_DATA: FW HALT\n");
+		devinfo->fw_halted = true;
 		brcmf_fw_crashed(&devinfo->pdev->dev);
 	}
 }
@@ -2163,6 +2166,8 @@ static int brcmf_pcie_get_blob(struct device *dev, const struct firmware **fw,
 	return 0;
 }
 
+static void brcmf_pcie_db7_trap(struct brcmf_pciedev_info *devinfo);
+
 static int brcmf_pcie_reset(struct device *dev)
 {
 	struct brcmf_bus *bus_if = dev_get_drvdata(dev);
@@ -2189,6 +2194,14 @@ static int brcmf_pcie_reset(struct device *dev)
 
 	brcmf_detach(dev);
 
+	/*
+	 * As in brcmf_pcie_remove(): without the trap the BCM4398's always-on
+	 * domain keeps the old firmware's state and the new download never
+	 * boots. Skipped if the firmware reported a halt; the skip is untested.
+	 */
+	brcmf_pcie_db7_trap(devinfo);
+	/* Keep a later remove from trapping through stale shared info. */
+	devinfo->shared.tcm_base_address = 0;
 	brcmf_pcie_release_irq(devinfo);
 	brcmf_pcie_release_scratchbuffers(devinfo);
 	brcmf_pcie_release_ringbuffers(devinfo);
@@ -2405,7 +2418,7 @@ static void brcmf_pcie_db7_trap(struct brcmf_pciedev_info *devinfo)
 	u32 flags2;
 
 	if (devinfo->pdev->device != BRCM_PCIE_4398_DEVICE_ID ||
-	    !devinfo->shared.tcm_base_address)
+	    devinfo->fw_halted || !devinfo->shared.tcm_base_address)
 		return;
 
 	flags2 = brcmf_pcie_read_tcm32(devinfo,
@@ -2989,6 +3002,7 @@ static void brcmf_pcie_setup(struct device *dev, int ret,
 	bus = dev_get_drvdata(dev);
 	pcie_bus_dev = bus->bus_priv.pcie;
 	devinfo = pcie_bus_dev->devinfo;
+	devinfo->fw_halted = false;
 
 	/* check firmware loading result */
 	if (ret)
