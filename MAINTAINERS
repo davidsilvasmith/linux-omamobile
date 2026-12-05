@@ -16281,7 +16281,7 @@ L:	linux-pm@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/power/supply/maxim,max77779-charger.yaml
 F:	Documentation/devicetree/bindings/power/supply/maxim,max77779-fg.yaml
-F:	drivers/power/supply/max77779_battery.c
+F:	drivers/power/supply/max77779_battery*
 F:	drivers/power/supply/max77779_charger*
 
 MAXIM MAX77779 PMIC BLOCK DRIVERS
