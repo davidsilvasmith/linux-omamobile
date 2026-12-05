@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/spi/google,malibu-spi.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Google Tensor G6 Malibu SPI controller
+
+maintainers:
+  - Peter Griffin <peter.griffin@linaro.org>
+
+description: |
+  SPI host controller used in the Google Tensor G6 (Malibu) AOSS peripheral
+  subsystem for peripherals such as touch and UWB.
+
+allOf:
+  - $ref: spi-controller.yaml#
+
+properties:
+  compatible:
+    const: google,malibu-spi
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  clocks:
+    minItems: 1
+    maxItems: 2
+
+  clock-names:
+    items:
+      - const: ssi_clk
+      - const: pclk
+    minItems: 1
+
+  resets:
+    maxItems: 1
+
+  reset-names:
+    const: spi
+
+  power-domains:
+    maxItems: 1
+
+  dmas:
+    maxItems: 2
+
+  dma-names:
+    items:
+      - const: tx
+      - const: rx
+
+required:
+  - compatible
+  - reg
+  - interrupts
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    spi@da2c000 {
+        compatible = "google,malibu-spi";
+        reg = <0xda2c000 0x100>;
+        #address-cells = <1>;
+        #size-cells = <0>;
+        interrupts-extended = <&aoss_pg_sgia 3>;
+        num-cs = <1>;
+        cs-gpios = <&aoss_alert_gpio 0x17 GPIO_ACTIVE_LOW>;
+    };

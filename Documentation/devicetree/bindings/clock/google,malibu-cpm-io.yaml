@@ -135,6 +135,26 @@ properties:
       - buck-11s
       - buck-13s
 
+patternProperties:
+  '^v?gpio$':
+    type: object
+    description: DA9188 PMIC GPIO or virtual GPIO controller exposed through CPM.
+    additionalProperties: false
+    properties:
+      compatible:
+        enum:
+          - google,da9188-gpio
+          - google,da9188-vgpio
+      gpio-controller: true
+      '#gpio-cells':
+        const: 2
+      ngpios:
+        enum: [19, 31]
+    required:
+      - compatible
+      - gpio-controller
+      - '#gpio-cells'
+
 $defs:
   ufs-rail:
     $ref: /schemas/regulator/regulator.yaml#

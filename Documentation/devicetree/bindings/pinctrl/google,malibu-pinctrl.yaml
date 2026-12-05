@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/pinctrl/google,malibu-pinctrl.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Google Tensor G6 Malibu pad and GPIO controllers
+
+maintainers:
+  - Peter Griffin <peter.griffin@linaro.org>
+
+description: |
+  Memory-mapped pad and GPIO controllers for the Google Tensor G6 (Malibu)
+  LSIOS, GDMC, and PCIe subsystems. Each block provides GPIO lines and,
+  where wired to an upstream interrupt aggregator, per-pad interrupts.
+
+properties:
+  compatible:
+    enum:
+      - google,malibu-gdmc-pinctrl
+      - google,malibu-lsios-pinctrl
+      - google,malibu-pcie-pinctrl
+
+  $nodename:
+    pattern: '^pinctrl@(3BCE0000|[0-9a-f]+)$'
+
+  reg:
+    maxItems: 1
+
+  gpio-controller: true
+
+  '#gpio-cells':
+    const: 2
+
+  gpio-ranges:
+    maxItems: 1
+
+  interrupt-controller: true
+
+  '#interrupt-cells':
+    const: 2
+
+  interrupts-extended: true
+
+  power-domains:
+    maxItems: 1
+
+  power-domain-names:
+    const: csr_access_pd
+
+required:
+  - compatible
+  - reg
+  - gpio-controller
+  - '#gpio-cells'
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    pinctrl@49be000 {
+        compatible = "google,malibu-pcie-pinctrl";
+        reg = <0x49be000 0x5000>;
+        gpio-controller;
+        #gpio-cells = <2>;
+    };
