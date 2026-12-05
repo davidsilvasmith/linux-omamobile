@@ -55,6 +55,15 @@ config CV1800_MBOX
 	  to raise interrupt to notice another processor, and it is allowed to
 	  send data to itself.
 
+config GOOGLE_MALIBU_MBA
+	bool "Google Tensor G6 MBA v3 firmware mailbox queue"
+	depends on ARM64 && OF
+	help
+	  Support the four-word MBA v3 queued mailbox on Google Tensor
+	  G6 (Malibu). It exposes one Linux channel per hardware queue
+	  and serializes frame submission using hardware TX completion.
+	  Firmware request and reply correlation belongs to the client.
+
 config EXYNOS_MBOX
 	tristate "Exynos Mailbox"
 	depends on ARCH_EXYNOS || COMPILE_TEST
