@@ -164,7 +164,7 @@
 			no-map;
 		};
 
-		gdmc_metrics_dma_buffer@8b42c000 {
+		gdmc_metrics_dma_buffer: gdmc_metrics_dma_buffer@8b42c000 {
 			reg = <0x0 0x8b42c000 0x0 0x4000>;
 			no-map;
 		};
@@ -521,6 +521,59 @@
 		status = "disabled";
 	};
 
+	pcie0: pcie@49de024 {
+		compatible = "google,malibu-pcie";
+		reg = <0x0 0x049de024 0x0 0x68>,
+		      <0x0 0x04b40000 0x0 0x1000>,
+		      <0x0 0x04bee000 0x0 0xd00>,
+		      <0x0 0x04eee000 0x0 0x1ff24>,
+		      <0x0 0x0480a034 0x0 0x4>,
+		      <0x4 0x20000000 0x0 0x100000>;
+		reg-names = "top", "sii", "dbi", "atu", "psm_state", "config";
+		#address-cells = <3>;
+		#size-cells = <2>;
+		device_type = "pci";
+		ranges = <0x01000000 0x0 0x20100000 0x4 0x20100000 0x0 0x100000>,
+			 <0x02000000 0x0 0x20200000 0x4 0x20200000 0x0 0xfe00000>,
+			 <0x03000000 0x4 0x30000000 0x4 0x30000000 0x0 0x10000000>;
+		bus-range = <0x00 0xff>;
+		interrupts-extended =
+			<&gic GIC_SPI 0x1ac IRQ_TYPE_LEVEL_HIGH 0>,
+			<&gic GIC_SPI 0x1ad IRQ_TYPE_LEVEL_HIGH 0>,
+			<&gic GIC_SPI 0x1ae IRQ_TYPE_LEVEL_HIGH 0>,
+			<&gic GIC_SPI 0x1af IRQ_TYPE_LEVEL_HIGH 0>,
+			<&gic GIC_SPI 0x1b0 IRQ_TYPE_LEVEL_HIGH 0>,
+			<&gic GIC_SPI 0x1b1 IRQ_TYPE_LEVEL_HIGH 0>,
+			<&gic GIC_SPI 0x1b2 IRQ_TYPE_LEVEL_HIGH 0>,
+			<&gic GIC_SPI 0x1b3 IRQ_TYPE_LEVEL_HIGH 0>,
+			<&pcie_pulse_sgia 4>,
+			<&pcie_multicast_sgia 0x0c>,
+			<&pcie_multicast_sgia 0x00>;
+		interrupt-names = "msi0", "msi1", "msi2", "msi3", "msi4",
+				  "msi5", "msi6", "msi7", "link_down",
+				  "ltssm_int", "aggr_err";
+		phys = <&pcie_phy>;
+		phy-names = "pcie";
+		reset-gpios = <&pcie_pinctrl 1 GPIO_ACTIVE_LOW>;
+		iommu-map = <0x100 &amb_smmu 0x8300 1>;
+		dma-coherent;
+		linux,pci-domain = <0>;
+		max-link-speed = <4>;
+		#interrupt-cells = <1>;
+		interrupt-map-mask = <0 0 0 7>;
+		interrupt-map = <0 0 0 1 &pcie0_intc 0>,
+				<0 0 0 2 &pcie0_intc 1>,
+				<0 0 0 3 &pcie0_intc 2>,
+				<0 0 0 4 &pcie0_intc 3>;
+		status = "disabled";
+
+		pcie0_intc: legacy-interrupt-controller {
+			#address-cells = <0>;
+			interrupt-controller;
+			#interrupt-cells = <1>;
+		};
+	};
+
 	pcie1: pcie@49de08c {
 		compatible = "google,malibu-pcie";
 		reg = <0x0 0x049de08c 0x0 0x68>,
@@ -653,6 +706,14 @@
 		power-domains = <&cpm MALIBU_CPM_PD_LSIOE_CLI>;
 		clock-frequency = <400000>;
 		i2c-sda-hold-time-ns = <5>;
+		status = "disabled";
+	};
+
+	modem_uart: modem-uart {
+		compatible = "google,modem-uart";
+		memory-region = <&gdmc_metrics_dma_buffer>;
+		google,buffer-offset = <0x2000>;
+		google,buffer-size = <0x2000>;
 		status = "disabled";
 	};
 };

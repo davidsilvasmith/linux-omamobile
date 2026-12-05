@@ -101,7 +101,7 @@
 	};
 
 	nfc@8 {
-		compatible = "st,st54j-i2c", "st,st21nfcc-i2c";
+		compatible = "st,st21nfc", "st,st54j-i2c", "st,st21nfcc-i2c";
 		reg = <0x08>;
 		interrupts-extended = <&gdmc_pinctrl 1 IRQ_TYPE_LEVEL_HIGH>;
 		reset-gpios = <&lsioe_pinctrl 0x13 GPIO_ACTIVE_HIGH>;
@@ -109,7 +109,7 @@
 	};
 
 	haptic-driver@43 {
-		compatible = "cirrus,cs40l26a";
+		compatible = "cirrus,cs40l27b", "cirrus,cs40l26a";
 		reg = <0x43>;
 		interrupts-extended = <&aoss_alert_gpio 0x3f IRQ_TYPE_LEVEL_LOW>;
 		reset-gpios = <&lsioe_pinctrl 0x24 GPIO_ACTIVE_LOW>;
@@ -139,6 +139,15 @@
 };
 
 &aoss_pg_i3c0 {
+	amplifier@34 {
+		compatible = "awinic,aw882xx_smartpa";
+		reg = <0x34 0x0 (I2C_FM | I2C_NO_FILTER_LOW_FREQUENCY)>;
+		reset-gpios = <&da9188_gpio 0x0e GPIO_ACTIVE_HIGH>;
+		#sound-dai-cells = <0>;
+		awinic,audio-channel = <0>;
+		status = "disabled";
+	};
+
 	amplifier@48 {
 		compatible = "ti,tas25xx";
 		reg = <0x48 0x0 (I2C_FM | I2C_NO_FILTER_LOW_FREQUENCY)>;
@@ -195,6 +204,33 @@
 		interrupts-extended = <&aoss_alert_gpio 0x2a IRQ_TYPE_EDGE_RISING>;
 		interrupt-names = "host-wakeup";
 		status = "disabled";
+	};
+};
+
+&pcie0 {
+	pcie@0,0 {
+		compatible = "pci1ae0,c001", "pciclass,0604";
+		device_type = "pci";
+		reg = <0x0 0x0 0x0 0x0 0x0>;
+		bus-range = <0x01 0xff>;
+		#address-cells = <3>;
+		#size-cells = <2>;
+		ranges;
+		status = "disabled";
+
+		modem@0,0 {
+			compatible = "pci14c3,0900", "pciclass,0d40";
+			reg = <0x10000 0x0 0x0 0x0 0x0>;
+			pmic-en-gpios = <&hsios_ufs_gpio 0x06 GPIO_ACTIVE_HIGH>;
+			pmic-reset-gpios = <&hsios_ufs_gpio 0x02 GPIO_ACTIVE_LOW>;
+			reboot-int-b-gpios = <&aoss_alert_gpio 0x55 GPIO_ACTIVE_HIGH>;
+			pmic-faultb-gpios = <&aoss_alert_gpio 0x56 GPIO_ACTIVE_HIGH>;
+			mddump-gpios = <&hsios_ufs_gpio 0x03 GPIO_ACTIVE_HIGH>;
+			pe-wake-gpios = <&aoss_alert_gpio 0x54 GPIO_ACTIVE_HIGH>;
+			aee-reboot-h-gpios = <&hsios_ufs_gpio 0x05 GPIO_ACTIVE_HIGH>;
+			ap2cp-apawake-gpios = <&lsios_pinctrl 0x29 GPIO_ACTIVE_HIGH>;
+			status = "disabled";
+		};
 	};
 };
 
