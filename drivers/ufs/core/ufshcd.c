@@ -9160,6 +9160,7 @@ void ufshcd_parse_dev_ref_clk_freq(struct ufs_hba *hba, struct clk *refclk)
 		dev_err(hba->dev,
 		"invalid ref_clk setting = %ld\n", freq);
 }
+EXPORT_SYMBOL_GPL(ufshcd_parse_dev_ref_clk_freq);
 
 static int ufshcd_set_dev_ref_clk(struct ufs_hba *hba)
 {
