@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/awinic,aw882xx-smartpa.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Awinic AW882xx Smart Audio Amplifier (Malibu I3C/I2C)
+
+maintainers:
+  - Peter Griffin <peter.griffin@linaro.org>
+
+description: |
+  Awinic AW882xx / AW88083 smart speaker amplifier attached over I3C legacy
+  I2C mode or I2C on Google Tensor G6 (Malibu) platforms.
+
+allOf:
+  - $ref: dai-common.yaml#
+
+properties:
+  compatible:
+    const: awinic,aw882xx_smartpa
+
+  reg:
+    maxItems: 1
+
+  reset-gpios:
+    maxItems: 1
+
+  '#sound-dai-cells':
+    const: 0
+
+  awinic,audio-channel:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    minimum: 0
+    maximum: 7
+    description: Audio channel index used to distinguish amplifier instances.
+
+  awinic,sync-flag:
+    $ref: /schemas/types.yaml#/definitions/flag
+    description: Keep phase synchronized across multiple amplifier instances.
+
+required:
+  - compatible
+  - reg
+  - '#sound-dai-cells'
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/i3c/i3c.h>
+
+    i3c {
+        #address-cells = <3>;
+        #size-cells = <0>;
+
+        amplifier@34 {
+            compatible = "awinic,aw882xx_smartpa";
+            reg = <0x34 0x0 (I2C_FM | I2C_NO_FILTER_LOW_FREQUENCY)>;
+            reset-gpios = <&da9188_gpio 0x0e GPIO_ACTIVE_HIGH>;
+            #sound-dai-cells = <0>;
+            awinic,audio-channel = <0>;
+        };
+    };

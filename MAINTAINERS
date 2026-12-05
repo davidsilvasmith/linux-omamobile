@@ -11199,6 +11199,9 @@ F:	Documentation/devicetree/bindings/gpio/google,malibu-aoss-alert-gpio.yaml
 F:	Documentation/devicetree/bindings/interrupt-controller/google,malibu-sgia.yaml
 F:	Documentation/devicetree/bindings/mailbox/google,malibu-mba-v3-queue.yaml
 F:	Documentation/devicetree/bindings/misc/samsung,u100.yaml
+F:	Documentation/devicetree/bindings/net/mediatek,a900a-modem.yaml
+F:	Documentation/devicetree/bindings/soc/google/google,modem-uart.yaml
+F:	Documentation/devicetree/bindings/sound/awinic,aw882xx-smartpa.yaml
 F:	Documentation/devicetree/bindings/sound/ti,tas25xx.yaml
 F:	Documentation/devicetree/bindings/watchdog/google,malibu-wdt.yaml
 F:	Documentation/devicetree/bindings/clock/google,zuma-clock.yaml
