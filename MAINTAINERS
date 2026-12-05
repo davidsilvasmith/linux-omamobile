@@ -16249,7 +16249,7 @@ S:	Maintained
 F:	Documentation/devicetree/bindings/gpio/maxim,max77779-sgpio.yaml
 F:	Documentation/devicetree/bindings/mfd/maxim,max77779-pmic.yaml
 F:	drivers/gpio/gpio-max77779.c
-F:	drivers/mfd/max77779.c
+F:	drivers/mfd/max77779*
 F:	include/linux/mfd/max77779.h
 
 MAXIM MAX77802 PMIC REGULATOR DEVICE DRIVER
