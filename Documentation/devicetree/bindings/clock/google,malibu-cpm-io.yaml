@@ -10,8 +10,8 @@ maintainers:
   - Peter Griffin <peter.griffin@linaro.org>
 
 description: |
-  CPM controls the clocks and resets for the HSION USB2 and LSIOE I2C3
-  controllers and their power domain hierarchies. The host uses
+  CPM controls the clocks and resets for the HSION USB2, LSIOE I2C3
+  and HSIOS UFS controllers and their power domain hierarchies. The host uses
   separate MBA v3 queues for requests and replies. Clock, reset and
   power domain indices are defined in google,malibu-cpm-io.h.
 
@@ -41,7 +41,9 @@ properties:
       Domain 0 is HSION, domain 1 is the USB top, and domain 2 is the
       USB power switch. USB top is a child of HSION and the switch is
       a child of USB top. Domain 3 is LSIOE and domain 4 is its client
-      domain for I2C3.
+      domain for I2C3. Domain 5 is HSIOS, domain 6 is the UFS preparation
+      domain, and domain 7 is the UFS core. UFS preparation is a child of
+      HSIOS and UFS core is a child of UFS preparation.
 
   regulators:
     type: object
@@ -105,6 +107,41 @@ properties:
       - ldo-19m
       - buck-12s
       - ldo-12s
+
+  ufs-regulators:
+    type: object
+    description: DA9189 UFS analog and GPIO-switched device rails.
+    additionalProperties: false
+    properties:
+      ldo-1s:
+        $ref: '#/$defs/ufs-rail'
+        description: 0.75 V HSIO analog supply.
+      ldo-24s:
+        $ref: '#/$defs/ufs-rail'
+        description: 1.2 V HSIO analog supply.
+      buck-11s:
+        $ref: '#/$defs/ufs-rail'
+        description: 2.5 V device VCC supply.
+      buck-13s:
+        $ref: '#/$defs/ufs-rail'
+        description: 1.2 V device VCCQ supply.
+    required:
+      - ldo-1s
+      - ldo-24s
+      - buck-11s
+      - buck-13s
+
+$defs:
+  ufs-rail:
+    $ref: /schemas/regulator/regulator.yaml#
+    unevaluatedProperties: false
+    properties:
+      regulator-boot-on: false
+      regulator-always-on: false
+    required:
+      - regulator-name
+      - regulator-min-microvolt
+      - regulator-max-microvolt
 
 required:
   - compatible
