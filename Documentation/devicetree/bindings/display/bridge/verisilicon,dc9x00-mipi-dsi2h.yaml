@@ -87,6 +87,14 @@ properties:
   lptx_clk:
     $ref: /schemas/types.yaml#/definitions/uint32
 
+  lp2hs_time:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Manual LP-to-HS transition timing value for DSI2H_PHY_LP2HS_MAN_CFG.
+
+  hs2lp_time:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Manual HS-to-LP transition timing value for DSI2H_PHY_HS2LP_MAN_CFG.
+
   hs_en:
     $ref: /schemas/types.yaml#/definitions/uint32-array
 
