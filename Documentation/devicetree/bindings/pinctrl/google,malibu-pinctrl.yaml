@@ -11,7 +11,7 @@ maintainers:
 
 description: |
   Memory-mapped pad and GPIO controllers for the Google Tensor G6 (Malibu)
-  LSIOS, GDMC, and PCIe subsystems. Each block provides GPIO lines and,
+  AOSS, LSIOS, GDMC, and PCIe subsystems. Each block provides GPIO lines and,
   where wired to an upstream interrupt aggregator, per-pad interrupts.
 
 properties:
@@ -59,6 +59,51 @@ properties:
 
   power-domain-names:
     const: csr_access_pd
+
+patternProperties:
+  '^[a-z0-9][a-z0-9-]*-pins$':
+    type: object
+    additionalProperties: false
+
+    patternProperties:
+      '^[a-z0-9][a-z0-9-]*-cfg$':
+        type: object
+        allOf:
+          - $ref: pinmux-node.yaml#
+          - $ref: pincfg-node.yaml#
+
+        properties:
+          pins:
+            minItems: 1
+            maxItems: 16
+            items:
+              pattern: '^PAD([0-9]|[1-9][0-9]|1[01][0-9]|12[0-2])$'
+
+          function:
+            enum:
+              - gpio
+              - func1
+              - func2
+              - func3
+
+          bias-disable: true
+          bias-pull-up:
+            type: boolean
+          bias-pull-down:
+            type: boolean
+          drive-strength:
+            minimum: 0
+            maximum: 15
+          input-enable: true
+          output-disable: true
+          output-enable: true
+          output-high: true
+          output-low: true
+
+        required:
+          - pins
+
+        unevaluatedProperties: false
 
 required:
   - compatible
