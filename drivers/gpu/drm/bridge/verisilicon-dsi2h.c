@@ -535,6 +535,7 @@ static void dw_mipi_dsi2h_program_timings(struct dw_mipi_dsi2h *dsi2h)
 
 static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 {
+	u32 core_sts = 0;
 	int ret;
 
 	guard(mutex)(&dsi2h->lock);
@@ -552,9 +553,21 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 		return;
 	}
 
-	clk_prepare_enable(dsi2h->pclk);
-	clk_prepare_enable(dsi2h->sys_clk);
-	clk_prepare_enable(dsi2h->pix_clk);
+	ret = clk_prepare_enable(dsi2h->pclk);
+	if (ret) {
+		dev_err(dsi2h->dev, "pclk enable failed: %d\n", ret);
+		goto err_pm;
+	}
+	ret = clk_prepare_enable(dsi2h->sys_clk);
+	if (ret) {
+		dev_err(dsi2h->dev, "sys_clk enable failed: %d\n", ret);
+		goto err_pclk;
+	}
+	ret = clk_prepare_enable(dsi2h->pix_clk);
+	if (ret) {
+		dev_err(dsi2h->dev, "pix_clk enable failed: %d\n", ret);
+		goto err_sys_clk;
+	}
 
 	dw_mipi_dsi2h_program_timings(dsi2h);
 
@@ -568,12 +581,20 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 				      NULL, false, false);
 	regmap_write(dsi2h->regmap, DSI2H_MODE_CTRL, dsi2h->cfg.mode_ctrl);
 	dw_mipi_dsi2h_exit_ulps(dsi2h);
+	regmap_read(dsi2h->regmap, DSI2H_CORE_STATUS, &core_sts);
+	dev_info(dsi2h->dev,
+		 "DSI2H cold enabled (mode_ctrl=%u lanes=%u rate=%uMbps sts=0x%08x)\n",
+		 dsi2h->cfg.mode_ctrl, dsi2h->cfg.lanes, dsi2h->cfg.datarate_mbps,
+		 core_sts);
 	return;
 
 err_clks:
 	clk_disable_unprepare(dsi2h->pix_clk);
+err_sys_clk:
 	clk_disable_unprepare(dsi2h->sys_clk);
+err_pclk:
 	clk_disable_unprepare(dsi2h->pclk);
+err_pm:
 	pm_runtime_put_sync(dsi2h->dev);
 }
 

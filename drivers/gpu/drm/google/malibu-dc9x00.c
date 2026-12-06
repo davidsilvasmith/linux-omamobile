@@ -34,6 +34,7 @@
 #include <linux/workqueue.h>
 
 #include <drm/clients/drm_client_setup.h>
+#include <drm/display/drm_dsc_helper.h>
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_bridge.h>
@@ -62,32 +63,87 @@
 #define MALIBU_BE_SGIA			0x0f46e020
 
 /* FE layer 0 (offsets from DC9x00 base 0x0f600000) */
+#define DC9X00_LAYER_SHADOW_EN0		0x18000
 #define DC9X00_LAYER_Y_ADDR_LO		0x1802c
 #define DC9X00_LAYER_Y_ADDR_HI		0x18030
+#define DC9X00_LAYER_U_ADDR_LO		0x18034
+#define DC9X00_LAYER_U_ADDR_HI		0x18038
+#define DC9X00_LAYER_V_ADDR_LO		0x1803c
+#define DC9X00_LAYER_V_ADDR_HI		0x18040
 #define DC9X00_LAYER_Y_STRIDE		0x18044
+#define DC9X00_LAYER_U_STRIDE		0x18048
+#define DC9X00_LAYER_V_STRIDE		0x1804c
 #define DC9X00_LAYER_FB_SIZE		0x1805c
 #define DC9X00_LAYER_CTRL		0x18088
 #define DC9X00_LAYER_CTRL_PRESERVE	0xc080c7feU
 #define DC9X00_LAYER_CTRL_EN		BIT(0)
 #define DC9X00_LAYER_CTRL_FMT_SHIFT	24
+#define DC9X00_LAYER_STD_BLD		0x18094
+#define DC9X00_LAYER_DST_POS		0x1829c
+#define DC9X00_LAYER_DST_SIZE		0x182a0
 #define DC9X00_LAYER_SHADOW_CTRL	0x28000
 #define DC9X00_LAYER_SHADOW_EN		BIT(0)
+#define DC9X00_LAYER0_OUT_MUX		0xe7000
 
 #define DC9X00_FMT_ARGB8888		0x0U
 #define DC9X00_FMT_XRGB8888		0x1U
 
-/* BE0 interrupts & commit triggers */
+/* BE0 interrupts, commit triggers, output path 0 & DSC0 */
 #define DC9X00_BE_INTR_EN0		0x80004
+#define DC9X00_BE_EN0_DISP0_FS		BIT(0)
+#define DC9X00_BE_EN0_DISP0_FD		BIT(1)
+#define DC9X00_BE_EN0_DISP0_UR		BIT(2)
 #define DC9X00_BE_EN0_DISP0_VBLANK	(BIT(25) | BIT(26))
+#define DC9X00_BE_EN0_COLD		(DC9X00_BE_EN0_DISP0_FS | \
+					 DC9X00_BE_EN0_DISP0_FD | \
+					 DC9X00_BE_EN0_DISP0_UR | \
+					 DC9X00_BE_EN0_DISP0_VBLANK)
 #define DC9X00_BE_INTR_STS0		0x80008
 #define DC9X00_BE_STS0_DISP0_FS		BIT(0)
+#define DC9X00_BE_STS0_DISP0_FD		BIT(1)
 #define DC9X00_BE_STS0_DISP0_VB		BIT(25)
 #define DC9X00_BE_STS0_CLEAR_MASK	0xffff1fffU
 #define DC9X00_BE_CONFIG_COMMIT		0x8001c
 #define DC9X00_BE_COMMIT_DISP0		BIT(0)
+#define DC9X00_BE_OUT_MUX		0x8006c
+#define DC9X00_BE_CLK_ISO		0x80248
 
-/* CMD-mode SOF trigger */
+#define DC9X00_DISP0_SHADOW_EN		0x8c000
+#define DC9X00_DISP0_BUS_FMT		0x8c028
+#define DC9X00_BE_DSC_SEL0		0x909bc
+#define DC9X00_BE_PANEL_H		0x909cc
+#define DC9X00_BE_PANEL_V		0x909d0
+
+/* Output controller 0 */
+#define DC9X00_DISP0_OUTPUT_START	0xb6000
 #define DC9X00_DISP0_SW_SOF_TRIGGER	0xb6004
+#define DC9X00_DISP0_CMD_VFP		0xb6008
+#define DC9X00_DISP0_HPOL		0xb601c
+#define DC9X00_DISP0_HFP		0xb6020
+#define DC9X00_DISP0_HACTIVE		0xb6024
+#define DC9X00_DISP0_HBP		0xb6028
+#define DC9X00_DISP0_HSW		0xb602c
+#define DC9X00_DISP0_VPOL		0xb6030
+#define DC9X00_DISP0_VFP		0xb6034
+#define DC9X00_DISP0_VACTIVE		0xb6038
+#define DC9X00_DISP0_VBP		0xb603c
+#define DC9X00_DISP0_VSW		0xb6040
+#define DC9X00_DISP0_OUT_FMT		0xb6060
+#define DC9X00_DISP0_BPC		0xb6064
+#define DC9X00_DISP0_SHADOW_CTRL2	0xb606c
+#define DC9X00_DISP0_BLD_SIZE		0xb6070
+#define DC9X00_DISP0_BG_COLOR		0xb607c
+#define DC9X00_DISP0_OUT_EN		0xb60b4
+
+/* Display 0 test pattern (BE generator) */
+#define DC9X00_DISP0_PAT_EN		0xbc068
+#define DC9X00_DISP0_PAT_MODE		0xbc06c
+#define DC9X00_DISP0_PAT_COLOR_BASE	0xbc070
+
+/* DSC encoder 0 */
+#define DC9X00_DSC0_CTRL0		0xf9000
+#define DC9X00_DSC0_CTRL1		0xf9100
+#define DC9X00_DSC0_PPS_BASE		0xf9130
 
 #define DC9X00_FLIP_TIMEOUT_MS		100U
 #define DC9X00_IRQ_STORM_LIMIT		2000U
@@ -110,6 +166,10 @@ MODULE_PARM_DESC(fbdev, "Expose an fbdev console over DRM in stage=2 (default: o
 static bool sample_be_csr;
 module_param(sample_be_csr, bool, 0400);
 MODULE_PARM_DESC(sample_be_csr, "Read the Grizzly BE output mux once with guarded AP votes");
+
+static bool test_pattern;
+module_param(test_pattern, bool, 0444);
+MODULE_PARM_DESC(test_pattern, "Enable BE0 solid color display test pattern on cold init");
 
 static const struct drm_display_mode grizzly_panel_mode = {
 	.clock = (1280 + 80 + 24 + 42) * (2856 + 12 + 4 + 22) * 120 / 1000,
@@ -170,6 +230,8 @@ struct malibu_dc9x00 {
 	bool pm_held;
 	bool irqs_on;
 	bool kms;
+	bool has_bridge;
+	bool cold_init;
 	bool going_down;
 
 	/* Protects scanout register updates and pending vblank flip event */
@@ -285,6 +347,191 @@ static void dc9x00_complete_flip_locked(struct malibu_dc9x00 *dc)
 	drm_crtc_vblank_put(&dc->crtc);
 }
 
+static u32 dc9x00_pack_5bit_group(const struct drm_dsc_config *dsc,
+				  unsigned int base, int field)
+{
+	u32 val = 0;
+	unsigned int i;
+
+	for (i = 0; i < 5 && (base + i) < DSC_NUM_BUF_RANGES; i++) {
+		u32 v;
+
+		if (field == 0)
+			v = dsc->rc_range_params[base + i].range_min_qp & 0x1f;
+		else if (field == 1)
+			v = dsc->rc_range_params[base + i].range_max_qp & 0x1f;
+		else
+			v = dsc->rc_range_params[base + i].range_bpg_offset & 0x3f;
+		val |= v << (i * (field == 2 ? 6 : 5));
+	}
+	return val;
+}
+
+/* Program DC9x00 BE DSC0 encoder matching 2-slice 8bpc/8bpp panel PPS. */
+static int dc9x00_config_dsc0(struct malibu_dc9x00 *dc,
+			      const struct drm_display_mode *mode)
+{
+	struct drm_dsc_config dsc = {
+		.dsc_version_major = 1,
+		.dsc_version_minor = 2,
+		.line_buf_depth = 9,
+		.bits_per_component = 8,
+		.bits_per_pixel = 8 << 4,
+		.convert_rgb = true,
+		.block_pred_enable = true,
+		.slice_count = 2,
+		.slice_width = mode->hdisplay / 2,
+		.slice_height = 24,
+		.pic_width = mode->hdisplay,
+		.pic_height = mode->vdisplay,
+	};
+	u32 init_bytes, initial_delay_cnt, mux_lat, bpp_int, val, i;
+	int ret;
+
+	drm_dsc_set_const_params(&dsc);
+	drm_dsc_set_rc_buf_thresh(&dsc);
+	ret = drm_dsc_setup_rc_params(&dsc, DRM_DSC_1_2_444);
+	if (ret)
+		return ret;
+	dsc.initial_scale_value = drm_dsc_initial_scale_value(&dsc);
+	ret = drm_dsc_compute_rc_parameters(&dsc);
+	if (ret)
+		return ret;
+
+	bpp_int = dsc.bits_per_pixel >> 4;
+	mux_lat = (u32)dsc.initial_xmit_delay + 279U +
+		  (bpp_int + dsc.mux_word_size + 0x47fU) +
+		  (bpp_int - 1U) + 0x1cU;
+	initial_delay_cnt = mux_lat / dsc.slice_width;
+	init_bytes = max_t(u32, dsc.slice_width, 4096U) / 4U;
+
+	writel(2, dc->regs + DC9X00_BE_DSC_SEL0);
+	writel(BIT(7) | (((init_bytes << 18) & 0xfff80000U) + 0xc0000U),
+	       dc->regs + DC9X00_DSC0_CTRL0);
+	writel(0x0e5c0000U | initial_delay_cnt, dc->regs + DC9X00_DSC0_CTRL1);
+
+	val = (dsc.bits_per_component & 0xf) |
+	      ((dsc.convert_rgb ? 1U : 0U) << 4) |
+	      ((dsc.simple_422 ? 1U : 0U) << 5) |
+	      ((dsc.line_buf_depth & 0xf) << 6) |
+	      ((u32)dsc.bits_per_pixel << 10) |
+	      ((dsc.block_pred_enable ? 1U : 0U) << 20) |
+	      ((dsc.native_422 ? 1U : 0U) << 21) |
+	      ((dsc.native_420 ? 1U : 0U) << 22) |
+	      ((dsc.dsc_version_minor & 0xf) << 28);
+	writel(val, dc->regs + DC9X00_DSC0_PPS_BASE + 0x00);
+	writel(((u32)dsc.pic_height << 16) | dsc.pic_width,
+	       dc->regs + DC9X00_DSC0_PPS_BASE + 0x04);
+	writel(((u32)dsc.slice_height << 16) | dsc.slice_width,
+	       dc->regs + DC9X00_DSC0_PPS_BASE + 0x08);
+	writel(dsc.slice_chunk_size, dc->regs + DC9X00_DSC0_PPS_BASE + 0x0c);
+	writel(((u32)dsc.initial_dec_delay << 16) | dsc.initial_xmit_delay,
+	       dc->regs + DC9X00_DSC0_PPS_BASE + 0x10);
+	writel(dsc.initial_scale_value, dc->regs + DC9X00_DSC0_PPS_BASE + 0x14);
+	writel(((u32)dsc.scale_decrement_interval << 16) | dsc.scale_increment_interval,
+	       dc->regs + DC9X00_DSC0_PPS_BASE + 0x18);
+	writel(dsc.first_line_bpg_offset | ((u32)dsc.second_line_bpg_offset << 5),
+	       dc->regs + DC9X00_DSC0_PPS_BASE + 0x1c);
+	writel(((u32)dsc.slice_bpg_offset << 16) | dsc.nfl_bpg_offset,
+	       dc->regs + DC9X00_DSC0_PPS_BASE + 0x20);
+	writel(((u32)dsc.final_offset << 16) | dsc.initial_offset,
+	       dc->regs + DC9X00_DSC0_PPS_BASE + 0x24);
+	writel(((u32)dsc.second_line_offset_adj << 16) | dsc.nsl_bpg_offset,
+	       dc->regs + DC9X00_DSC0_PPS_BASE + 0x28);
+	writel(dsc.flatness_min_qp | ((u32)dsc.flatness_max_qp << 5) |
+	       (0x800U << (dsc.bits_per_component - 8)),
+	       dc->regs + DC9X00_DSC0_PPS_BASE + 0x2c);
+	writel(dsc.rc_model_size, dc->regs + DC9X00_DSC0_PPS_BASE + 0x30);
+	writel(dsc.rc_edge_factor |
+	       ((u32)dsc.rc_quant_incr_limit0 << 8) |
+	       ((u32)dsc.rc_quant_incr_limit1 << 13) |
+	       ((u32)dsc.rc_tgt_offset_high << 20) |
+	       ((u32)dsc.rc_tgt_offset_low << 24),
+	       dc->regs + DC9X00_DSC0_PPS_BASE + 0x34);
+
+	for (i = 0; i < 4; i++) {
+		u32 w = 0;
+		unsigned int b;
+
+		for (b = 0; b < 4 && (i * 4 + b) < (DSC_NUM_BUF_RANGES - 1); b++)
+			w |= (u32)(dsc.rc_buf_thresh[i * 4 + b] & 0xff) << (b * 8);
+		writel(w, dc->regs + DC9X00_DSC0_PPS_BASE + 0x38 + i * 4);
+	}
+
+	for (i = 0; i < 3; i++) {
+		writel(dc9x00_pack_5bit_group(&dsc, i * 5, 0),
+		       dc->regs + DC9X00_DSC0_PPS_BASE + 0x48 + i * 4);
+		writel(dc9x00_pack_5bit_group(&dsc, i * 5, 1),
+		       dc->regs + DC9X00_DSC0_PPS_BASE + 0x54 + i * 4);
+		writel(dc9x00_pack_5bit_group(&dsc, i * 5, 2),
+		       dc->regs + DC9X00_DSC0_PPS_BASE + 0x60 + i * 4);
+	}
+
+	return 0;
+}
+
+static void dc9x00_cold_enable_display(struct malibu_dc9x00 *dc,
+				       const struct drm_display_mode *mode)
+{
+	u32 hfp = mode->hsync_start - mode->hdisplay;
+	u32 hsw = mode->hsync_end - mode->hsync_start;
+	u32 hbp = mode->htotal - mode->hsync_end;
+	u32 vfp = mode->vsync_start - mode->vdisplay;
+	u32 vsw = mode->vsync_end - mode->vsync_start;
+	u32 vbp = mode->vtotal - mode->vsync_end;
+	u32 intr_en;
+	int ret;
+
+	/* De-isolate BE0 clock domain after runtime resume. */
+	writel(0, dc->regs + DC9X00_BE_CLK_ISO);
+
+	/* Configure output controller 0 for DSC command mode (0xb). */
+	writel(1, dc->regs + DC9X00_DISP0_OUT_EN);
+	writel(0, dc->regs + DC9X00_DISP0_BUS_FMT);
+	writel(0xb, dc->regs + DC9X00_DISP0_OUT_FMT);
+	writel(5, dc->regs + DC9X00_DISP0_BPC);
+	writel(!(mode->flags & DRM_MODE_FLAG_PHSYNC), dc->regs + DC9X00_DISP0_HPOL);
+	writel(hfp, dc->regs + DC9X00_DISP0_HFP);
+	writel(mode->hdisplay, dc->regs + DC9X00_DISP0_HACTIVE);
+	writel(hbp, dc->regs + DC9X00_DISP0_HBP);
+	writel(hsw, dc->regs + DC9X00_DISP0_HSW);
+	writel(!(mode->flags & DRM_MODE_FLAG_PVSYNC), dc->regs + DC9X00_DISP0_VPOL);
+	writel(vfp, dc->regs + DC9X00_DISP0_VFP);
+	writel(mode->vdisplay, dc->regs + DC9X00_DISP0_VACTIVE);
+	writel(vbp, dc->regs + DC9X00_DISP0_VBP);
+	writel(vsw, dc->regs + DC9X00_DISP0_VSW);
+	writel(vfp, dc->regs + DC9X00_DISP0_CMD_VFP);
+	writel(mode->hdisplay, dc->regs + DC9X00_BE_PANEL_H);
+	writel(mode->vdisplay, dc->regs + DC9X00_BE_PANEL_V);
+
+	ret = dc9x00_config_dsc0(dc, mode);
+	if (ret)
+		dev_warn(dc->dev, "DSC0 config failed: %d\n", ret);
+
+	/* Blender 0 size & output mux (display 0 -> output 0). */
+	writel(1, dc->regs + DC9X00_DISP0_SHADOW_EN);
+	writel(1, dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
+	writel(((u32)mode->vdisplay << 16) | mode->hdisplay,
+	       dc->regs + DC9X00_DISP0_BLD_SIZE);
+	writel(0, dc->regs + DC9X00_DISP0_BG_COLOR);
+	writel(0, dc->regs + DC9X00_BE_OUT_MUX);
+
+	if (test_pattern) {
+		writel(1, dc->regs + DC9X00_DISP0_PAT_EN);
+		writel(0, dc->regs + DC9X00_DISP0_PAT_MODE);
+		writel(0x03ff, dc->regs + DC9X00_DISP0_PAT_COLOR_BASE + 0x0);
+		writel(0x0080, dc->regs + DC9X00_DISP0_PAT_COLOR_BASE + 0x4);
+		writel(0x0000, dc->regs + DC9X00_DISP0_PAT_COLOR_BASE + 0x8);
+		writel(0x03ff, dc->regs + DC9X00_DISP0_PAT_COLOR_BASE + 0xc);
+	}
+
+	writel(DC9X00_BE_STS0_CLEAR_MASK, dc->regs + DC9X00_BE_INTR_STS0);
+	intr_en = readl(dc->regs + DC9X00_BE_INTR_EN0) | DC9X00_BE_EN0_COLD;
+	writel(intr_en, dc->regs + DC9X00_BE_INTR_EN0);
+	dev_info(dc->dev, "DC9x00 cold BE0/DSC0 enabled (%ux%u intr_en=0x%08x)\n",
+		 mode->hdisplay, mode->vdisplay, intr_en);
+}
+
 static void dc9x00_flip_timeout(struct work_struct *work)
 {
 	struct malibu_dc9x00 *dc = container_of(to_delayed_work(work),
@@ -294,7 +541,12 @@ static void dc9x00_flip_timeout(struct work_struct *work)
 
 	spin_lock_irqsave(&dc->lock, flags);
 	if (dc->flip_pending) {
-		dev_warn_ratelimited(dc->dev, "flip timed out waiting for vblank\n");
+		dev_warn_ratelimited(dc->dev,
+				     "flip timed out waiting for vblank (sts0=0x%08x en0=0x%08x out=0x%08x irqs=%llu)\n",
+				     readl(dc->regs + DC9X00_BE_INTR_STS0),
+				     readl(dc->regs + DC9X00_BE_INTR_EN0),
+				     readl(dc->regs + DC9X00_DISP0_OUTPUT_START),
+				     dc->frame_irqs);
 		dc9x00_complete_flip_locked(dc);
 	}
 	spin_unlock_irqrestore(&dc->lock, flags);
@@ -416,6 +668,22 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 	writel(shadow | DC9X00_LAYER_SHADOW_EN,
 	       dc->regs + DC9X00_LAYER_SHADOW_CTRL);
 
+	if (dc->cold_init) {
+		writel(readl(dc->regs + DC9X00_LAYER_SHADOW_EN0) | BIT(0),
+		       dc->regs + DC9X00_LAYER_SHADOW_EN0);
+		writel(0, dc->regs + DC9X00_LAYER_U_ADDR_LO);
+		writel(0, dc->regs + DC9X00_LAYER_U_ADDR_HI);
+		writel(0, dc->regs + DC9X00_LAYER_V_ADDR_LO);
+		writel(0, dc->regs + DC9X00_LAYER_V_ADDR_HI);
+		writel(0, dc->regs + DC9X00_LAYER_U_STRIDE);
+		writel(0, dc->regs + DC9X00_LAYER_V_STRIDE);
+		writel(0, dc->regs + DC9X00_LAYER_DST_POS);
+		writel((dc->height << 16) | dc->width,
+		       dc->regs + DC9X00_LAYER_DST_SIZE);
+		writel(0x000000ffU, dc->regs + DC9X00_LAYER_STD_BLD);
+		writel(0, dc->regs + DC9X00_LAYER0_OUT_MUX);
+	}
+
 	writel(lower_32_bits(addr), dc->regs + DC9X00_LAYER_Y_ADDR_LO);
 	writel(upper_32_bits(addr), dc->regs + DC9X00_LAYER_Y_ADDR_HI);
 	writel(fb->pitches[0], dc->regs + DC9X00_LAYER_Y_STRIDE);
@@ -426,6 +694,8 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 	writel(ctrl, dc->regs + DC9X00_LAYER_CTRL);
 
 	writel(DC9X00_BE_COMMIT_DISP0, dc->regs + DC9X00_BE_CONFIG_COMMIT);
+	if (dc->cold_init)
+		writel(1, dc->regs + DC9X00_DISP0_OUTPUT_START);
 	writel(1, dc->regs + DC9X00_DISP0_SW_SOF_TRIGGER);
 	dc->flip_pending = true;
 	spin_unlock_irqrestore(&dc->lock, flags);
@@ -501,6 +771,15 @@ static void dc9x00_crtc_atomic_flush(struct drm_crtc *crtc,
 static void dc9x00_crtc_atomic_enable(struct drm_crtc *crtc,
 				      struct drm_atomic_commit *state)
 {
+	struct malibu_dc9x00 *dc = drm_to_dc9x00(crtc->dev);
+	struct drm_crtc_state *new_state = drm_atomic_get_new_crtc_state(state, crtc);
+
+	if (dc->cold_init) {
+		const struct drm_display_mode *mode =
+			(new_state && new_state->adjusted_mode.hdisplay) ?
+			&new_state->adjusted_mode : &dc->mode;
+		dc9x00_cold_enable_display(dc, mode);
+	}
 	drm_crtc_vblank_on(crtc);
 }
 
@@ -679,6 +958,7 @@ static int dc9x00_kms_init(struct malibu_dc9x00 *dc)
 		ret = drm_bridge_attach(&dc->encoder, bridge, NULL, 0);
 		if (ret)
 			return ret;
+		dc->has_bridge = true;
 	}
 
 	ret = drm_vblank_init(drm, 1);
@@ -787,6 +1067,7 @@ static int malibu_dc9x00_probe(struct platform_device *pdev)
 
 	dc->width = dc->boot_size & 0xffffU;
 	dc->height = dc->boot_size >> 16;
+	dc->cold_init = !(dc->boot_ctrl & DC9X00_LAYER_CTRL_EN);
 	malibu_dc9x00_select_default_mode(dc);
 	if (!dc->width || !dc->height) {
 		dc->width = dc->mode.hdisplay;
