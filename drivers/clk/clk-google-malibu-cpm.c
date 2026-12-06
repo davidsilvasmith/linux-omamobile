@@ -6,6 +6,7 @@
 #include <linux/clk-provider.h>
 #include <linux/completion.h>
 #include <linux/errno.h>
+#include <linux/gpio/driver.h>
 #include <linux/jiffies.h>
 #include <linux/mailbox_client.h>
 #include <linux/malibu-cpm.h>
@@ -77,6 +78,7 @@ struct malibu_cpm {
 	struct completion rx_done;
 	struct completion transition_done;
 	struct reset_controller_dev reset;
+	struct gpio_chip gc;
 	/* Serialize callers and keep the TX buffer alive until completion. */
 	struct mutex request_lock;
 	/* Serialize tokenless power transitions across all domains. */
@@ -118,6 +120,7 @@ static const struct {
 	[MALIBU_CPM_RST_USB_TOP] = { MALIBU_CPM_HSION_DOMAIN, 7 },
 	[MALIBU_CPM_RST_I2C3] = { MALIBU_CPM_LSIOE_DOMAIN, 0x23 },
 	[MALIBU_CPM_RST_UFS_PHY] = { MALIBU_CPM_HSIOS_DOMAIN, 0 },
+	[MALIBU_CPM_RST_I2C4] = { MALIBU_CPM_LSIOE_DOMAIN, 0x25 },
 };
 
 struct malibu_cpm_domain {
@@ -254,7 +257,14 @@ static int malibu_cpm_request(struct malibu_cpm *cpm, u8 destination, const u32 
 #define MALIBU_CPM_BUCK_11S		0x33
 #define MALIBU_CPM_BUCK_13S		0x35
 #define MALIBU_CPM_LDO_1S		0x37
+#define MALIBU_CPM_LDO_18S		0x48
 #define MALIBU_CPM_LDO_24S		0x4e
+#define MALIBU_CPM_GPIO_REQUEST		0x03000000
+#define MALIBU_CPM_GPIO_GET_DIR		0x1
+#define MALIBU_CPM_GPIO_SET_DIR		0x2
+#define MALIBU_CPM_GPIO_GET		0x3
+#define MALIBU_CPM_GPIO_SET		0x4
+#define MALIBU_CPM_GPIO_COUNT		19
 
 #define MALIBU_CPM_PMIC_WRITE		0x00020000
 #define MALIBU_CPM_UFS_VCC_CONTROL	0x1857
@@ -302,6 +312,7 @@ struct malibu_cpm_usb2_rail {
 	struct regulator_desc desc;
 	u8 voltage_selector;
 	bool must_be_on;
+	bool optional;
 };
 
 static int malibu_cpm_rail_request(struct malibu_cpm *cpm, unsigned int id,
@@ -350,7 +361,7 @@ static int malibu_cpm_usb2_rail_set_enabled(struct regulator_dev *rdev, bool ena
 {
 	unsigned int id = rdev_get_id(rdev);
 
-	if (id != MALIBU_CPM_LDO_19M)
+	if (id != MALIBU_CPM_LDO_19M && id != MALIBU_CPM_LDO_18S)
 		return -EOPNOTSUPP;
 
 	return malibu_cpm_rail_request(rdev_get_drvdata(rdev), id,
@@ -407,6 +418,20 @@ static const struct malibu_cpm_usb2_rail malibu_cpm_usb2_rails[] = {
 		.must_be_on = true,
 	}, {
 		.desc = {
+			.name = "ldo_18s",
+			.of_match = "ldo-18s",
+			.regulators_node = "regulators",
+			.id = MALIBU_CPM_LDO_18S,
+			.type = REGULATOR_VOLTAGE,
+			.owner = THIS_MODULE,
+			.ops = &malibu_cpm_usb2_switchable_ops,
+			.n_voltages = 1,
+			.fixed_uV = 3100000,
+		},
+		.voltage_selector = 190,
+		.optional = true,
+	}, {
+		.desc = {
 			.name = "ldo_12s",
 			.of_match = "ldo-12s",
 			.regulators_node = "regulators",
@@ -454,6 +479,7 @@ static int malibu_cpm_register_usb2_rails(struct malibu_cpm *cpm)
 	const struct malibu_cpm_usb2_rail *rail;
 	struct regulator_dev *rdev;
 	void *group;
+	unsigned int present = 0;
 	unsigned int i;
 	int ret;
 
@@ -465,13 +491,17 @@ static int malibu_cpm_register_usb2_rails(struct malibu_cpm *cpm)
 
 		rail = &malibu_cpm_usb2_rails[i];
 		node = of_get_child_by_name(regulators, rail->desc.of_match);
-		if (!node || !of_device_is_available(node))
+		if (!node || !of_device_is_available(node)) {
+			if (rail->optional)
+				continue;
 			return dev_err_probe(cpm->dev, -EINVAL, "missing USB2 rail %s\n",
 					     rail->desc.name);
+		}
 		ret = malibu_cpm_verify_usb2_rail(cpm, rail);
 		if (ret)
 			return dev_err_probe(cpm->dev, ret, "unusable USB2 rail %s\n",
 					     rail->desc.name);
+		present |= BIT(i);
 	}
 
 	group = devres_open_group(cpm->dev, NULL, GFP_KERNEL);
@@ -479,6 +509,8 @@ static int malibu_cpm_register_usb2_rails(struct malibu_cpm *cpm)
 		return -ENOMEM;
 
 	for (i = 0; i < ARRAY_SIZE(malibu_cpm_usb2_rails); i++) {
+		if (!(present & BIT(i)))
+			continue;
 		rail = &malibu_cpm_usb2_rails[i];
 		rdev = devm_regulator_register(cpm->dev, &rail->desc, &config);
 		if (IS_ERR(rdev)) {
@@ -490,6 +522,101 @@ static int malibu_cpm_register_usb2_rails(struct malibu_cpm *cpm)
 
 	devres_remove_group(cpm->dev, group);
 	return 0;
+}
+
+static int malibu_cpm_gpio_request(struct malibu_cpm *cpm, unsigned int subcmd,
+				   unsigned int offset, u32 arg, u32 *value)
+{
+	const u32 payload[] = {
+		MALIBU_CPM_GPIO_REQUEST | (subcmd << 16) | offset, arg, 0,
+	};
+	u32 reply[3];
+	int ret;
+
+	ret = malibu_cpm_request(cpm, MALIBU_CPM_REGULATOR_DESTINATION, payload,
+				 MALIBU_CPM_REGULATOR_TIMEOUT_MS, 0, reply);
+	if (ret)
+		return ret;
+
+	if (reply[0] & MALIBU_CPM_REGULATOR_STATUS)
+		return -EPIPE;
+
+	if (value)
+		*value = reply[1];
+	return 0;
+}
+
+static int malibu_cpm_gpio_get_direction(struct gpio_chip *gc, unsigned int offset)
+{
+	struct malibu_cpm *cpm = gpiochip_get_data(gc);
+	u32 val = 0;
+	int ret;
+
+	ret = malibu_cpm_gpio_request(cpm, MALIBU_CPM_GPIO_GET_DIR, offset, 0, &val);
+	if (ret)
+		return ret;
+
+	return val == 1 ? GPIO_LINE_DIRECTION_OUT : GPIO_LINE_DIRECTION_IN;
+}
+
+static int malibu_cpm_gpio_direction_input(struct gpio_chip *gc, unsigned int offset)
+{
+	struct malibu_cpm *cpm = gpiochip_get_data(gc);
+
+	return malibu_cpm_gpio_request(cpm, MALIBU_CPM_GPIO_SET_DIR, offset, 0, NULL);
+}
+
+static int malibu_cpm_gpio_get(struct gpio_chip *gc, unsigned int offset)
+{
+	struct malibu_cpm *cpm = gpiochip_get_data(gc);
+	u32 val = 0;
+	int ret;
+
+	ret = malibu_cpm_gpio_request(cpm, MALIBU_CPM_GPIO_GET, offset, 0, &val);
+	if (ret)
+		return ret;
+
+	return !!val;
+}
+
+static int malibu_cpm_gpio_set(struct gpio_chip *gc, unsigned int offset, int value)
+{
+	struct malibu_cpm *cpm = gpiochip_get_data(gc);
+
+	return malibu_cpm_gpio_request(cpm, MALIBU_CPM_GPIO_SET, offset, !!value, NULL);
+}
+
+static int malibu_cpm_gpio_direction_output(struct gpio_chip *gc, unsigned int offset,
+					    int value)
+{
+	struct malibu_cpm *cpm = gpiochip_get_data(gc);
+	int ret;
+
+	ret = malibu_cpm_gpio_request(cpm, MALIBU_CPM_GPIO_SET_DIR, offset, 1, NULL);
+	if (ret)
+		return ret;
+
+	return malibu_cpm_gpio_set(gc, offset, value);
+}
+
+static int malibu_cpm_register_gpio(struct malibu_cpm *cpm)
+{
+	if (!device_property_read_bool(cpm->dev, "gpio-controller"))
+		return 0;
+
+	cpm->gc.label = "da9188-cpm-gpio";
+	cpm->gc.parent = cpm->dev;
+	cpm->gc.owner = THIS_MODULE;
+	cpm->gc.get_direction = malibu_cpm_gpio_get_direction;
+	cpm->gc.direction_input = malibu_cpm_gpio_direction_input;
+	cpm->gc.get = malibu_cpm_gpio_get;
+	cpm->gc.set = malibu_cpm_gpio_set;
+	cpm->gc.direction_output = malibu_cpm_gpio_direction_output;
+	cpm->gc.base = -1;
+	cpm->gc.ngpio = MALIBU_CPM_GPIO_COUNT;
+	cpm->gc.can_sleep = true;
+
+	return devm_gpiochip_add_data(cpm->dev, &cpm->gc, cpm);
 }
 
 static int malibu_cpm_ufs_get_voltage_sel(struct regulator_dev *rdev)
@@ -1206,6 +1333,8 @@ static int malibu_cpm_register_clocks(struct malibu_cpm *cpm)
 			"malibu-display-fe0", MALIBU_CPM_DISPLAY_DOMAIN,
 			MALIBU_CPM_DISPLAY_FE0_CLOCK,
 		},
+		[MALIBU_CPM_CLK_I2C4] = { "malibu-i2c4", MALIBU_CPM_LSIOE_DOMAIN, 0x8 },
+		[MALIBU_CPM_CLK_I2C4_APB] = { "malibu-i2c4-apb", MALIBU_CPM_LSIOE_DOMAIN, 0x16 },
 	};
 	struct clk_hw_onecell_data *clocks;
 	unsigned int id;
@@ -1329,6 +1458,9 @@ static int malibu_cpm_probe(struct platform_device *pdev)
 	ret = malibu_cpm_register_ufs_rails(cpm);
 	if (ret)
 		dev_warn(dev, "UFS regulator service unavailable: %pe\n", ERR_PTR(ret));
+	ret = malibu_cpm_register_gpio(cpm);
+	if (ret)
+		dev_warn(dev, "PMIC GPIO service unavailable: %pe\n", ERR_PTR(ret));
 	platform_set_drvdata(pdev, cpm);
 	return 0;
 }
