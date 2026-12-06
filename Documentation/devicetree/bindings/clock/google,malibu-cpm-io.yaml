@@ -47,7 +47,8 @@ properties:
       HSIOS and UFS core is a child of UFS preparation. On Grizzly, domain
       8 is the DPU wrapper, domain 9 is its back end, and domain 10 is
       DSI0. The back end is a child of the wrapper and DSI0 is a child of
-      the back end. Domain 11 is AOSS_PG for always-on subsystem peripherals.
+      the back end. Domain 11 is AOSS_PG for always-on subsystem peripherals
+      and domain 12 is the DPU front end (DpuFe0.v).
 
   regulators:
     type: object
@@ -106,6 +107,24 @@ properties:
           - regulator-min-microvolt
           - regulator-max-microvolt
           - regulator-always-on
+
+      ldo-18s:
+        $ref: /schemas/regulator/regulator.yaml#
+        unevaluatedProperties: false
+        description: Switchable 3.1 V DA9189 display VCI rail.
+        properties:
+          regulator-name:
+            const: ldo_18s
+          regulator-min-microvolt:
+            const: 3100000
+          regulator-max-microvolt:
+            const: 3100000
+          regulator-always-on: false
+          regulator-boot-on: false
+        required:
+          - regulator-name
+          - regulator-min-microvolt
+          - regulator-max-microvolt
 
     required:
       - ldo-19m
