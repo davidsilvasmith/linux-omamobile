@@ -832,15 +832,23 @@ static void dw_mipi_dsi2h_bridge_post_atomic_disable(struct drm_bridge *bridge,
 						     struct drm_atomic_commit *state)
 {
 	struct dw_mipi_dsi2h *dsi2h = bridge_to_dsi2h(bridge);
+	u32 sts = 0;
 
 	guard(mutex)(&dsi2h->lock);
 
-	if (!dsi2h->handoff_active)
+	if (!dsi2h->handoff_active) {
+		regmap_read_poll_timeout(dsi2h->regmap, DSI2H_CORE_STATUS,
+					 sts,
+					 !(sts & (DSI2H_CORE_BUSY |
+						  DSI2H_IPI_BUSY |
+						  DSI2H_CRI_BUSY)),
+					 DSI2H_CRI_POLL_US, 20000);
 		regmap_field_update_bits_base(dsi2h->fld_pwr_up, 1, 0,
 					      NULL, false, false);
+	}
 
 	if (dsi2h->phy_powered) {
-		phy_set_mode_ext(dsi2h->phy, PHY_MODE_MIPI_DPHY, 1);
+		phy_set_mode_ext(dsi2h->phy, PHY_MODE_MIPI_DPHY, 2);
 		dsi2h->ulps_active = true;
 		phy_power_off(dsi2h->phy);
 		phy_exit(dsi2h->phy);
