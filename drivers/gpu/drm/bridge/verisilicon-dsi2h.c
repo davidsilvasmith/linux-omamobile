@@ -73,10 +73,22 @@
 #define DSI2H_CLK_NON_CONTINUOUS	BIT(0)
 #define DSI2H_PHY_LPTX_CLK_DIV_MASK	GENMASK(13, 8)
 
+#define DSI2H_PHY_LP2HS_MAN_CFG		0x010c
+#define DSI2H_PHY_HS2LP_MAN_CFG		0x0114
+#define DSI2H_PHY_ESC_BYTE_TIME_AUTO	0x011c
+#define DSI2H_PHY_LP2HS_AUTO		0x0124
+#define DSI2H_PHY_HS2LP_AUTO		0x012c
 #define DSI2H_PHY_IPI_RATIO_MAN_CFG	0x0134
 #define DSI2H_PHY_IPI_RATIO_MASK	GENMASK(21, 0)
 #define DSI2H_PHY_SYS_RATIO_MAN_CFG	0x013c
 #define DSI2H_PHY_SYS_RATIO_MASK	GENMASK(17, 0)
+
+#define DSI2H_PRI_CFG_0			0x0460
+#define DSI2H_PRI_CFG_1			0x0464
+#define DSI2H_PRI_CFG_2			0x0468
+#define DSI2H_PRI_CFG_3			0x046c
+#define DSI2H_PRI_CFG_4			0x0470
+#define DSI2H_PRI_CFG_5			0x0474
 
 #define DSI2H_DSI_GENERAL_CFG		0x0200
 #define DSI2H_EOTP_TX_EN		BIT(0)
@@ -130,6 +142,8 @@ struct dw_dsi2h_link_cfg {
 	u32 phy_clk_khz;
 	u32 sys_clk_khz;
 	u32 lptx_clk_khz;
+	u32 lp2hs_time;
+	u32 hs2lp_time;
 	u32 eotp;
 	u32 bta;
 	u32 tear_effect;
@@ -201,6 +215,8 @@ static void dw_dsi2h_import_device_config(struct dw_mipi_dsi2h *dsi2h)
 	cfg->phy_clk_khz = 1200000;
 	cfg->sys_clk_khz = 300000;
 	cfg->lptx_clk_khz = 20000;
+	cfg->lp2hs_time = 0x009b00d4;
+	cfg->hs2lp_time = 0x006a80cc;
 	cfg->eotp = 1;
 	cfg->bta = 1;
 	cfg->tear_effect = 1;
@@ -218,6 +234,8 @@ static void dw_dsi2h_import_device_config(struct dw_mipi_dsi2h *dsi2h)
 	of_property_read_u32(np, "phy_clk", &cfg->phy_clk_khz);
 	of_property_read_u32(np, "sys_clk", &cfg->sys_clk_khz);
 	of_property_read_u32(np, "lptx_clk", &cfg->lptx_clk_khz);
+	of_property_read_u32(np, "lp2hs_time", &cfg->lp2hs_time);
+	of_property_read_u32(np, "hs2lp_time", &cfg->hs2lp_time);
 	of_property_read_u32(np, "eotp", &cfg->eotp);
 	of_property_read_u32(np, "bta", &cfg->bta);
 	of_property_read_u32(np, "tear_effect", &cfg->tear_effect);
@@ -553,6 +571,15 @@ static void dw_mipi_dsi2h_program_timings(struct dw_mipi_dsi2h *dsi2h)
 		clk_cfg |= DSI2H_CLK_NON_CONTINUOUS;
 	regmap_write(dsi2h->regmap, DSI2H_PHY_CLK_CFG, clk_cfg);
 
+	regmap_write(dsi2h->regmap, DSI2H_PHY_LP2HS_MAN_CFG,
+		     dsi2h->cfg.lp2hs_time);
+	regmap_write(dsi2h->regmap, DSI2H_PHY_HS2LP_MAN_CFG,
+		     dsi2h->cfg.hs2lp_time);
+	regmap_write(dsi2h->regmap, DSI2H_PHY_ESC_BYTE_TIME_AUTO,
+		     (txbyte_khz * 8) / 1000);
+	regmap_write(dsi2h->regmap, DSI2H_PHY_LP2HS_AUTO, 0x0083e9d4);
+	regmap_write(dsi2h->regmap, DSI2H_PHY_HS2LP_AUTO, 0x0047f3e8);
+
 	if (dsi2h->cfg.ipi_clk_khz) {
 		ratio_q16 = (u32)div_u64((u64)txbyte_khz << 16,
 					 dsi2h->cfg.ipi_clk_khz);
@@ -579,6 +606,12 @@ static void dw_mipi_dsi2h_program_timings(struct dw_mipi_dsi2h *dsi2h)
 	regmap_update_bits(dsi2h->regmap, DSI2H_DSI_VID_TX_CFG,
 			   DSI2H_VID_MODE_TYPE_MASK,
 			   FIELD_PREP(DSI2H_VID_MODE_TYPE_MASK, dsi2h->cfg.vid_mode_type));
+	regmap_write(dsi2h->regmap, DSI2H_PRI_CFG_0, 0x0003001f);
+	regmap_write(dsi2h->regmap, DSI2H_PRI_CFG_1, 0x0);
+	regmap_write(dsi2h->regmap, DSI2H_PRI_CFG_2, 0x0000ffff);
+	regmap_write(dsi2h->regmap, DSI2H_PRI_CFG_3, 0x000f010f);
+	regmap_write(dsi2h->regmap, DSI2H_PRI_CFG_4, 0x3);
+	regmap_write(dsi2h->regmap, DSI2H_PRI_CFG_5, 0x003f007f);
 
 	ipi_fmt = (dsi2h->mode_flags & MIPI_DSI_MODE_VIDEO) ?
 		  DSI2H_IPI_FORMAT_RGB : DSI2H_IPI_FORMAT_DSC;
@@ -588,21 +621,28 @@ static void dw_mipi_dsi2h_program_timings(struct dw_mipi_dsi2h *dsi2h)
 				      DSI2H_IPI_DEPTH_8_BITS, NULL, false, false);
 
 	if (mode->hdisplay && mode->vdisplay) {
-		u32 hsa = mode->hsync_end - mode->hsync_start;
-		u32 hbp = mode->htotal - mode->hsync_end;
-		u32 vsa = mode->vsync_end - mode->vsync_start;
-		u32 vfp = mode->vsync_start - mode->vdisplay;
-		u32 vbp = mode->vtotal - mode->vsync_end;
+		regmap_write(dsi2h->regmap, DSI2H_IPI_PIX_PKT_CFG,
+			     dsi2h->cfg.mode_ctrl == 4 ? mode->hdisplay : 0);
 
-		regmap_write(dsi2h->regmap, DSI2H_IPI_PIX_PKT_CFG, mode->hdisplay);
-		regmap_write(dsi2h->regmap, DSI2H_IPI_VID_HSA_MAN_CFG, hsa);
-		regmap_write(dsi2h->regmap, DSI2H_IPI_VID_HBP_MAN_CFG, hbp);
-		regmap_write(dsi2h->regmap, DSI2H_IPI_VID_HACT_MAN_CFG, mode->hdisplay);
-		regmap_write(dsi2h->regmap, DSI2H_IPI_VID_HLINE_MAN_CFG, mode->htotal);
-		regmap_write(dsi2h->regmap, DSI2H_IPI_VID_VSA_MAN_CFG, vsa);
-		regmap_write(dsi2h->regmap, DSI2H_IPI_VID_VBP_MAN_CFG, vbp);
-		regmap_write(dsi2h->regmap, DSI2H_IPI_VID_VACT_MAN_CFG, mode->vdisplay);
-		regmap_write(dsi2h->regmap, DSI2H_IPI_VID_VFP_MAN_CFG, vfp);
+		if (dsi2h->mode_flags & MIPI_DSI_MODE_VIDEO) {
+			u32 hsa = mode->hsync_end - mode->hsync_start;
+			u32 hbp = mode->htotal - mode->hsync_end;
+			u32 vsa = mode->vsync_end - mode->vsync_start;
+			u32 vfp = mode->vsync_start - mode->vdisplay;
+			u32 vbp = mode->vtotal - mode->vsync_end;
+
+			regmap_write(dsi2h->regmap, DSI2H_IPI_VID_HSA_MAN_CFG, hsa);
+			regmap_write(dsi2h->regmap, DSI2H_IPI_VID_HBP_MAN_CFG, hbp);
+			regmap_write(dsi2h->regmap, DSI2H_IPI_VID_HACT_MAN_CFG,
+				     mode->hdisplay);
+			regmap_write(dsi2h->regmap, DSI2H_IPI_VID_HLINE_MAN_CFG,
+				     mode->htotal);
+			regmap_write(dsi2h->regmap, DSI2H_IPI_VID_VSA_MAN_CFG, vsa);
+			regmap_write(dsi2h->regmap, DSI2H_IPI_VID_VBP_MAN_CFG, vbp);
+			regmap_write(dsi2h->regmap, DSI2H_IPI_VID_VACT_MAN_CFG,
+				     mode->vdisplay);
+			regmap_write(dsi2h->regmap, DSI2H_IPI_VID_VFP_MAN_CFG, vfp);
+		}
 	}
 }
 
@@ -614,6 +654,8 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 	guard(mutex)(&dsi2h->lock);
 
 	dw_dsi2h_import_device_config(dsi2h);
+	if (!(dsi2h->mode_flags & MIPI_DSI_MODE_VIDEO))
+		dsi2h->cfg.mode_ctrl = 4;
 	if (_dsi_has_power_during_handoff_dt(dsi2h)) {
 		dsi2h->handoff_active = true;
 		return;
@@ -665,7 +707,7 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 		dsi2h->phy_powered = true;
 	}
 
-	if (!dsi2h->cfg.is_cphy)
+	if (!dsi2h->cfg.is_cphy && (dsi2h->mode_flags & MIPI_DSI_MODE_VIDEO))
 		dw_mipi_dsi2h_set_mode(dsi2h, 1);
 	dw_mipi_dsi2h_set_mode(dsi2h, dsi2h->cfg.mode_ctrl);
 	dw_mipi_dsi2h_exit_ulps(dsi2h);
