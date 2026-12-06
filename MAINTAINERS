@@ -11265,6 +11265,7 @@ F:	drivers/pinctrl/pinctrl-google-malibu.c
 F:	drivers/pinctrl/pinctrl-google-malibu-hsios.c
 F:	drivers/pinctrl/pinctrl-google-malibu-lsioe.c
 F:	drivers/power/reset/max77779-reboot-mode.c
+F:	drivers/regulator/s2dos07x02-regulator.c
 F:	drivers/rtc/rtc-da9188.c
 F:	drivers/spmi/spmi-google-malibu.c
 F:	drivers/thermal/google/

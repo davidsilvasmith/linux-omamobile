@@ -1453,6 +1453,15 @@ config REGULATOR_S2DOS05
 	  The S2DOS05 is a companion power management IC for the smart phones.
 	  The S2DOS05 has 4 LDOs and 1 BUCK outputs.
 
+config REGULATOR_S2DOS07X02
+	tristate "Samsung S2DOS07x02 display VDDD buck regulator"
+	depends on I2C && OF
+	help
+	  Say y or m here to enable support for the standalone Samsung
+	  S2DOS07x02 I2C buck regulator supplying the AMOLED panel VDDD
+	  core rail on Google Tensor G6 devices such as Pixel 11 Pro XL.
+	  If unsure, say N.
+
 config REGULATOR_S2MPA01
 	tristate "Samsung S2MPA01 voltage regulator"
 	depends on MFD_SEC_CORE || COMPILE_TEST
