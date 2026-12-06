@@ -37,6 +37,7 @@
 #include <drm/display/drm_dsc_helper.h>
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
+#include <drm/drm_blend.h>
 #include <drm/drm_bridge.h>
 #include <drm/drm_connector.h>
 #include <drm/drm_crtc.h>
@@ -758,7 +759,7 @@ static void dc9x00_crtc_atomic_flush(struct drm_crtc *crtc,
 	    !drm_crtc_vblank_get(crtc)) {
 		WARN_ON(dc->event);
 		dc->event = event;
-		mod_delayed_work(system_wq, &dc->flip_timeout,
+		mod_delayed_work(system_dfl_wq, &dc->flip_timeout,
 				 msecs_to_jiffies(DC9X00_FLIP_TIMEOUT_MS));
 	} else {
 		spin_lock(&crtc->dev->event_lock);
@@ -921,6 +922,12 @@ static int dc9x00_kms_init(struct malibu_dc9x00 *dc)
 	if (ret)
 		return ret;
 	drm_plane_helper_add(&dc->plane, &dc9x00_plane_helper_funcs);
+
+	ret = drm_plane_create_blend_mode_property(&dc->plane,
+						   BIT(DRM_MODE_BLEND_PIXEL_NONE) |
+						   BIT(DRM_MODE_BLEND_PREMULTI));
+	if (ret)
+		return ret;
 
 	ret = drm_crtc_init_with_planes(drm, &dc->crtc, &dc->plane, NULL,
 					&dc9x00_crtc_funcs, NULL);

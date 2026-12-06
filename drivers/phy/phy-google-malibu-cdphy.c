@@ -3,9 +3,8 @@
  * Synopsys DW MIPI CD-PHY G301 driver for Google Malibu (Tensor G6).
  *
  * Implements the G301 lifecycle (init, D-PHY/ULPS mode, 38.4 MHz pllref PLL
- * and per-lane D-PHY timing calculation, and power-on/power-off sequencing)
- * across cdphy-tx (0x0f7c0000 / 0x0f7e0000) and APB regbank (0x0f7d8800 /
- * 0x0f7f8800).
+ * via the real G301 u0-apb-regbank PLL registers, per-lane D-PHY TX timings
+ * across cdphy-tx 0xc400..0xe400, and power-on/power-off sequencing).
  */
 
 #include <linux/bitfield.h>
@@ -28,74 +27,191 @@
 
 #define CDPHY_DEFAULT_PLLREF_HZ		38400000UL
 #define CDPHY_MAX_LANES			4
-#define CDPHY_READY_TIMEOUT_US		10000
+#define CDPHY_READY_TIMEOUT_US		150000
 #define CDPHY_READY_POLL_US		50
 
 /*
- * G301 core digital & AFE register offsets inside the 0x18000-byte cdphy-tx
- * MMIO window.
+ * G301 cdphy-tx MMIO bank (0x0f7c0000 / 0x0f7e0000, size 0x18000).
  */
-#define CDPHY_CORE_DIG_IOCTRL_AFE_CB_CTRL_2_0	0x1080
-#define CDPHY_CORE_DIG_IOCTRL_AFE_CB_CTRL_2_1	0x1084
-#define CDPHY_CORE_DIG_IOCTRL_AFE_LANE_CTRL_2(n) (0x1100 + (n) * 0x80)
-#define CDPHY_AFE_ULPS_EN			BIT(0)
-#define CDPHY_AFE_LPTX_DIN_OVR_EN		BIT(4)
-#define CDPHY_AFE_LPTX_EN_PON_OVR_EN		BIT(5)
-#define CDPHY_AFE_TURNDISABLE_OVR		BIT(6)
+#define CDPHY_TX_GLB_0			0x3008
+#define CDPHY_TX_GLB_1			0x300c
+#define CDPHY_TX_GLB_2			0x3018
+#define CDPHY_TX_GLB_3			0x3028
+#define CDPHY_TX_GLB_4			0x3040
+#define CDPHY_TX_GLB_5			0x3044
+#define CDPHY_TX_GLB_6			0x3098
 
-#define CDPHY_CORE_DIG_PLL_CTRL_0		0x2000
-#define CDPHY_PLL_N_MASK			GENMASK(3, 0)
-#define CDPHY_PLL_MINT_MASK			GENMASK(15, 4)
-#define CDPHY_PLL_VCO_CNTRL_MASK		GENMASK(21, 16)
-#define CDPHY_PLL_FRAC_EN			BIT(24)
+#define CDPHY_TX_SYS_0			0x3804
+#define CDPHY_TX_SYS_1			0x3808
+#define CDPHY_TX_SYS_2			0x380c
+#define CDPHY_TX_SYS_3			0x3814
+#define CDPHY_TX_SYS_4			0x3818
+#define CDPHY_TX_SYS_5			0x3820
 
-#define CDPHY_CORE_DIG_PLL_CTRL_1		0x2004
-#define CDPHY_PLL_FRAC_MASK			GENMASK(15, 0)
+#define CDPHY_TX_PPI_0			0x3900
+#define CDPHY_TX_PPI_1			0x3980
+#define CDPHY_TX_PPI_2			0x3984
+#define CDPHY_TX_PPI_3			0x3988
+#define CDPHY_TX_PPI_4			0x399c
 
-#define CDPHY_CORE_DIG_DLANE_CLK_HS_TX_0	0x3000
-#define CDPHY_CORE_DIG_DLANE_CLK_HS_TX_1	0x3004
-#define CDPHY_CORE_DIG_DLANE_HS_TX_0(n)		(0x3100 + (n) * 0x100)
-#define CDPHY_CORE_DIG_DLANE_HS_TX_1(n)		(0x3104 + (n) * 0x100)
+#define CDPHY_TX_AFE_LANE_ULPS(n)	(0x408c + (n) * 0x800)
+#define CDPHY_TX_AFE_LANE_PON(n)	(0x4090 + (n) * 0x800)
+#define CDPHY_TX_AFE_LANE_TURN(n)	(0x409c + (n) * 0x800)
+#define CDPHY_TX_AFE_LANE_OVR(n)	(0x40a0 + (n) * 0x800)
 
-#define CDPHY_HS_TX_TLPX_MASK			GENMASK(7, 0)
-#define CDPHY_HS_TX_THSPRPR_MASK		GENMASK(15, 8)
-#define CDPHY_HS_TX_THSZERO_MASK		GENMASK(23, 16)
-#define CDPHY_HS_TX_THSTRAIL_MASK		GENMASK(31, 24)
-#define CDPHY_HS_TX_THSEXIT_MASK		GENMASK(7, 0)
-#define CDPHY_HS_TX_TCLKPRE_MASK		GENMASK(15, 8)
-#define CDPHY_HS_TX_TCLKPOST_MASK		GENMASK(23, 16)
+#define CDPHY_TX_CB_0			0x7080
+#define CDPHY_TX_CB_1			0x7084
+#define CDPHY_TX_CB_2			0x7088
+#define CDPHY_TX_CB_3			0x708c
+#define CDPHY_TX_CB_4			0x7090
+#define CDPHY_TX_CB_5			0x7094
+#define CDPHY_TX_CB_6			0x7098
+#define CDPHY_TX_CB_7			0x709c
+#define CDPHY_TX_PRESET_STS		0x7030
+#define CDPHY_TX_READY_OVR		0x70a0
+#define CDPHY_G301_READY_STS		0x70bc
+#define CDPHY_G301_ACTIVE_STATE		0x7124
+#define CDPHY_G301_ACTIVE_BIT		BIT(8)
 
-/* G301 status registers inside the cdphy-tx core bank */
-#define CDPHY_G301_READY_STS			0x70bc
-#define CDPHY_G301_READY_BIT			BIT(0)
-#define CDPHY_G301_ACTIVE_STATE			0x7124
-#define CDPHY_G301_ACTIVE_BIT			BIT(8)
+#define CDPHY_TX_GLB_ULPS		0x73c0
+#define CDPHY_TX_GLB_ULPS_OVR		0x73c8
+#define CDPHY_GLB_ULPS_OVR_EN		BIT(12)
+#define CDPHY_GLB_ULPS_OVR_VAL		BIT(13)
 
-/* Wrapper APB register bank (0x0f7d8800 / 0x0f7f8800, size 0x800) */
-#define CDPHY_APB_CTRL				0x0000
-#define CDPHY_APB_PHY_ENABLE			BIT(0)
-#define CDPHY_APB_CPHY_MODE			BIT(1)
-#define CDPHY_APB_NON24X_FIX			BIT(2)
-#define CDPHY_APB_PLL_EN			BIT(4)
-#define CDPHY_APB_LANE_EN_MASK			GENMASK(11, 8)
+/* Per-lane digital HS TX configuration banks inside cdphy-tx */
+#define CDPHY_DLANE_CFG(n)		(0xc100 + (n) * 0x800)
+#define CDPHY_DLANE_TX_BASE(n)		(0xc400 + (n) * 0x800)
+#define CDPHY_CLANE_CFG			0xe100
+#define CDPHY_CLANE_TX_BASE		0xe400
+
+#define CDPHY_LANE_THSPRPR_REG		0x00
+#define CDPHY_LANE_THSZERO_REG		0x04
+#define CDPHY_LANE_TCLKPRE_REG		0x08
+#define CDPHY_LANE_THSPRPR_DCO_REG	0x0c
+#define CDPHY_LANE_TLPX_REG		0x10
+#define CDPHY_LANE_THSTRAIL_REG		0x14
+#define CDPHY_LANE_THSEXIT_REG		0x18
+#define CDPHY_LANE_TCLKPOST_REG		0x20
+#define CDPHY_LANE_TWAKEUP_REG		0x24
+#define CDPHY_LANE_TCLKZERO_REG		0x28
+#define CDPHY_LANE_TCLKTRAIL_REG	0x30
+
+/*
+ * G301 APB wrapper register bank (0x0f7d8800 / 0x0f7f8800, size 0x800).
+ */
+#define CDPHY_APB_PLL_CFG0		0x0000
+#define CDPHY_APB_PLL_CLKSEL_MASK	GENMASK(2, 1)
+#define CDPHY_APB_PLL_CFG0_BASE		(BIT(4) | BIT(27))
+
+#define CDPHY_APB_PLL_CFG1		0x0004
+#define CDPHY_APB_PLL_CFG2		0x0008
+#define CDPHY_APB_PLL_CFG2_DEFAULT	(BIT(13) | (0xffU << 14) | (3U << 22))
+
+#define CDPHY_APB_PLL_CFG3		0x000c
+#define CDPHY_PLL_MINT_MASK		GENMASK(11, 0)
+#define CDPHY_PLL_M_MASK		GENMASK(23, 12)
+#define CDPHY_PLL_N_MASK		GENMASK(29, 24)
+#define CDPHY_PLL_FRAC_UPDATE_EN	BIT(30)
+#define CDPHY_PLL_FRAC_EN		BIT(31)
+
+#define CDPHY_APB_PLL_CFG4		0x0010
+#define CDPHY_PLL_FRAC_DEN_MASK		GENMASK(15, 0)
+
+#define CDPHY_APB_PLL_CFG5		0x0014
+#define CDPHY_APB_PLL_CFG6		0x0018
+
+#define CDPHY_APB_PLL_CFG7		0x001c
+#define CDPHY_PLL_FRAC_QUOT_MASK	GENMASK(15, 0)
+#define CDPHY_PLL_FRAC_REM_MASK		GENMASK(31, 16)
+
+#define CDPHY_APB_PLL_CP		0x0020
+#define CDPHY_PLL_VCO_CNTRL_MASK	GENMASK(2, 0)
+#define CDPHY_PLL_P_CNTRL_MASK		GENMASK(5, 3)
+#define CDPHY_PLL_PROP_CNTRL_MASK	GENMASK(11, 6)
+#define CDPHY_PLL_INT_CNTRL_MASK	GENMASK(17, 12)
+#define CDPHY_PLL_GMP_CNTRL_MASK	GENMASK(19, 18)
+#define CDPHY_PLL_CPBIAS_CNTRL_MASK	GENMASK(26, 20)
+
+#define CDPHY_APB_PHY_STS		0x0024
+#define CDPHY_APB_PHY_READY		BIT(0)
+#define CDPHY_APB_PLL_LOCK		BIT(1)
+
+#define CDPHY_APB_PHY_CTRL0		0x0028
+#define CDPHY_APB_PHY_RST_N		BIT(0)
+#define CDPHY_APB_SHUTDOWN_N		BIT(1)
+#define CDPHY_APB_PHY_MODE_CPHY		BIT(8)
+
+#define CDPHY_APB_PHY_EXT_CTRL1		0x0030
+#define CDPHY_APB_LANE_EN_MASK		GENMASK(3, 0)
+#define CDPHY_APB_DCK_EN		BIT(4)
+#define CDPHY_APB_FORCETXSTOP_DCK	BIT(7)
+#define CDPHY_APB_FORCETXSTOP_MASK	GENMASK(11, 7)
+#define CDPHY_APB_TXDATAWIDTHHS_MASK	GENMASK(23, 16)
+#define CDPHY_APB_TXDATAWIDTHHS_16BIT	0x55
+#define CDPHY_APB_CONT_EN		BIT(28)
+#define CDPHY_APB_CONT_EN_OV_EN		BIT(31)
+
+struct dw_cdphy_vco_band {
+	u32 min_fvco_khz;
+	u32 max_fvco_khz;
+	u32 p;
+	u32 vco_cntrl;
+	u32 cpbias_cntrl;
+	u32 gmp_cntrl;
+	u32 int_cntrl;
+	u32 prop_cntrl;
+};
+
+/*
+ * Extracted from Stock Android 16 mipi-cdphy.ko (pll_charge_pump_table)
+ * for G301 D-PHY VCO half-rate ranges 40 MHz .. 2250 MHz (80..4500 Mbps).
+ */
+static const struct dw_cdphy_vco_band dw_cdphy_vco_bands[] = {
+	{ 1706250, 2250000, 0, 0x00, 0x00, 0x01, 0x08, 0x10 },
+	{ 1413750, 1793750, 0, 0x00, 0x00, 0x01, 0x08, 0x10 },
+	{ 1170000, 1486260, 0, 0x03, 0x00, 0x01, 0x08, 0x10 },
+	{  975000, 1230000, 0, 0x07, 0x10, 0x01, 0x08, 0x10 },
+	{  853125, 1025000, 1, 0x00, 0x00, 0x01, 0x08, 0x10 },
+	{  706875,  896875, 1, 0x00, 0x00, 0x01, 0x08, 0x10 },
+	{  585000,  743125, 1, 0x03, 0x00, 0x01, 0x08, 0x10 },
+	{  487500,  615000, 1, 0x07, 0x10, 0x01, 0x08, 0x10 },
+	{  426560,  512500, 2, 0x00, 0x00, 0x01, 0x08, 0x10 },
+	{  353400,  484400, 2, 0x00, 0x00, 0x01, 0x08, 0x10 },
+	{  292500,  371500, 2, 0x03, 0x00, 0x01, 0x08, 0x10 },
+	{  243750,  307500, 2, 0x07, 0x10, 0x01, 0x08, 0x10 },
+	{  213300,  256250, 3, 0x00, 0x00, 0x01, 0x08, 0x10 },
+	{  176720,  224200, 3, 0x00, 0x00, 0x01, 0x08, 0x10 },
+	{  146250,  185780, 3, 0x03, 0x00, 0x01, 0x08, 0x10 },
+	{  121880,  153750, 3, 0x07, 0x10, 0x01, 0x08, 0x10 },
+	{  106640,  125120, 4, 0x00, 0x00, 0x01, 0x08, 0x10 },
+	{   88360,  112100, 4, 0x00, 0x00, 0x01, 0x08, 0x10 },
+	{   73130,   92900, 4, 0x03, 0x00, 0x01, 0x08, 0x10 },
+	{   60930,   76870, 4, 0x07, 0x10, 0x01, 0x08, 0x10 },
+	{   53320,   64000, 5, 0x00, 0x00, 0x01, 0x08, 0x10 },
+	{   44180,   56000, 5, 0x00, 0x00, 0x01, 0x08, 0x10 },
+	{   40000,   46440, 5, 0x03, 0x00, 0x01, 0x08, 0x10 },
+};
 
 struct dw_cdphy_pll_cfg {
+	u32 n_minus_1;
 	u32 m;
 	u32 mint;
-	u32 n;
-	u32 frac;
-	u32 vco_cntrl;
+	u32 frac_quot;
+	u32 frac_rem;
+	u32 frac_den;
 	bool frac_en;
+	const struct dw_cdphy_vco_band *band;
 };
 
 struct dw_cdphy_lane_timing {
-	u8 tlpx;
-	u8 thsprpr;
-	u8 thszero;
-	u8 thstrail;
-	u8 thsexit;
-	u8 tclkpre;
-	u8 tclkpost;
+	u16 tlpx;
+	u16 thsprpr;
+	u16 thszero;
+	u16 thstrail;
+	u16 thsexit;
+	u16 tclkpre;
+	u16 tclkpost;
+	u16 twakeup;
 };
 
 struct dw_mipi_cdphy {
@@ -104,10 +220,6 @@ struct dw_mipi_cdphy {
 	struct clk *pllref;
 	struct regmap *tx_regmap;
 	struct regmap *apb_regmap;
-	struct regmap_field *apb_phy_en;
-	struct regmap_field *apb_pll_en;
-	struct regmap_field *apb_mode;
-	struct regmap_field *apb_lanes;
 	/* Serializes PHY lifecycle, timing calculation, and power state. */
 	struct mutex lock;
 
@@ -140,7 +252,7 @@ static const struct regmap_config dw_cdphy_apb_regmap_cfg = {
 	.max_register = 0x7fc,
 };
 
-static u8 dw_cdphy_ps_to_ui_div(unsigned int ps, u64 ui_ps, u8 min_val)
+static u16 dw_cdphy_ps_to_ui_div(unsigned int ps, u64 ui_ps, u16 min_val)
 {
 	u64 ticks;
 
@@ -150,49 +262,79 @@ static u8 dw_cdphy_ps_to_ui_div(unsigned int ps, u64 ui_ps, u8 min_val)
 	ticks = DIV_ROUND_UP_ULL(ps, ui_ps * 8);
 	if (ticks < min_val)
 		ticks = min_val;
-	if (ticks > U8_MAX)
-		ticks = U8_MAX;
+	if (ticks > U16_MAX)
+		ticks = U16_MAX;
 
-	return (u8)ticks;
+	return (u16)ticks;
 }
 
-static int pll_calc_v2(unsigned long f_clkin, unsigned long hs_clk_rate,
-		       bool non24x_fix, struct dw_cdphy_pll_cfg *pll)
+static const struct dw_cdphy_vco_band *dw_cdphy_find_band(u32 half_rate_khz)
 {
-	u64 target_vco, ratio_q16;
-	u32 n = 1, m, mint, frac, vco_cntrl;
+	unsigned int i;
 
-	if (!f_clkin || !hs_clk_rate)
+	for (i = 0; i < ARRAY_SIZE(dw_cdphy_vco_bands); i++) {
+		const struct dw_cdphy_vco_band *b = &dw_cdphy_vco_bands[i];
+
+		if (half_rate_khz >= b->min_fvco_khz &&
+		    half_rate_khz <= b->max_fvco_khz)
+			return b;
+	}
+
+	return NULL;
+}
+
+static int pll_calc_v2(unsigned long f_clkin_hz, unsigned long hs_clk_hz,
+		       struct dw_cdphy_pll_cfg *pll)
+{
+	u32 rate_mbps = (u32)DIV_ROUND_CLOSEST(hs_clk_hz, 1000000UL);
+	u32 clkin_khz = (u32)DIV_ROUND_CLOSEST(f_clkin_hz, 1000UL);
+	const struct dw_cdphy_vco_band *band;
+	u32 n_minus_1 = 0, ref_khz = clkin_khz;
+	u32 n_cand, fvco_khz, m_div2;
+	u64 rem_q15;
+
+	if (rate_mbps < 80 || rate_mbps > 4500 || clkin_khz < 19200)
 		return -EINVAL;
 
-	/* DDR bit clock runs at 2 * hs_clk_rate (or hs_clk_rate for full rate). */
-	target_vco = (u64)hs_clk_rate;
-	if (target_vco < 320000000ULL)
-		vco_cntrl = 0x3f;
-	else if (target_vco < 640000000ULL)
-		vco_cntrl = 0x2f;
-	else if (target_vco < 1280000000ULL)
-		vco_cntrl = 0x1f;
-	else
-		vco_cntrl = 0x0f;
+	for (n_cand = 1; n_cand <= 16; n_cand++) {
+		u32 r = clkin_khz / n_cand;
 
-	if (non24x_fix)
-		n = 2;
+		if ((clkin_khz % n_cand) == 0 && r >= 19200 && r <= 64000) {
+			n_minus_1 = n_cand - 1;
+			ref_khz = r;
+			break;
+		}
+	}
 
-	ratio_q16 = div64_u64((target_vco * n) << 16, f_clkin);
-	mint = (u32)(ratio_q16 >> 16);
-	frac = (u32)(ratio_q16 & GENMASK(15, 0));
-	m = mint;
-
-	if (!mint || mint > 0xfff)
+	band = dw_cdphy_find_band(rate_mbps * 500U);
+	if (!band)
 		return -ERANGE;
 
-	pll->n = n;
-	pll->m = m;
-	pll->mint = mint;
-	pll->frac = frac;
-	pll->frac_en = frac != 0;
-	pll->vco_cntrl = vco_cntrl;
+	fvco_khz = rate_mbps * (1000U << band->p);
+	m_div2 = (fvco_khz << 1) / ref_khz;
+	if (m_div2 < 32 || (m_div2 - 32) > 0xfff)
+		return -ERANGE;
+
+	pll->n_minus_1 = n_minus_1;
+	pll->band = band;
+	pll->mint = m_div2 - 32;
+	if ((fvco_khz % ref_khz) == 0) {
+		pll->frac_en = false;
+		pll->m = ((fvco_khz / ref_khz) << 1) - 32;
+		pll->frac_quot = 0;
+		pll->frac_rem = 0;
+		pll->frac_den = 0;
+	} else {
+		u32 rem = (fvco_khz << 1) % ref_khz;
+
+		rem_q15 = ((u64)rem << 15) / ref_khz;
+		pll->frac_en = true;
+		pll->m = 0;
+		pll->frac_quot = (u32)(rem_q15 & 0xffff);
+		pll->frac_rem = 0;
+		pll->frac_den = 1;
+	}
+
 	return 0;
 }
 
@@ -206,39 +348,25 @@ static void dphy_regs_calc(const struct phy_configure_opts_mipi_dphy *cfg,
 		ui_ps = 1;
 
 	t->tlpx = dw_cdphy_ps_to_ui_div(cfg->lpx, ui_ps, 2);
-	t->thsprpr = dw_cdphy_ps_to_ui_div(cfg->hs_prepare, ui_ps, 1);
+	t->thsprpr = dw_cdphy_ps_to_ui_div(cfg->hs_prepare, ui_ps, 2);
 	t->thszero = dw_cdphy_ps_to_ui_div(cfg->hs_zero, ui_ps, 4);
 	t->thstrail = dw_cdphy_ps_to_ui_div(cfg->hs_trail, ui_ps, 2);
 	t->thsexit = dw_cdphy_ps_to_ui_div(cfg->hs_exit, ui_ps, 4);
-	t->tclkpre = clamp_t(u32, DIV_ROUND_UP(cfg->clk_pre, 8), 1, U8_MAX);
+	t->tclkpre = clamp_t(u16, DIV_ROUND_UP(cfg->clk_pre, 8), 1, U8_MAX);
 	t->tclkpost = dw_cdphy_ps_to_ui_div(cfg->clk_post, ui_ps, 4);
+	t->twakeup = 0x10;
 }
 
 static int dw_cdphy_set_ulps(struct dw_mipi_cdphy *cdphy, bool enter)
 {
-	u32 val = enter ? CDPHY_AFE_ULPS_EN : 0;
-	unsigned int lane;
+	u32 ovr = enter ? (CDPHY_GLB_ULPS_OVR_EN | CDPHY_GLB_ULPS_OVR_VAL) : 0;
 	int ret;
 
-	ret = regmap_update_bits(cdphy->tx_regmap,
-				 CDPHY_CORE_DIG_IOCTRL_AFE_CB_CTRL_2_0,
-				 CDPHY_AFE_ULPS_EN, val);
+	ret = regmap_update_bits(cdphy->tx_regmap, CDPHY_TX_GLB_ULPS_OVR,
+				 CDPHY_GLB_ULPS_OVR_EN | CDPHY_GLB_ULPS_OVR_VAL,
+				 ovr);
 	if (ret)
 		return ret;
-
-	ret = regmap_update_bits(cdphy->tx_regmap,
-				 CDPHY_CORE_DIG_IOCTRL_AFE_CB_CTRL_2_1,
-				 CDPHY_AFE_ULPS_EN, val);
-	if (ret)
-		return ret;
-
-	for (lane = 0; lane <= CDPHY_MAX_LANES; lane++) {
-		ret = regmap_update_bits(cdphy->tx_regmap,
-					 CDPHY_CORE_DIG_IOCTRL_AFE_LANE_CTRL_2(lane),
-					 CDPHY_AFE_ULPS_EN, val);
-		if (ret)
-			return ret;
-	}
 
 	cdphy->ulps_active = enter;
 	return 0;
@@ -246,16 +374,73 @@ static int dw_cdphy_set_ulps(struct dw_mipi_cdphy *cdphy, bool enter)
 
 static void dw_cdphy_clear_overrides(struct dw_mipi_cdphy *cdphy)
 {
-	static const u32 ovr_mask = CDPHY_AFE_LPTX_DIN_OVR_EN |
-				    CDPHY_AFE_LPTX_EN_PON_OVR_EN |
-				    CDPHY_AFE_TURNDISABLE_OVR;
 	unsigned int lane;
 
-	/* Clear dw_cdphy_lptx_din/en_pon and turndisable overrides before power-on. */
-	for (lane = 0; lane <= CDPHY_MAX_LANES; lane++)
-		regmap_update_bits(cdphy->tx_regmap,
-				   CDPHY_CORE_DIG_IOCTRL_AFE_LANE_CTRL_2(lane),
-				   ovr_mask, 0);
+	for (lane = 0; lane < CDPHY_MAX_LANES; lane++) {
+		regmap_write(cdphy->tx_regmap, CDPHY_TX_AFE_LANE_ULPS(lane), 0);
+		regmap_write(cdphy->tx_regmap, CDPHY_TX_AFE_LANE_PON(lane), 0);
+		regmap_write(cdphy->tx_regmap, CDPHY_TX_AFE_LANE_TURN(lane), 0);
+		regmap_write(cdphy->tx_regmap, CDPHY_TX_AFE_LANE_OVR(lane), 0);
+	}
+}
+
+static void dw_cdphy_init_tx_common(struct dw_mipi_cdphy *cdphy)
+{
+	static const struct {
+		u32 reg;
+		u32 val;
+	} init_seq[] = {
+		{ CDPHY_TX_GLB_0, 0x3 },
+		{ CDPHY_TX_GLB_1, 0x26 },
+		{ CDPHY_TX_GLB_2, 0x10 },
+		{ CDPHY_TX_GLB_3, 0x21 },
+		{ CDPHY_TX_GLB_4, 0x2f },
+		{ CDPHY_TX_GLB_5, 0x233 },
+		{ CDPHY_TX_GLB_6, 0x500 },
+		{ CDPHY_TX_SYS_0, 0x99 },
+		{ CDPHY_TX_SYS_1, 0x320 },
+		{ CDPHY_TX_SYS_2, 0x1b },
+		{ CDPHY_TX_SYS_3, (0x7fU << 9) | 0x2fU },
+		{ CDPHY_TX_SYS_4, (0x2fU << 7) | (0x1bU << 2) | BIT(1) },
+		{ CDPHY_TX_SYS_5, 0x1 },
+		{ CDPHY_TX_PPI_0, 0x26 },
+		{ CDPHY_TX_PPI_1, 0x17f },
+		{ CDPHY_TX_PPI_2, 0xbf },
+		{ CDPHY_TX_PPI_3, 0x0 },
+		{ CDPHY_TX_PPI_4, 0x3 },
+		{ CDPHY_TX_CB_6, 0x3f },
+		{ CDPHY_TX_CB_7, 0x0 },
+	};
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(init_seq); i++)
+		regmap_write(cdphy->tx_regmap, init_seq[i].reg, init_seq[i].val);
+
+	for (i = 0; i < CDPHY_MAX_LANES; i++)
+		regmap_write(cdphy->tx_regmap, CDPHY_DLANE_CFG(i), 0x1006);
+	regmap_write(cdphy->tx_regmap, CDPHY_CLANE_CFG, 0x1000);
+}
+
+static void dw_cdphy_write_lane_timings(struct dw_mipi_cdphy *cdphy, u32 base,
+					bool is_clk,
+					const struct dw_cdphy_lane_timing *t)
+{
+	regmap_write(cdphy->tx_regmap, base + CDPHY_LANE_THSPRPR_REG, t->thsprpr);
+	regmap_write(cdphy->tx_regmap, base + CDPHY_LANE_THSZERO_REG, t->thszero);
+	regmap_write(cdphy->tx_regmap, base + CDPHY_LANE_THSPRPR_DCO_REG,
+		     t->thsprpr);
+	regmap_write(cdphy->tx_regmap, base + CDPHY_LANE_TLPX_REG, t->tlpx);
+	regmap_write(cdphy->tx_regmap, base + CDPHY_LANE_THSTRAIL_REG, t->thstrail);
+	regmap_write(cdphy->tx_regmap, base + CDPHY_LANE_THSEXIT_REG, t->thsexit);
+	regmap_write(cdphy->tx_regmap, base + CDPHY_LANE_TWAKEUP_REG, t->twakeup);
+	regmap_write(cdphy->tx_regmap, base + CDPHY_LANE_TCLKZERO_REG, t->thszero);
+	regmap_write(cdphy->tx_regmap, base + CDPHY_LANE_TCLKTRAIL_REG, t->thstrail);
+	if (is_clk) {
+		regmap_write(cdphy->tx_regmap, base + CDPHY_LANE_TCLKPRE_REG,
+			     t->tclkpre);
+		regmap_write(cdphy->tx_regmap, base + CDPHY_LANE_TCLKPOST_REG,
+			     t->tclkpost);
+	}
 }
 
 static int dw_dphy_init_g301(struct phy *phy)
@@ -322,15 +507,12 @@ static int dw_dphy_set_mode_g301(struct phy *phy, enum phy_mode mode, int submod
 
 	guard(mutex)(&cdphy->lock);
 
-	ret = regmap_field_update_bits_base(cdphy->apb_mode, 1, 0,
-					    NULL, false, false);
+	ret = regmap_update_bits(cdphy->apb_regmap, CDPHY_APB_PHY_CTRL0,
+				 CDPHY_APB_PHY_MODE_CPHY, 0);
 	if (ret)
 		return ret;
 
-	if (submode)
-		return dw_cdphy_set_ulps(cdphy, true);
-
-	return dw_cdphy_set_ulps(cdphy, false);
+	return dw_cdphy_set_ulps(cdphy, submode != 0);
 }
 
 static int dw_dphy_configure_g301(struct phy *phy, union phy_configure_opts *opts)
@@ -339,7 +521,7 @@ static int dw_dphy_configure_g301(struct phy *phy, union phy_configure_opts *opt
 	struct phy_configure_opts_mipi_dphy *cfg;
 	struct dw_cdphy_pll_cfg pll;
 	struct dw_cdphy_lane_timing t;
-	u32 hs0, hs1, pll0;
+	u32 cfg0, cfg3, cp, ext1, lane_mask;
 	unsigned int lane;
 	unsigned long f_clkin;
 	int ret;
@@ -358,48 +540,63 @@ static int dw_dphy_configure_g301(struct phy *phy, union phy_configure_opts *opt
 	if (!f_clkin)
 		f_clkin = cdphy->pllref_hz;
 
-	ret = pll_calc_v2(f_clkin, cfg->hs_clk_rate, cdphy->non24x_fix, &pll);
+	ret = pll_calc_v2(f_clkin, cfg->hs_clk_rate, &pll);
 	if (ret)
 		return ret;
 
 	dphy_regs_calc(cfg, &t);
 
-	pll0 = FIELD_PREP(CDPHY_PLL_N_MASK, pll.n) |
-	       FIELD_PREP(CDPHY_PLL_MINT_MASK, pll.mint) |
-	       FIELD_PREP(CDPHY_PLL_VCO_CNTRL_MASK, pll.vco_cntrl) |
+	/* Keep PHY in reset + forcetxstopmode while programming PLL and lanes. */
+	lane_mask = GENMASK(min_t(u32, cfg->lanes, CDPHY_MAX_LANES) - 1, 0);
+	regmap_update_bits(cdphy->apb_regmap, CDPHY_APB_PHY_CTRL0,
+			   CDPHY_APB_PHY_RST_N | CDPHY_APB_SHUTDOWN_N |
+			   CDPHY_APB_PHY_MODE_CPHY, 0);
+	regmap_write(cdphy->apb_regmap, CDPHY_APB_PHY_EXT_CTRL1,
+		     CDPHY_APB_FORCETXSTOP_MASK |
+		     CDPHY_APB_CONT_EN_OV_EN);
+
+	dw_cdphy_init_tx_common(cdphy);
+
+	dw_cdphy_write_lane_timings(cdphy, CDPHY_CLANE_TX_BASE, true, &t);
+	for (lane = 0; lane < min_t(u32, cfg->lanes, CDPHY_MAX_LANES); lane++)
+		dw_cdphy_write_lane_timings(cdphy, CDPHY_DLANE_TX_BASE(lane),
+					    false, &t);
+
+	cfg0 = CDPHY_APB_PLL_CFG0_BASE;
+	regmap_write(cdphy->apb_regmap, CDPHY_APB_PLL_CFG0, cfg0);
+	regmap_write(cdphy->apb_regmap, CDPHY_APB_PLL_CFG1, 0x3);
+	regmap_write(cdphy->apb_regmap, CDPHY_APB_PLL_CFG2,
+		     CDPHY_APB_PLL_CFG2_DEFAULT);
+
+	cfg3 = FIELD_PREP(CDPHY_PLL_MINT_MASK, pll.mint) |
+	       FIELD_PREP(CDPHY_PLL_M_MASK, pll.m) |
+	       FIELD_PREP(CDPHY_PLL_N_MASK, pll.n_minus_1) |
+	       CDPHY_PLL_FRAC_UPDATE_EN |
 	       (pll.frac_en ? CDPHY_PLL_FRAC_EN : 0);
+	regmap_write(cdphy->apb_regmap, CDPHY_APB_PLL_CFG3, cfg3);
+	regmap_write(cdphy->apb_regmap, CDPHY_APB_PLL_CFG4,
+		     FIELD_PREP(CDPHY_PLL_FRAC_DEN_MASK, pll.frac_den));
+	regmap_write(cdphy->apb_regmap, CDPHY_APB_PLL_CFG5, 0);
+	regmap_write(cdphy->apb_regmap, CDPHY_APB_PLL_CFG6, 0);
+	regmap_write(cdphy->apb_regmap, CDPHY_APB_PLL_CFG7,
+		     FIELD_PREP(CDPHY_PLL_FRAC_QUOT_MASK, pll.frac_quot) |
+		     FIELD_PREP(CDPHY_PLL_FRAC_REM_MASK, pll.frac_rem));
 
-	ret = regmap_write(cdphy->tx_regmap, CDPHY_CORE_DIG_PLL_CTRL_0, pll0);
-	if (ret)
-		return ret;
-	ret = regmap_write(cdphy->tx_regmap, CDPHY_CORE_DIG_PLL_CTRL_1,
-			   FIELD_PREP(CDPHY_PLL_FRAC_MASK, pll.frac));
-	if (ret)
-		return ret;
+	cp = FIELD_PREP(CDPHY_PLL_VCO_CNTRL_MASK, pll.band->vco_cntrl) |
+	     FIELD_PREP(CDPHY_PLL_P_CNTRL_MASK, pll.band->p) |
+	     FIELD_PREP(CDPHY_PLL_PROP_CNTRL_MASK, pll.band->prop_cntrl) |
+	     FIELD_PREP(CDPHY_PLL_INT_CNTRL_MASK, pll.band->int_cntrl) |
+	     FIELD_PREP(CDPHY_PLL_GMP_CNTRL_MASK, pll.band->gmp_cntrl) |
+	     FIELD_PREP(CDPHY_PLL_CPBIAS_CNTRL_MASK, pll.band->cpbias_cntrl);
+	regmap_write(cdphy->apb_regmap, CDPHY_APB_PLL_CP, cp);
 
-	hs0 = FIELD_PREP(CDPHY_HS_TX_TLPX_MASK, t.tlpx) |
-	      FIELD_PREP(CDPHY_HS_TX_THSPRPR_MASK, t.thsprpr) |
-	      FIELD_PREP(CDPHY_HS_TX_THSZERO_MASK, t.thszero) |
-	      FIELD_PREP(CDPHY_HS_TX_THSTRAIL_MASK, t.thstrail);
-	hs1 = FIELD_PREP(CDPHY_HS_TX_THSEXIT_MASK, t.thsexit) |
-	      FIELD_PREP(CDPHY_HS_TX_TCLKPRE_MASK, t.tclkpre) |
-	      FIELD_PREP(CDPHY_HS_TX_TCLKPOST_MASK, t.tclkpost);
-
-	ret = regmap_write(cdphy->tx_regmap, CDPHY_CORE_DIG_DLANE_CLK_HS_TX_0, hs0);
-	if (ret)
-		return ret;
-	ret = regmap_write(cdphy->tx_regmap, CDPHY_CORE_DIG_DLANE_CLK_HS_TX_1, hs1);
-	if (ret)
-		return ret;
-
-	for (lane = 0; lane < min_t(u32, cfg->lanes, CDPHY_MAX_LANES); lane++) {
-		ret = regmap_write(cdphy->tx_regmap, CDPHY_CORE_DIG_DLANE_HS_TX_0(lane), hs0);
-		if (ret)
-			return ret;
-		ret = regmap_write(cdphy->tx_regmap, CDPHY_CORE_DIG_DLANE_HS_TX_1(lane), hs1);
-		if (ret)
-			return ret;
-	}
+	ext1 = FIELD_PREP(CDPHY_APB_LANE_EN_MASK, lane_mask) |
+	       CDPHY_APB_DCK_EN |
+	       CDPHY_APB_FORCETXSTOP_MASK |
+	       FIELD_PREP(CDPHY_APB_TXDATAWIDTHHS_MASK,
+			  CDPHY_APB_TXDATAWIDTHHS_16BIT) |
+	       CDPHY_APB_CONT_EN_OV_EN;
+	regmap_write(cdphy->apb_regmap, CDPHY_APB_PHY_EXT_CTRL1, ext1);
 
 	cdphy->dphy_cfg = *cfg;
 	cdphy->pll = pll;
@@ -412,7 +609,7 @@ static int dw_dphy_configure_g301(struct phy *phy, union phy_configure_opts *opt
 static int dw_dphy_power_on_g301(struct phy *phy)
 {
 	struct dw_mipi_cdphy *cdphy = phy_get_drvdata(phy);
-	u32 lane_mask, ready = 0;
+	u32 sts = 0;
 	int ret;
 
 	if (!cdphy)
@@ -422,35 +619,45 @@ static int dw_dphy_power_on_g301(struct phy *phy)
 
 	dw_cdphy_clear_overrides(cdphy);
 
-	lane_mask = GENMASK(min_t(u32, cdphy->lanes, CDPHY_MAX_LANES) - 1, 0);
-	ret = regmap_field_update_bits_base(cdphy->apb_lanes,
-					    GENMASK(CDPHY_MAX_LANES - 1, 0),
-					    lane_mask, NULL, false, false);
+	ret = regmap_update_bits(cdphy->apb_regmap, CDPHY_APB_PHY_CTRL0,
+				 CDPHY_APB_PHY_RST_N | CDPHY_APB_SHUTDOWN_N,
+				 CDPHY_APB_PHY_RST_N | CDPHY_APB_SHUTDOWN_N);
 	if (ret)
 		return ret;
 
-	ret = regmap_field_update_bits_base(cdphy->apb_pll_en, 1, 1,
-					    NULL, false, false);
-	if (ret)
-		return ret;
-
-	ret = regmap_field_update_bits_base(cdphy->apb_phy_en, 1, 1,
-					    NULL, false, false);
-	if (ret)
-		return ret;
-
-	ret = regmap_read_poll_timeout(cdphy->tx_regmap, CDPHY_G301_READY_STS,
-				       ready, ready & CDPHY_G301_READY_BIT,
+	ret = regmap_read_poll_timeout(cdphy->apb_regmap, CDPHY_APB_PHY_STS,
+				       sts, sts & CDPHY_APB_PHY_READY,
 				       CDPHY_READY_POLL_US,
 				       CDPHY_READY_TIMEOUT_US);
 	if (ret) {
-		dev_err(cdphy->dev, "G301 ready timeout (0x70bc=0x%08x)\n", ready);
+		dev_err(cdphy->dev, "G301 phy_ready timeout (sts=0x%08x)\n", sts);
 		return ret;
 	}
 
+	ret = regmap_read_poll_timeout(cdphy->apb_regmap, CDPHY_APB_PHY_STS,
+				       sts, sts & CDPHY_APB_PLL_LOCK,
+				       CDPHY_READY_POLL_US,
+				       CDPHY_READY_TIMEOUT_US);
+	if (ret) {
+		dev_err(cdphy->dev, "G301 pll_lock timeout (sts=0x%08x)\n", sts);
+		return ret;
+	}
+
+	/* Route PLL clock and release forcetxstopmode after lock. */
+	ret = regmap_update_bits(cdphy->apb_regmap, CDPHY_APB_PLL_CFG0,
+				 CDPHY_APB_PLL_CLKSEL_MASK,
+				 FIELD_PREP(CDPHY_APB_PLL_CLKSEL_MASK, 1));
+	if (ret)
+		return ret;
+
+	ret = regmap_update_bits(cdphy->apb_regmap, CDPHY_APB_PHY_EXT_CTRL1,
+				 CDPHY_APB_FORCETXSTOP_MASK, 0);
+	if (ret)
+		return ret;
+
 	cdphy->powered = true;
-	dev_info(cdphy->dev, "G301 D-PHY powered on (lanes=%u 0x70bc=0x%08x)\n",
-		 cdphy->lanes, ready);
+	dev_info(cdphy->dev, "G301 D-PHY powered on (lanes=%u sts=0x%08x)\n",
+		 cdphy->lanes, sts);
 	return 0;
 }
 
@@ -464,13 +671,8 @@ static int dw_dphy_power_off_g301(struct phy *phy)
 
 	guard(mutex)(&cdphy->lock);
 
-	ret = regmap_field_update_bits_base(cdphy->apb_phy_en, 1, 0,
-					    NULL, false, false);
-	if (ret)
-		return ret;
-
-	ret = regmap_field_update_bits_base(cdphy->apb_pll_en, 1, 0,
-					    NULL, false, false);
+	ret = regmap_update_bits(cdphy->apb_regmap, CDPHY_APB_PHY_CTRL0,
+				 CDPHY_APB_PHY_RST_N | CDPHY_APB_SHUTDOWN_N, 0);
 	if (ret)
 		return ret;
 
@@ -499,32 +701,6 @@ static struct phy *dw_cdphy_xlate(struct device *dev, const struct of_phandle_ar
 		return ERR_PTR(-EINVAL);
 
 	return cdphy->phy;
-}
-
-static int dw_cdphy_init_apb_fields(struct dw_mipi_cdphy *cdphy)
-{
-	static const struct reg_field f_phy = REG_FIELD(CDPHY_APB_CTRL, 0, 0);
-	static const struct reg_field f_mode = REG_FIELD(CDPHY_APB_CTRL, 1, 1);
-	static const struct reg_field f_pll = REG_FIELD(CDPHY_APB_CTRL, 4, 4);
-	static const struct reg_field f_lanes = REG_FIELD(CDPHY_APB_CTRL, 8, 11);
-
-	cdphy->apb_phy_en = devm_regmap_field_alloc(cdphy->dev, cdphy->apb_regmap, f_phy);
-	if (IS_ERR(cdphy->apb_phy_en))
-		return PTR_ERR(cdphy->apb_phy_en);
-
-	cdphy->apb_mode = devm_regmap_field_alloc(cdphy->dev, cdphy->apb_regmap, f_mode);
-	if (IS_ERR(cdphy->apb_mode))
-		return PTR_ERR(cdphy->apb_mode);
-
-	cdphy->apb_pll_en = devm_regmap_field_alloc(cdphy->dev, cdphy->apb_regmap, f_pll);
-	if (IS_ERR(cdphy->apb_pll_en))
-		return PTR_ERR(cdphy->apb_pll_en);
-
-	cdphy->apb_lanes = devm_regmap_field_alloc(cdphy->dev, cdphy->apb_regmap, f_lanes);
-	if (IS_ERR(cdphy->apb_lanes))
-		return PTR_ERR(cdphy->apb_lanes);
-
-	return 0;
 }
 
 static void __iomem *dw_cdphy_ioremap_apb(struct platform_device *pdev)
@@ -578,10 +754,6 @@ static int malibu_cdphy_probe(struct platform_device *pdev)
 	cdphy->apb_regmap = devm_regmap_init_mmio(dev, apb_base, &dw_cdphy_apb_regmap_cfg);
 	if (IS_ERR(cdphy->apb_regmap))
 		return PTR_ERR(cdphy->apb_regmap);
-
-	ret = dw_cdphy_init_apb_fields(cdphy);
-	if (ret)
-		return ret;
 
 	cdphy->pllref = devm_clk_get(dev, "pllref");
 	if (IS_ERR(cdphy->pllref))
