@@ -123,6 +123,7 @@ struct dw_dsi2h_link_cfg {
 	u32 lanes;
 	u32 max_data_lanes;
 	u32 is_cphy;
+	u32 clk_type;
 	u32 datarate_mbps;
 	u32 ppi_width;
 	u32 ipi_clk_khz;
@@ -193,6 +194,7 @@ static void dw_dsi2h_import_device_config(struct dw_mipi_dsi2h *dsi2h)
 	cfg->lanes = 4;
 	cfg->max_data_lanes = 4;
 	cfg->is_cphy = 0;
+	cfg->clk_type = 1;
 	cfg->datarate_mbps = 1368;
 	cfg->ppi_width = 1;
 	cfg->ipi_clk_khz = 75000;
@@ -209,6 +211,7 @@ static void dw_dsi2h_import_device_config(struct dw_mipi_dsi2h *dsi2h)
 	of_property_read_u32(np, "lanes", &cfg->lanes);
 	of_property_read_u32(np, "max_data_lanes", &cfg->max_data_lanes);
 	of_property_read_u32(np, "is_cphy", &cfg->is_cphy);
+	of_property_read_u32(np, "clk_type", &cfg->clk_type);
 	of_property_read_u32(np, "datarate", &cfg->datarate_mbps);
 	of_property_read_u32(np, "ppi_width", &cfg->ppi_width);
 	of_property_read_u32(np, "ipi_clk", &cfg->ipi_clk_khz);
@@ -429,7 +432,7 @@ static const struct mipi_dsi_host_ops dw_mipi_dsi2h_host_ops = {
 	.transfer = dw_mipi_dsi2h_host_transfer,
 };
 
-static int dw_mipi_dsi2h_configure_phy(struct dw_mipi_dsi2h *dsi2h)
+static int dw_mipi_dsi2h_prepare_phy(struct dw_mipi_dsi2h *dsi2h)
 {
 	union phy_configure_opts opts;
 	unsigned long long hs_clk_hz;
@@ -457,15 +460,41 @@ static int dw_mipi_dsi2h_configure_phy(struct dw_mipi_dsi2h *dsi2h)
 	if (ret)
 		goto err_exit;
 
-	ret = phy_power_on(dsi2h->phy);
-	if (ret)
-		goto err_exit;
-
-	dsi2h->phy_powered = true;
 	return 0;
 
 err_exit:
 	phy_exit(dsi2h->phy);
+	return ret;
+}
+
+static int dw_mipi_dsi2h_set_mode(struct dw_mipi_dsi2h *dsi2h, u32 mode)
+{
+	u32 status = 0;
+	int ret;
+
+	ret = regmap_write(dsi2h->regmap, DSI2H_MODE_CTRL, mode);
+	if (ret)
+		return ret;
+
+	ret = regmap_read_poll_timeout(dsi2h->regmap, DSI2H_MODE_STATUS,
+				       status, status == mode,
+				       DSI2H_CRI_POLL_US, DSI2H_CRI_TIMEOUT_US);
+	if (ret) {
+		dev_warn(dsi2h->dev, "mode %u transition timeout (status=%u)\n",
+			 mode, status);
+		return ret;
+	}
+
+	if (mode == 1) {
+		ret = regmap_read_poll_timeout(dsi2h->regmap, DSI2H_CORE_STATUS,
+					       status, !(status & DSI2H_CORE_BUSY),
+					       DSI2H_CRI_POLL_US,
+					       DSI2H_CRI_TIMEOUT_US);
+		if (ret)
+			dev_warn(dsi2h->dev, "mode 1 core_busy timeout (sts=0x%08x)\n",
+				 status);
+	}
+
 	return ret;
 }
 
@@ -495,9 +524,11 @@ static void dw_mipi_dsi2h_program_timings(struct dw_mipi_dsi2h *dsi2h)
 				      dsi2h->cfg.lanes - 1,
 				      NULL, false, false);
 	regmap_update_bits(dsi2h->regmap, DSI2H_PHY_MODE_CFG,
-			   DSI2H_PHY_TYPE_CPHY | DSI2H_PPI_WIDTH_MASK,
+			   DSI2H_PHY_TYPE_CPHY | DSI2H_PPI_WIDTH_MASK |
+			   DSI2H_PHY_CLK_TYPE,
 			   (dsi2h->cfg.is_cphy ? DSI2H_PHY_TYPE_CPHY : 0) |
-			   FIELD_PREP(DSI2H_PPI_WIDTH_MASK, dsi2h->cfg.ppi_width));
+			   FIELD_PREP(DSI2H_PPI_WIDTH_MASK, dsi2h->cfg.ppi_width) |
+			   (dsi2h->cfg.clk_type ? DSI2H_PHY_CLK_TYPE : 0));
 
 	/* Stock G6 computes TxByteClkHS directly from datarate and PPI width. */
 	if (dsi2h->cfg.is_cphy)
@@ -613,7 +644,7 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 
 	dw_mipi_dsi2h_program_timings(dsi2h);
 
-	ret = dw_mipi_dsi2h_configure_phy(dsi2h);
+	ret = dw_mipi_dsi2h_prepare_phy(dsi2h);
 	if (ret) {
 		dev_err(dsi2h->dev, "CD-PHY configuration failed: %d\n", ret);
 		goto err_clks;
@@ -621,7 +652,22 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 
 	regmap_field_update_bits_base(dsi2h->fld_pwr_up, 1, 1,
 				      NULL, false, false);
-	regmap_write(dsi2h->regmap, DSI2H_MODE_CTRL, dsi2h->cfg.mode_ctrl);
+
+	if (dsi2h->phy) {
+		ret = phy_power_on(dsi2h->phy);
+		if (ret) {
+			dev_err(dsi2h->dev, "CD-PHY power-on failed: %d\n", ret);
+			regmap_field_update_bits_base(dsi2h->fld_pwr_up, 1, 0,
+						      NULL, false, false);
+			phy_exit(dsi2h->phy);
+			goto err_clks;
+		}
+		dsi2h->phy_powered = true;
+	}
+
+	if (!dsi2h->cfg.is_cphy)
+		dw_mipi_dsi2h_set_mode(dsi2h, 1);
+	dw_mipi_dsi2h_set_mode(dsi2h, dsi2h->cfg.mode_ctrl);
 	dw_mipi_dsi2h_exit_ulps(dsi2h);
 	regmap_read(dsi2h->regmap, DSI2H_CORE_STATUS, &core_sts);
 	dev_info(dsi2h->dev,

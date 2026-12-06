@@ -49,6 +49,14 @@ static int max77779_reboot_mode_write(struct reboot_mode_driver *reboot,
 static int max77779_reboot_mode_probe(struct spmi_device *sdev)
 {
 	struct max77779_reboot_mode *priv;
+	u8 page[2];
+	int ret;
+
+	ret = spmi_ext_register_read(sdev, MAX77779_SP_PAGE_REG, page,
+				     sizeof(page));
+	if (ret)
+		return dev_err_probe(&sdev->dev, ret,
+				     "failed to probe scratchpad page reg\n");
 
 	priv = devm_kzalloc(&sdev->dev, sizeof(*priv), GFP_KERNEL);
 	if (!priv)
