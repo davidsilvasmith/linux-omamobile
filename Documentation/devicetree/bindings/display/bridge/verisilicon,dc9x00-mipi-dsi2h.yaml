@@ -63,6 +63,11 @@ properties:
     $ref: /schemas/types.yaml#/definitions/uint32
     enum: [0, 1]
 
+  clk_type:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    enum: [0, 1]
+    description: Select continuous (0) or non-continuous (1) DSI PHY clock mode.
+
   datarate:
     $ref: /schemas/types.yaml#/definitions/uint32
     description: Target per-lane data rate in Mbps.
