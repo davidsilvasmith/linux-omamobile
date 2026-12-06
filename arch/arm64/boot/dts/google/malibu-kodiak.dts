@@ -115,6 +115,12 @@
 			regulator-max-microvolt = <1200000>;
 			regulator-always-on;
 		};
+
+		ldo_18s: ldo-18s {
+			regulator-name = "ldo_18s";
+			regulator-min-microvolt = <3100000>;
+			regulator-max-microvolt = <3100000>;
+		};
 	};
 
 	touch_rails: touch-regulators {
@@ -305,7 +311,29 @@
 	};
 };
 
+&lsioe_i2c4 {
+	disp_vddd: regulator@60 {
+		compatible = "samsung,s2dos07x02";
+		reg = <0x60>;
+		regulator-name = "s2dos07x02-pmic";
+		regulator-min-microvolt = <862500>;
+		regulator-max-microvolt = <887500>;
+		status = "disabled";
+	};
+};
+
 &spmi_cpm {
+	max77779_reboot_mode: reboot-mode@1 {
+		compatible = "maxim,max77779sp-reboot-mode";
+		reg = <1 0>;
+		mode-bootloader = <0xfc>;
+		mode-fastboot = <0xfa>;
+		mode-recovery = <0xff>;
+		mode-rescue = <0xf9>;
+		mode-reboot-ab-update = <0x51>;
+		status = "disabled";
+	};
+
 	max77779_charger: charger@3 {
 		compatible = "maxim,max77779-charger-spmi";
 		reg = <0x3 0>;
@@ -368,6 +396,10 @@
 	panel@0 {
 		compatible = "google,gs-pkkda";
 		reg = <0>;
+		vci-supply = <&ldo_18s>;
+		vddi-supply = <&buck_12s>;
+		vddd-supply = <&disp_vddd>;
+		reset-gpios = <&da9188_gpio 11 GPIO_ACTIVE_LOW>;
 		status = "disabled";
 
 		port {
