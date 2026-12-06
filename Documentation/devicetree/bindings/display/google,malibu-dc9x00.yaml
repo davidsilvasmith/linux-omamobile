@@ -29,6 +29,16 @@ properties:
   power-domains:
     maxItems: 1
 
+  clocks:
+    items:
+      - description: Display back-end clock.
+      - description: Display front-end 0 clock.
+
+  clock-names:
+    items:
+      - const: be
+      - const: fe0
+
   memory-region:
     maxItems: 1
 
