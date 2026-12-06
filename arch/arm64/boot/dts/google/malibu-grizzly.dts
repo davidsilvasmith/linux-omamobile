@@ -3,6 +3,7 @@
 
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/i3c/i3c.h>
+#include <dt-bindings/input/linux-event-codes.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/leds/common.h>
 
@@ -53,6 +54,32 @@
 		reg = <0x0 0x3bdd6000 0x0 0x100>;
 		status = "disabled";
 	};
+
+	gpio_keys: gpio-keys {
+		compatible = "gpio-keys";
+		status = "disabled";
+
+		button-power {
+			label = "Power";
+			linux,code = <KEY_POWER>;
+			gpios = <&aoss_alert_gpio 0x72 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+
+		button-voldn {
+			label = "Volume Down";
+			linux,code = <KEY_VOLUMEDOWN>;
+			gpios = <&aoss_alert_gpio 0x75 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+
+		button-volup {
+			label = "Volume Up";
+			linux,code = <KEY_VOLUMEUP>;
+			gpios = <&aoss_alert_gpio 0x76 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+	};
 };
 
 &{/reserved-memory} {
@@ -87,6 +114,22 @@
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1200000>;
 			regulator-always-on;
+		};
+	};
+
+	touch_rails: touch-regulators {
+		status = "disabled";
+
+		ts_avdd: ldo-26s {
+			regulator-name = "ldo_26s";
+			regulator-min-microvolt = <3300000>;
+			regulator-max-microvolt = <3300000>;
+		};
+
+		ts_vdd: ldo-27s {
+			regulator-name = "ldo_27s";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
 		};
 	};
 };
@@ -190,6 +233,10 @@
 		spi-max-frequency = <19200000>;
 		interrupts-extended = <&aoss_alert_gpio 0x36 IRQ_TYPE_LEVEL_LOW>;
 		reset-gpios = <&da9188_gpio 0x11 GPIO_ACTIVE_LOW>;
+		avdd-supply = <&ts_avdd>;
+		vdd-supply = <&ts_vdd>;
+		touchscreen-x-mm = <66>;
+		touchscreen-y-mm = <147>;
 		status = "disabled";
 	};
 };

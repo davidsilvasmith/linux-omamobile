@@ -457,14 +457,53 @@
 	};
 
 	aoss_alert_gpio: gpio@e500000 {
-		compatible = "google,malibu-aoss-alert-gpio";
+		compatible = "google,malibu-aoss-pinctrl";
 		reg = <0x0 0x0e500000 0x0 0x7b000>;
 		gpio-controller;
 		#gpio-cells = <2>;
+		gpio-reserved-ranges = <0x42 4>;
 		interrupt-controller;
 		#interrupt-cells = <2>;
 		#address-cells = <0>;
-		interrupts-extended = <&aoss_alert_sgia 0x15>;
+		interrupts-extended =
+			<&aoss_sgia5 0x10>,
+			<&aoss_sgia5 0x12>,
+			<&aoss_sgia5 0x1c>,
+			<&aoss_alert_sgia 0x01>,
+			<&aoss_alert_sgia 0x03>,
+			<&aoss_alert_sgia 0x0c>,
+			<&aoss_alert_sgia 0x0d>,
+			<&aoss_alert_sgia 0x0e>,
+			<&aoss_alert_sgia 0x12>,
+			<&aoss_alert_sgia 0x14>,
+			<&aoss_alert_sgia 0x15>,
+			<&aoss_alert_sgia 0x1e>,
+			<&aoss_sgia7 0x00>,
+			<&aoss_sgia7 0x01>;
+		google,irq-pad-mapping = <
+			0x2a 0x2c 0x36 0x3f 0x41 0x54 0x55
+			0x56 0x5a 0x60 0x61 0x72 0x75 0x76
+		>;
+		status = "disabled";
+	};
+
+	aoss_sgia4: interrupt-controller@e602020 {
+		compatible = "google,malibu-level-sgia";
+		reg = <0x0 0x0e602020 0x0 0x20>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		#address-cells = <0>;
+		interrupts-extended = <&aoss_sgia 5>;
+		status = "disabled";
+	};
+
+	aoss_sgia5: interrupt-controller@e602040 {
+		compatible = "google,malibu-level-sgia";
+		reg = <0x0 0x0e602040 0x0 0x20>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		#address-cells = <0>;
+		interrupts-extended = <&aoss_sgia 0>;
 		status = "disabled";
 	};
 
@@ -475,6 +514,16 @@
 		#interrupt-cells = <1>;
 		#address-cells = <0>;
 		interrupts-extended = <&aoss_sgia 1>;
+		status = "disabled";
+	};
+
+	aoss_sgia7: interrupt-controller@e602080 {
+		compatible = "google,malibu-level-sgia";
+		reg = <0x0 0x0e602080 0x0 0x20>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		#address-cells = <0>;
+		interrupts-extended = <&aoss_sgia 2>;
 		status = "disabled";
 	};
 
@@ -716,6 +765,12 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 		interrupts-extended = <&aoss_pg_sgia 0x00>;
+		clocks = <&cpm MALIBU_CPM_CLK_AOSS_SPI0>,
+			 <&cpm MALIBU_CPM_CLK_AOSS_SPI0_APB>;
+		clock-names = "ssi_clk", "pclk";
+		resets = <&cpm MALIBU_CPM_RST_AOSS_SPI0>;
+		reset-names = "spi";
+		power-domains = <&cpm MALIBU_CPM_PD_AOSS_PG>;
 		num-cs = <1>;
 		cs-gpios = <&aoss_alert_gpio 0x0b GPIO_ACTIVE_LOW>;
 		status = "disabled";
@@ -727,6 +782,12 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 		interrupts-extended = <&aoss_pg_sgia 0x03>;
+		clocks = <&cpm MALIBU_CPM_CLK_AOSS_SPI2>,
+			 <&cpm MALIBU_CPM_CLK_AOSS_SPI2_APB>;
+		clock-names = "ssi_clk", "pclk";
+		resets = <&cpm MALIBU_CPM_RST_AOSS_SPI2>;
+		reset-names = "spi";
+		power-domains = <&cpm MALIBU_CPM_PD_AOSS_PG>;
 		num-cs = <1>;
 		cs-gpios = <&aoss_alert_gpio 0x17 GPIO_ACTIVE_LOW>;
 		status = "disabled";
