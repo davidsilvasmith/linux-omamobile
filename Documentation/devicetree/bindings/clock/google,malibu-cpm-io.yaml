@@ -47,7 +47,7 @@ properties:
       HSIOS and UFS core is a child of UFS preparation. On Grizzly, domain
       8 is the DPU wrapper, domain 9 is its back end, and domain 10 is
       DSI0. The back end is a child of the wrapper and DSI0 is a child of
-      the back end.
+      the back end. Domain 11 is AOSS_PG for always-on subsystem peripherals.
 
   regulators:
     type: object
@@ -135,6 +135,35 @@ properties:
       - buck-11s
       - buck-13s
 
+  touch-regulators:
+    type: object
+    description: DA9189 touchscreen analog and digital rails exposed through CPM.
+    additionalProperties: false
+    properties:
+      ldo-26s:
+        $ref: '#/$defs/touch-rail'
+        description: 3.3 V touchscreen analog AVDD supply.
+        properties:
+          regulator-name:
+            const: ldo_26s
+          regulator-min-microvolt:
+            const: 3300000
+          regulator-max-microvolt:
+            const: 3300000
+      ldo-27s:
+        $ref: '#/$defs/touch-rail'
+        description: 1.8 V touchscreen digital DVDD supply.
+        properties:
+          regulator-name:
+            const: ldo_27s
+          regulator-min-microvolt:
+            const: 1800000
+          regulator-max-microvolt:
+            const: 1800000
+    required:
+      - ldo-26s
+      - ldo-27s
+
   rtc:
     type: object
     $ref: /schemas/rtc/rtc.yaml#
@@ -154,25 +183,17 @@ properties:
 
 patternProperties:
   '^v?gpio$':
-    type: object
-    description: DA9188 PMIC GPIO or virtual GPIO controller exposed through CPM.
-    additionalProperties: false
-    properties:
-      compatible:
-        enum:
-          - google,da9188-gpio
-          - google,da9188-vgpio
-      gpio-controller: true
-      '#gpio-cells':
-        const: 2
-      ngpios:
-        enum: [19, 31]
-    required:
-      - compatible
-      - gpio-controller
-      - '#gpio-cells'
+    $ref: /schemas/gpio/google,da9188-gpio.yaml#
 
 $defs:
+  touch-rail:
+    $ref: /schemas/regulator/regulator.yaml#
+    unevaluatedProperties: false
+    required:
+      - regulator-name
+      - regulator-min-microvolt
+      - regulator-max-microvolt
+
   ufs-rail:
     $ref: /schemas/regulator/regulator.yaml#
     unevaluatedProperties: false

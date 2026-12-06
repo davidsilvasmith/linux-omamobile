@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/gpio/google,da9188-gpio.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Google Malibu DA9188 PMIC GPIO and Virtual GPIO Controller
+
+maintainers:
+  - Peter Griffin <peter.griffin@linaro.org>
+
+description: |
+  GPIO and virtual GPIO controllers for the DA9188 PMIC on Google Tensor G6
+  (Malibu), exposed as child nodes of the CPM I/O controller. The physical
+  bank provides 19 GPIOs (offsets 0..18) and the virtual bank provides 31
+  virtual GPIOs (offsets 0..30).
+
+properties:
+  compatible:
+    enum:
+      - google,da9188-gpio
+      - google,da9188-vgpio
+
+  gpio-controller: true
+
+  '#gpio-cells':
+    const: 2
+
+  ngpios:
+    enum: [19, 31]
+
+required:
+  - compatible
+  - gpio-controller
+  - '#gpio-cells'
+
+additionalProperties: false
+
+examples:
+  - |
+    cpm {
+        gpio {
+            compatible = "google,da9188-gpio";
+            gpio-controller;
+            #gpio-cells = <2>;
+            ngpios = <19>;
+        };
+
+        vgpio {
+            compatible = "google,da9188-vgpio";
+            gpio-controller;
+            #gpio-cells = <2>;
+            ngpios = <31>;
+        };
+    };

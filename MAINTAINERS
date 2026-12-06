@@ -11195,6 +11195,7 @@ F:	Documentation/devicetree/bindings/clock/google,malibu-cpm-io.yaml
 F:	Documentation/devicetree/bindings/display/bridge/verisilicon,dc9x00-mipi-dsi2h.yaml
 F:	Documentation/devicetree/bindings/display/google,malibu-dc9x00.yaml
 F:	Documentation/devicetree/bindings/display/panel/google,gs-pkcgda.yaml
+F:	Documentation/devicetree/bindings/gpio/google,da9188-gpio.yaml
 F:	Documentation/devicetree/bindings/gpio/google,malibu-aoss-alert-gpio.yaml
 F:	Documentation/devicetree/bindings/interrupt-controller/google,malibu-sgia.yaml
 F:	Documentation/devicetree/bindings/iommu/pkvm,smmu-v3-block-region.yaml
