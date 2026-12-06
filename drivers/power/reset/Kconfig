@@ -360,6 +360,16 @@ config NVMEM_REBOOT_MODE
 	  then the bootloader can read it and take different
 	  action according to the mode.
 
+config MAX77779_REBOOT_MODE
+	tristate "Maxim MAX77779 SPMI scratchpad reboot mode driver"
+	depends on OF && SPMI
+	select REBOOT_MODE
+	help
+	  Say y here to enable writing reboot mode magic values into the
+	  Maxim MAX77779 companion PMIC SPMI scratchpad on Google Tensor G6
+	  devices so ABL can enter fastboot, recovery, or rescue across
+	  warm resets.
+
 config POWER_MLXBF
 	tristate "Mellanox BlueField power handling driver"
 	depends on (GPIO_MLXBF2 || GPIO_MLXBF3) && ACPI
