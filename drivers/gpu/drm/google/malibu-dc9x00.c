@@ -513,13 +513,22 @@ static void dc9x00_cold_enable_display(struct malibu_dc9x00 *dc,
 	int ret;
 
 	/* Prime BE CSR path and de-isolate BE0 clock domain during setup. */
-	for (i = 0; i < 6; i++)
+	for (i = 0; i < 30; i++)
 		readl(dc->regs + DC9X00_BE_PANEL_OUT_MUX);
+
 	writel(0, dc->regs + DC9X00_BE_CLK_ISO);
+
 	writel(readl(dc->regs + DC9X00_DISP0_SHADOW_EN) & ~BIT(0),
 	       dc->regs + DC9X00_DISP0_SHADOW_EN);
 	writel(readl(dc->regs + DC9X00_DISP0_SHADOW_CTRL2) & ~BIT(0),
 	       dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
+
+	writel(mode->hdisplay, dc->regs + DC9X00_BE_PANEL_H);
+	writel(mode->vdisplay, dc->regs + DC9X00_BE_PANEL_V);
+
+	ret = dc9x00_config_dsc0(dc, mode);
+	if (ret)
+		dev_warn(dc->dev, "DSC0 config failed: %d\n", ret);
 
 	/* Configure output controller 0 for DSC command mode (0xb). */
 	writel(1, dc->regs + DC9X00_DISP0_OUT_EN);
@@ -536,7 +545,8 @@ static void dc9x00_cold_enable_display(struct malibu_dc9x00 *dc,
 	writel(mode->vdisplay, dc->regs + DC9X00_DISP0_VACTIVE);
 	writel(vbp, dc->regs + DC9X00_DISP0_VBP);
 	writel(vsw, dc->regs + DC9X00_DISP0_VSW);
-	writel(vfp | DC9X00_DISP0_CMD_VFP_TE_EN, dc->regs + DC9X00_DISP0_CMD_VFP);
+	writel(vfp | DC9X00_DISP0_CMD_VFP_TE_EN,
+	       dc->regs + DC9X00_DISP0_CMD_VFP);
 
 	/* Configure command-mode external TE wait window (vs_drm display_set_mode). */
 	vrefresh = drm_mode_vrefresh(mode) ? : 120;
@@ -552,13 +562,6 @@ static void dc9x00_cold_enable_display(struct malibu_dc9x00 *dc,
 	writel(((u32)mode->vdisplay << 16) | (te_wait & 0xffffU),
 	       dc->regs + DC9X00_DISP0_TE_WINDOW);
 	writel(0, dc->regs + DC9X00_DISP0_TE_OPT);
-
-	writel(mode->hdisplay, dc->regs + DC9X00_BE_PANEL_H);
-	writel(mode->vdisplay, dc->regs + DC9X00_BE_PANEL_V);
-
-	ret = dc9x00_config_dsc0(dc, mode);
-	if (ret)
-		dev_warn(dc->dev, "DSC0 config failed: %d\n", ret);
 
 	/* Blender 0 size & output mux (display 0 -> output 0). */
 	writel(((u32)mode->vdisplay << 16) | mode->hdisplay,

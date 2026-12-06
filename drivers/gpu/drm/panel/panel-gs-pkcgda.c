@@ -210,6 +210,15 @@ static void gs_pkcgda_write_rate(struct mipi_dsi_multi_context *dsi_ctx,
 	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0xa5, 0xa5);
 }
 
+static void gs_pkcgda_power_off_rails(struct gs_pkcgda *ctx)
+{
+	regulator_disable(ctx->supplies[2].consumer);
+	usleep_range(10000, 11000);
+	regulator_disable(ctx->supplies[1].consumer);
+	regulator_disable(ctx->supplies[0].consumer);
+	usleep_range(1000, 1500);
+}
+
 static void gs_pkcgda_reset_pulse(struct gs_pkcgda *ctx)
 {
 	if (!ctx->reset_gpio)
@@ -238,15 +247,26 @@ static int gs_pkcgda_prepare(struct drm_panel *panel)
 	if (ctx->prepared)
 		return 0;
 
+	/* Match stock gs-panel reg_ctrl_on: VCI -> 1 ms -> VDDI/VDDD -> 10 ms -> reset. */
+	ret = regulator_enable(ctx->supplies[0].consumer);
+	if (ret)
+		return ret;
+	usleep_range(1000, 1500);
+
+	ret = regulator_enable(ctx->supplies[1].consumer);
+	if (ret)
+		goto err_vci;
+
 	if (ctx->supplies[2].consumer)
 		regulator_set_voltage(ctx->supplies[2].consumer, 887500, 887500);
 
+	ret = regulator_enable(ctx->supplies[2].consumer);
+	if (ret)
+		goto err_vddi;
+	usleep_range(10000, 11000);
+
 	if (ctx->reset_gpio)
 		gpiod_direction_output(ctx->reset_gpio, 1);
-
-	ret = regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
-	if (ret)
-		return ret;
 
 	gs_pkcgda_reset_pulse(ctx);
 
@@ -297,12 +317,19 @@ static int gs_pkcgda_prepare(struct drm_panel *panel)
 
 	if (dsi_ctx.accum_err) {
 		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-		regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+		gs_pkcgda_power_off_rails(ctx);
 		return dsi_ctx.accum_err;
 	}
 
 	ctx->prepared = true;
 	return 0;
+
+err_vddi:
+	regulator_disable(ctx->supplies[1].consumer);
+err_vci:
+	regulator_disable(ctx->supplies[0].consumer);
+	usleep_range(1000, 1500);
+	return ret;
 }
 
 static int gs_pkcgda_enable(struct drm_panel *panel)
@@ -351,7 +378,7 @@ static int gs_pkcgda_unprepare(struct drm_panel *panel)
 	mipi_dsi_msleep(&dsi_ctx, 120);
 
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-	regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+	gs_pkcgda_power_off_rails(ctx);
 
 	ctx->prepared = false;
 	return dsi_ctx.accum_err;
