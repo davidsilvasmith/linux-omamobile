@@ -122,11 +122,11 @@
  */
 #define CDPHY_APB_PLL_CFG0		0x0000
 #define CDPHY_APB_PLL_CLKSEL_MASK	GENMASK(2, 1)
-#define CDPHY_APB_PLL_CFG0_BASE		(BIT(4) | BIT(27))
+#define CDPHY_APB_PLL_CFG0_BASE		(BIT(8) | BIT(27))
 
 #define CDPHY_APB_PLL_CFG1		0x0004
 #define CDPHY_APB_PLL_CFG2		0x0008
-#define CDPHY_APB_PLL_CFG2_DEFAULT	(BIT(13) | (0xffU << 14) | (3U << 22))
+#define CDPHY_APB_PLL_CFG2_DEFAULT	((1U << 4) | (0xffU << 14) | (3U << 22))
 
 #define CDPHY_APB_PLL_CFG3		0x000c
 #define CDPHY_PLL_MINT_MASK		GENMASK(11, 0)
@@ -253,6 +253,7 @@ struct dw_mipi_cdphy {
 	unsigned long pllref_hz;
 	u32 lanes;
 	u32 ext_ctrl1;
+	u32 ready_sts;
 	bool is_cphy;
 	bool non24x_fix;
 	bool configured;
@@ -534,8 +535,7 @@ static void dw_cdphy_init_tx_common(struct dw_mipi_cdphy *cdphy)
 	regmap_update_bits(cdphy->tx_regmap, CDPHY_TX_CB_5, BIT(8), 0);
 	regmap_update_bits(cdphy->tx_regmap, CDPHY_TX_CB_6, BIT(13) | BIT(14),
 			   BIT(13) | BIT(14));
-	regmap_update_bits(cdphy->tx_regmap, CDPHY_TX_CB_7, GENMASK(14, 9),
-			   GENMASK(14, 11));
+	regmap_update_bits(cdphy->tx_regmap, CDPHY_TX_CB_7, GENMASK(14, 9), 0);
 
 	/* G301 programs bits [15:12]=1 and [11:8]=6 on active data lanes. */
 	for (i = 0; i < CDPHY_MAX_LANES; i++) {
@@ -545,13 +545,6 @@ static void dw_cdphy_init_tx_common(struct dw_mipi_cdphy *cdphy)
 	}
 	regmap_write(cdphy->tx_regmap, CDPHY_CLANE_CFG, 0x1000);
 	regmap_update_bits(cdphy->tx_regmap, CDPHY_CLANE_CFG_POST, BIT(0), 0);
-	/* Stock G301 enables clock-lane control bits [1:0] and 0xe40c[15]. */
-	regmap_update_bits(cdphy->tx_regmap, CDPHY_CLANE_CTRL,
-			   CDPHY_CLANE_EN_MASK, CDPHY_CLANE_EN_MASK);
-	regmap_update_bits(cdphy->tx_regmap,
-			   CDPHY_CLANE_TX_BASE + CDPHY_LANE_THSPRPR_DCO_REG,
-			   CDPHY_CLANE_THSPRPR_DCO_EN,
-			   CDPHY_CLANE_THSPRPR_DCO_EN);
 }
 
 static int dw_cdphy_set_forcetxstop(struct dw_mipi_cdphy *cdphy, bool stop)
@@ -712,6 +705,14 @@ static int dw_dphy_configure_g301(struct phy *phy, union phy_configure_opts *opt
 		dw_cdphy_write_lane_timings(cdphy, CDPHY_DLANE_TX_BASE(lane),
 					    false, &t);
 
+	/* Program clock-lane enable + 0xe40c[15] after lane timings overwrite 0xe40c. */
+	regmap_update_bits(cdphy->tx_regmap, CDPHY_CLANE_CTRL,
+			   CDPHY_CLANE_EN_MASK, CDPHY_CLANE_EN_MASK);
+	regmap_update_bits(cdphy->tx_regmap,
+			   CDPHY_CLANE_TX_BASE + CDPHY_LANE_THSPRPR_DCO_REG,
+			   CDPHY_CLANE_THSPRPR_DCO_EN,
+			   CDPHY_CLANE_THSPRPR_DCO_EN);
+
 	cfg0 = CDPHY_APB_PLL_CFG0_BASE;
 	regmap_write(cdphy->apb_regmap, CDPHY_APB_PLL_CFG0, cfg0);
 	regmap_write(cdphy->apb_regmap, CDPHY_APB_PLL_CFG1, 0x3);
@@ -752,6 +753,13 @@ static int dw_dphy_configure_g301(struct phy *phy, union phy_configure_opts *opt
 	cdphy->ext_ctrl1 = ext1;
 	regmap_write(cdphy->apb_regmap, CDPHY_APB_PHY_EXT_CTRL1, ext1);
 
+	if (cdphy->ready_sts) {
+		regmap_write(cdphy->tx_regmap, CDPHY_TX_READY_OVR,
+			     cdphy->ready_sts);
+		regmap_update_bits(cdphy->tx_regmap, CDPHY_TX_CB_7,
+				   GENMASK(14, 11), GENMASK(14, 11));
+	}
+
 	if (cdphy->non24x_fix) {
 		u32 sts = 0;
 
@@ -763,8 +771,9 @@ static int dw_dphy_configure_g301(struct phy *phy, union phy_configure_opts *opt
 		usleep_range(100, 120);
 
 		regmap_update_bits(cdphy->apb_regmap, CDPHY_APB_PHY_CTRL0,
-				   CDPHY_APB_PHY_RST_N | CDPHY_APB_SHUTDOWN_N,
-				   CDPHY_APB_PHY_RST_N | CDPHY_APB_SHUTDOWN_N);
+				   CDPHY_APB_SHUTDOWN_N, CDPHY_APB_SHUTDOWN_N);
+		regmap_update_bits(cdphy->apb_regmap, CDPHY_APB_PHY_CTRL0,
+				   CDPHY_APB_PHY_RST_N, CDPHY_APB_PHY_RST_N);
 
 		dw_cdphy_lptx_din_ovr_val(cdphy, true, false);
 		usleep_range(50, 60);
@@ -854,6 +863,12 @@ static int dw_dphy_power_on_g301(struct phy *phy)
 		return ret;
 
 	cdphy->powered = true;
+	if (!cdphy->ready_sts) {
+		u32 rdy_sts = 0;
+
+		regmap_read(cdphy->tx_regmap, CDPHY_G301_READY_STS, &rdy_sts);
+		cdphy->ready_sts = rdy_sts;
+	}
 	regmap_read(cdphy->apb_regmap, CDPHY_APB_PHY_EXT_CTRL1, &ext1);
 	regmap_read(cdphy->tx_regmap, CDPHY_TX_GLB_ULPS, &ulps);
 	regmap_read(cdphy->tx_regmap, CDPHY_TX_GLB_ULPS_OVR, &ulps_ovr);
