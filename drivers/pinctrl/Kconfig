@@ -283,6 +283,20 @@ config PINCTRL_GENERIC_MUX
           Generic pinctrl driver by MULTIPLEXER framework to control on
           board pin selection.
 
+config PINCTRL_GOOGLE_MALIBU
+	tristate "Google Malibu generic pad and GPIO controller"
+	depends on ARM64 || COMPILE_TEST
+	depends on OF && HAS_IOMEM
+	select GENERIC_PINCONF
+	select PINMUX
+	select GPIOLIB
+	select GPIOLIB_IRQCHIP
+	help
+	  Support the AOSS, LSIOS, GDMC, and PCIe pad and GPIO controllers on
+	  Google Tensor G6 (Malibu) SoCs. Each block provides memory-mapped
+	  pin multiplexing, pin configuration, GPIOs, and optional pad
+	  interrupts.
+
 config PINCTRL_INGENIC
 	bool "Pinctrl driver for the Ingenic JZ47xx SoCs"
 	default MACH_INGENIC
