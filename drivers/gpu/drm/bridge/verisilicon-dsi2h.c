@@ -76,6 +76,7 @@
 #define DSI2H_PHY_CLK_CFG		0x0104
 #define DSI2H_CLK_NON_CONTINUOUS	BIT(0)
 #define DSI2H_PHY_LPTX_CLK_DIV_MASK	GENMASK(13, 8)
+#define DSI2H_PHY_STATUS		0x0108
 
 #define DSI2H_PHY_LP2HS_MAN_CFG		0x010c
 #define DSI2H_PHY_HS2LP_MAN_CFG		0x0114
@@ -106,6 +107,8 @@
 #define DSI2H_AUTO_TEAR_EN		BIT(0)
 #define DSI2H_AUTO_TEAR_BTA_DISABLE	BIT(1)
 #define DSI2H_CRI_LPDT_CMD_EN		0x0218
+#define DSI2H_PRI_TX_TRIG		0x01c0
+#define DSI2H_PRI_TX_CFG		0x01cc
 
 /* CRI TX/RX & launch registers */
 #define DSI2H_CRI_TX_HDR		0x02c0
@@ -130,6 +133,7 @@
 #define DSI2H_IPI_VID_VACT_MAN_CFG	0x0334
 #define DSI2H_IPI_VID_VFP_MAN_CFG	0x033c
 #define DSI2H_IPI_PIX_PKT_CFG		0x0344
+#define DSI2H_IPI_HIBERNATE_CFG		0x0348
 
 #define DSI2H_CRI_TIMEOUT_US		50000
 #define DSI2H_CRI_POLL_US		50
@@ -254,6 +258,9 @@ static bool _dsi_has_power_during_handoff_dt(struct dw_mipi_dsi2h *dsi2h)
 	u32 pwr = 0;
 	bool reg_on;
 
+	if (!dsi2h->cfg.handoff_dt)
+		return false;
+
 	if (regmap_read(dsi2h->regmap, DSI2H_PWR_UP, &pwr))
 		reg_on = false;
 	else
@@ -262,7 +269,7 @@ static bool _dsi_has_power_during_handoff_dt(struct dw_mipi_dsi2h *dsi2h)
 	dev_info(dsi2h->dev, "DSI power handoff from bootloader: dt=%d reg=%d\n",
 		 dsi2h->cfg.handoff_dt, reg_on);
 
-	return dsi2h->cfg.handoff_dt && reg_on;
+	return reg_on;
 }
 
 static int dw_dsi2h_wait_cri_not_busy(struct dw_mipi_dsi2h *dsi2h)
@@ -287,6 +294,7 @@ static bool dw_dsi2h_cri_rd_data_avail(struct dw_mipi_dsi2h *dsi2h, u32 *rx_hdr)
 
 static int dw_mipi_dsi2h_exit_ulps(struct dw_mipi_dsi2h *dsi2h)
 {
+	u32 sts = 0;
 	int ret;
 
 	if (!dsi2h->ulps_active)
@@ -298,8 +306,45 @@ static int dw_mipi_dsi2h_exit_ulps(struct dw_mipi_dsi2h *dsi2h)
 			return ret;
 	}
 
+	regmap_update_bits(dsi2h->regmap, DSI2H_PRI_TX_CFG, GENMASK(31, 16),
+			   0x08f7U << 16);
+	regmap_write(dsi2h->regmap, DSI2H_PRI_TX_TRIG, 0x2000);
+	regmap_read_poll_timeout(dsi2h->regmap, DSI2H_CORE_STATUS,
+				 sts, !(sts & BIT(24)),
+				 DSI2H_CRI_POLL_US, DSI2H_CRI_TIMEOUT_US);
+
+	if (dsi2h->phy) {
+		ret = phy_set_mode_ext(dsi2h->phy, PHY_MODE_MIPI_DPHY, 3);
+		if (ret)
+			return ret;
+		usleep_range(100, 110);
+	}
+
 	dsi2h->ulps_active = false;
 	return 0;
+}
+
+static void dw_dsi2h_dump_cri_timeout(struct dw_mipi_dsi2h *dsi2h, u32 hdr_val)
+{
+	u32 core = 0, mode = 0, rst = 0, man = 0, pmode = 0, pclk = 0, psts = 0;
+	u32 st_main = 0, st_phy = 0, st_to = 0, st_ack = 0, st_err = 0;
+
+	regmap_read(dsi2h->regmap, DSI2H_CORE_STATUS, &core);
+	regmap_read(dsi2h->regmap, DSI2H_MODE_STATUS, &mode);
+	regmap_read(dsi2h->regmap, DSI2H_SOFT_RESET, &rst);
+	regmap_read(dsi2h->regmap, DSI2H_MANUAL_MODE_CFG, &man);
+	regmap_read(dsi2h->regmap, DSI2H_PHY_MODE_CFG, &pmode);
+	regmap_read(dsi2h->regmap, DSI2H_PHY_CLK_CFG, &pclk);
+	regmap_read(dsi2h->regmap, DSI2H_PHY_STATUS, &psts);
+	regmap_read(dsi2h->regmap, 0x0400, &st_main);
+	regmap_read(dsi2h->regmap, 0x0428, &st_phy);
+	regmap_read(dsi2h->regmap, 0x042c, &st_to);
+	regmap_read(dsi2h->regmap, 0x0430, &st_ack);
+	regmap_read(dsi2h->regmap, 0x0434, &st_err);
+	dev_err(dsi2h->dev,
+		"CRI timeout hdr=0x%08x core=0x%08x mode=%u rst=0x%x man=%u pmode=0x%x pclk=0x%x psts=0x%08x st=%08x/%08x/%08x/%08x/%08x\n",
+		hdr_val, core, mode, rst, man, pmode, pclk, psts,
+		st_main, st_phy, st_to, st_ack, st_err);
 }
 
 static ssize_t dw_mipi_dsi2h_host_transfer(struct mipi_dsi_host *host,
@@ -328,8 +373,10 @@ static ssize_t dw_mipi_dsi2h_host_transfer(struct mipi_dsi_host *host,
 		goto out_pm;
 
 	ret = dw_dsi2h_wait_cri_not_busy(dsi2h);
-	if (ret)
+	if (ret) {
+		dw_dsi2h_dump_cri_timeout(dsi2h, 0);
 		goto out_pm;
+	}
 
 	if (msg->rx_buf && msg->rx_len) {
 		u32 mrps = MIPI_DSI_SET_MAXIMUM_RETURN_PACKET_SIZE |
@@ -339,6 +386,12 @@ static ssize_t dw_mipi_dsi2h_host_transfer(struct mipi_dsi_host *host,
 		ret = regmap_write(dsi2h->regmap, DSI2H_CRI_TX_HDR, mrps);
 		if (ret)
 			goto out_pm;
+		ret = dw_dsi2h_wait_cri_not_busy(dsi2h);
+		if (ret) {
+			dw_dsi2h_dump_cri_timeout(dsi2h, mrps);
+			regmap_write(dsi2h->regmap, DSI2H_CRI_LAUNCH, 0);
+			goto out_pm;
+		}
 	}
 
 	tx_buf = packet.payload;
@@ -376,6 +429,7 @@ static ssize_t dw_mipi_dsi2h_host_transfer(struct mipi_dsi_host *host,
 					DSI2H_CRI_POLL_US, DSI2H_CRI_TIMEOUT_US,
 					false, dsi2h, &rx_hdr);
 		if (ret) {
+			dw_dsi2h_dump_cri_timeout(dsi2h, hdr_val);
 			regmap_write(dsi2h->regmap, DSI2H_CRI_LAUNCH, 0);
 			dw_dsi2h_wait_cri_not_busy(dsi2h);
 			goto out_pm;
@@ -399,6 +453,7 @@ static ssize_t dw_mipi_dsi2h_host_transfer(struct mipi_dsi_host *host,
 	} else {
 		ret = dw_dsi2h_wait_cri_not_busy(dsi2h);
 		if (ret) {
+			dw_dsi2h_dump_cri_timeout(dsi2h, hdr_val);
 			regmap_write(dsi2h->regmap, DSI2H_CRI_LAUNCH, 0);
 			dw_dsi2h_wait_cri_not_busy(dsi2h);
 			goto out_pm;
@@ -445,7 +500,6 @@ static int dw_mipi_dsi2h_host_detach(struct mipi_dsi_host *host,
 	struct dw_mipi_dsi2h *dsi2h = host_to_dsi2h(host);
 
 	drm_bridge_remove(&dsi2h->bridge);
-	drm_of_panel_bridge_remove(host->dev->of_node, 1, 0);
 	dsi2h->panel_bridge = NULL;
 	return 0;
 }
@@ -475,10 +529,6 @@ static int dw_mipi_dsi2h_prepare_phy(struct dw_mipi_dsi2h *dsi2h)
 	ret = phy_init(dsi2h->phy);
 	if (ret)
 		return ret;
-
-	ret = phy_set_mode_ext(dsi2h->phy, PHY_MODE_MIPI_DPHY, 0);
-	if (ret)
-		goto err_exit;
 
 	ret = phy_configure(dsi2h->phy, &opts);
 	if (ret)
@@ -525,12 +575,9 @@ static int dw_mipi_dsi2h_set_mode(struct dw_mipi_dsi2h *dsi2h, u32 mode)
 static void dw_mipi_dsi2h_program_timings(struct dw_mipi_dsi2h *dsi2h)
 {
 	const struct drm_display_mode *mode = &dsi2h->mode;
+	bool cmd_mode = !(dsi2h->mode_flags & MIPI_DSI_MODE_VIDEO);
 	u32 txbyte_khz, ratio_q16, div_raw, lptx_div, clk_cfg;
 	u32 gen_cfg = 0, ipi_fmt;
-
-	regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET, 0);
-	regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET,
-		     DSI2H_SYS_RSTN | DSI2H_PHY_RSTN | DSI2H_IPI_RSTN);
 
 	regmap_write(dsi2h->regmap, DSI2H_TIMEOUT_HSTX_CFG, 0);
 	regmap_write(dsi2h->regmap, DSI2H_TIMEOUT_HSRD_CFG, 0xffff);
@@ -541,7 +588,7 @@ static void dw_mipi_dsi2h_program_timings(struct dw_mipi_dsi2h *dsi2h)
 	regmap_write(dsi2h->regmap, DSI2H_TIMEOUT_PRESP_CFG, 0xffff);
 
 	regmap_write(dsi2h->regmap, DSI2H_MANUAL_MODE_CFG,
-		     dsi2h->cfg.auto_calc_en ? 0 : DSI2H_MANUAL_MODE_EN);
+		     (cmd_mode || !dsi2h->cfg.auto_calc_en) ? DSI2H_MANUAL_MODE_EN : 0);
 
 	regmap_field_update_bits_base(dsi2h->fld_phy_lanes,
 				      GENMASK(1, 0),
@@ -607,9 +654,10 @@ static void dw_mipi_dsi2h_program_timings(struct dw_mipi_dsi2h *dsi2h)
 	regmap_write(dsi2h->regmap, DSI2H_DSI_VCID_CFG, dsi2h->channel & 0x3);
 	regmap_write(dsi2h->regmap, DSI2H_BTA_TO_CFG, 1000);
 	regmap_write(dsi2h->regmap, DSI2H_TEAR_EFFECT_CFG,
-		     DSI2H_AUTO_TEAR_BTA_DISABLE |
-		     (dsi2h->cfg.tear_effect ? DSI2H_AUTO_TEAR_EN : 0));
+		     dsi2h->cfg.tear_effect ? DSI2H_AUTO_TEAR_EN : 0);
 	regmap_write(dsi2h->regmap, DSI2H_CRI_LPDT_CMD_EN, 1);
+	regmap_write(dsi2h->regmap, DSI2H_IPI_HIBERNATE_CFG,
+		     dsi2h->cfg.auto_calc_en ? 1 : 0);
 	regmap_update_bits(dsi2h->regmap, DSI2H_DSI_VID_TX_CFG,
 			   DSI2H_VID_MODE_TYPE_MASK,
 			   FIELD_PREP(DSI2H_VID_MODE_TYPE_MASK, dsi2h->cfg.vid_mode_type));
@@ -655,18 +703,14 @@ static void dw_mipi_dsi2h_program_timings(struct dw_mipi_dsi2h *dsi2h)
 
 static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 {
-	u32 core_sts = 0;
+	u32 core_sts = 0, phy_sts = 0, init_mode;
 	int ret;
 
 	guard(mutex)(&dsi2h->lock);
 
 	dw_dsi2h_import_device_config(dsi2h);
-	if (!(dsi2h->mode_flags & MIPI_DSI_MODE_VIDEO))
-		dsi2h->cfg.mode_ctrl = 4;
-	if (_dsi_has_power_during_handoff_dt(dsi2h)) {
-		dsi2h->handoff_active = true;
-		return;
-	}
+	init_mode = (dsi2h->mode_flags & MIPI_DSI_MODE_VIDEO) ?
+		    dsi2h->cfg.mode_ctrl : 4;
 	dsi2h->handoff_active = false;
 
 	ret = pm_runtime_resume_and_get(dsi2h->dev);
@@ -689,6 +733,10 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 	if (ret) {
 		dev_err(dsi2h->dev, "pix_clk enable failed: %d\n", ret);
 		goto err_sys_clk;
+	}
+	if (_dsi_has_power_during_handoff_dt(dsi2h)) {
+		dsi2h->handoff_active = true;
+		return;
 	}
 
 	dw_mipi_dsi2h_program_timings(dsi2h);
@@ -714,15 +762,16 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 		dsi2h->phy_powered = true;
 	}
 
-	if (!dsi2h->cfg.auto_calc_en)
+	if (dsi2h->mode_flags & MIPI_DSI_MODE_VIDEO)
 		dw_mipi_dsi2h_set_mode(dsi2h, 1);
-	dw_mipi_dsi2h_set_mode(dsi2h, dsi2h->cfg.mode_ctrl);
+	dw_mipi_dsi2h_set_mode(dsi2h, init_mode);
 	dw_mipi_dsi2h_exit_ulps(dsi2h);
 	regmap_read(dsi2h->regmap, DSI2H_CORE_STATUS, &core_sts);
+	regmap_read(dsi2h->regmap, DSI2H_PHY_STATUS, &phy_sts);
 	dev_info(dsi2h->dev,
-		 "DSI2H cold enabled (mode_ctrl=%u lanes=%u rate=%uMbps sts=0x%08x)\n",
-		 dsi2h->cfg.mode_ctrl, dsi2h->cfg.lanes, dsi2h->cfg.datarate_mbps,
-		 core_sts);
+		 "DSI2H cold enabled (mode=%u lanes=%u rate=%uMbps sts=0x%08x psts=0x%08x)\n",
+		 init_mode, dsi2h->cfg.lanes, dsi2h->cfg.datarate_mbps,
+		 core_sts, phy_sts);
 	return;
 
 err_clks:
@@ -749,7 +798,8 @@ static void dw_mipi_dsi2h_bridge_atomic_enable(struct drm_bridge *bridge,
 	if (dsi2h->handoff_active)
 		return;
 
-	regmap_write(dsi2h->regmap, DSI2H_MODE_CTRL, dsi2h->cfg.mode_ctrl);
+	guard(mutex)(&dsi2h->lock);
+	dw_mipi_dsi2h_set_mode(dsi2h, dsi2h->cfg.mode_ctrl);
 }
 
 static void dw_mipi_dsi2h_bridge_post_atomic_disable(struct drm_bridge *bridge,
@@ -759,11 +809,9 @@ static void dw_mipi_dsi2h_bridge_post_atomic_disable(struct drm_bridge *bridge,
 
 	guard(mutex)(&dsi2h->lock);
 
-	if (dsi2h->handoff_active)
-		return;
-
-	regmap_field_update_bits_base(dsi2h->fld_pwr_up, 1, 0,
-				      NULL, false, false);
+	if (!dsi2h->handoff_active)
+		regmap_field_update_bits_base(dsi2h->fld_pwr_up, 1, 0,
+					      NULL, false, false);
 
 	if (dsi2h->phy_powered) {
 		phy_set_mode_ext(dsi2h->phy, PHY_MODE_MIPI_DPHY, 1);

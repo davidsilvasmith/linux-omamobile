@@ -54,6 +54,7 @@
 #define CDPHY_TX_PPI_2			0x3984
 #define CDPHY_TX_PPI_3			0x3988
 /* Stock G301 programs 0x38d8 [1:0] = 0x3; 0x399c is unused */
+#define CDPHY_TX_PPI_CTRL		0x38d0
 #define CDPHY_TX_PPI_4			0x38d8
 
 #define CDPHY_TX_AFE_LANE_TURNDIS_OVR(n) (0x4020 + (n) * 0x800)
@@ -97,6 +98,8 @@
 #define CDPHY_DLANE_CFG(n)		(0xc100 + (n) * 0x800)
 #define CDPHY_DLANE_CFG_POST(n)		(0xc108 + (n) * 0x800)
 #define CDPHY_DLANE_TX_BASE(n)		(0xc400 + (n) * 0x800)
+#define CDPHY_CLANE_CTRL		0xe000
+#define CDPHY_CLANE_EN_MASK		GENMASK(1, 0)
 #define CDPHY_CLANE_CFG			0xe100
 #define CDPHY_CLANE_CFG_POST		0xe108
 #define CDPHY_CLANE_TX_BASE		0xe400
@@ -105,6 +108,7 @@
 #define CDPHY_LANE_THSZERO_REG		0x04
 #define CDPHY_LANE_TCLKPRE_REG		0x08
 #define CDPHY_LANE_THSPRPR_DCO_REG	0x0c
+#define CDPHY_CLANE_THSPRPR_DCO_EN	BIT(15)
 #define CDPHY_LANE_TLPX_REG		0x10
 #define CDPHY_LANE_THSTRAIL_REG		0x14
 #define CDPHY_LANE_THSEXIT_REG		0x18
@@ -248,6 +252,7 @@ struct dw_mipi_cdphy {
 
 	unsigned long pllref_hz;
 	u32 lanes;
+	u32 ext_ctrl1;
 	bool is_cphy;
 	bool non24x_fix;
 	bool configured;
@@ -540,6 +545,24 @@ static void dw_cdphy_init_tx_common(struct dw_mipi_cdphy *cdphy)
 	}
 	regmap_write(cdphy->tx_regmap, CDPHY_CLANE_CFG, 0x1000);
 	regmap_update_bits(cdphy->tx_regmap, CDPHY_CLANE_CFG_POST, BIT(0), 0);
+	/* Stock G301 enables clock-lane control bits [1:0] and 0xe40c[15]. */
+	regmap_update_bits(cdphy->tx_regmap, CDPHY_CLANE_CTRL,
+			   CDPHY_CLANE_EN_MASK, CDPHY_CLANE_EN_MASK);
+	regmap_update_bits(cdphy->tx_regmap,
+			   CDPHY_CLANE_TX_BASE + CDPHY_LANE_THSPRPR_DCO_REG,
+			   CDPHY_CLANE_THSPRPR_DCO_EN,
+			   CDPHY_CLANE_THSPRPR_DCO_EN);
+}
+
+static int dw_cdphy_set_forcetxstop(struct dw_mipi_cdphy *cdphy, bool stop)
+{
+	if (stop)
+		cdphy->ext_ctrl1 |= CDPHY_APB_FORCETXSTOP_MASK;
+	else
+		cdphy->ext_ctrl1 &= ~CDPHY_APB_FORCETXSTOP_MASK;
+
+	return regmap_write(cdphy->apb_regmap, CDPHY_APB_PHY_EXT_CTRL1,
+			    cdphy->ext_ctrl1);
 }
 
 static void dw_cdphy_write_lane_timings(struct dw_mipi_cdphy *cdphy, u32 base,
@@ -633,7 +656,13 @@ static int dw_dphy_set_mode_g301(struct phy *phy, enum phy_mode mode, int submod
 	if (ret)
 		return ret;
 
-	return dw_cdphy_set_ulps(cdphy, submode != 0);
+	/* Stock G301 maps submode 2 -> enter ULPS and submode 3 -> exit ULPS. */
+	if (submode == 2)
+		return dw_cdphy_set_ulps(cdphy, true);
+	if (submode == 3)
+		return dw_cdphy_set_ulps(cdphy, false);
+
+	return 0;
 }
 
 static int dw_dphy_configure_g301(struct phy *phy, union phy_configure_opts *opts)
@@ -642,7 +671,7 @@ static int dw_dphy_configure_g301(struct phy *phy, union phy_configure_opts *opt
 	struct phy_configure_opts_mipi_dphy *cfg;
 	struct dw_cdphy_pll_cfg pll;
 	struct dw_cdphy_lane_timing t;
-	u32 cfg0, cfg3, cp, ext1, lane_mask;
+	u32 cfg0, cfg3, cp, ext1;
 	unsigned int lane;
 	unsigned long f_clkin;
 	int ret;
@@ -668,13 +697,13 @@ static int dw_dphy_configure_g301(struct phy *phy, union phy_configure_opts *opt
 	dphy_regs_calc(cfg, &t);
 
 	/* Keep PHY in reset + forcetxstopmode while programming PLL and lanes. */
-	lane_mask = GENMASK(min_t(u32, cfg->lanes, CDPHY_MAX_LANES) - 1, 0);
 	regmap_update_bits(cdphy->apb_regmap, CDPHY_APB_PHY_CTRL0,
 			   CDPHY_APB_PHY_RST_N | CDPHY_APB_SHUTDOWN_N |
 			   CDPHY_APB_PHY_MODE_CPHY, 0);
+	regmap_update_bits(cdphy->tx_regmap, CDPHY_TX_PPI_CTRL, BIT(0), 0);
+	cdphy->ext_ctrl1 = CDPHY_APB_FORCETXSTOP_MASK | CDPHY_APB_CONT_EN;
 	regmap_write(cdphy->apb_regmap, CDPHY_APB_PHY_EXT_CTRL1,
-		     CDPHY_APB_FORCETXSTOP_MASK |
-		     CDPHY_APB_CONT_EN_OV_EN);
+		     cdphy->ext_ctrl1);
 
 	dw_cdphy_init_tx_common(cdphy);
 
@@ -716,19 +745,17 @@ static int dw_dphy_configure_g301(struct phy *phy, union phy_configure_opts *opt
 	     FIELD_PREP(CDPHY_PLL_CPBIAS_CNTRL_MASK, pll.band->cpbias_cntrl);
 	regmap_write(cdphy->apb_regmap, CDPHY_APB_PLL_CP, cp);
 
-	ext1 = FIELD_PREP(CDPHY_APB_LANE_EN_MASK, lane_mask) |
-	       CDPHY_APB_DCK_EN |
-	       CDPHY_APB_FORCETXSTOP_MASK |
+	ext1 = CDPHY_APB_FORCETXSTOP_MASK |
 	       FIELD_PREP(CDPHY_APB_TXDATAWIDTHHS_MASK,
 			  CDPHY_APB_TXDATAWIDTHHS_16BIT) |
-	       CDPHY_APB_CONT_EN_OV_EN;
+	       CDPHY_APB_CONT_EN;
+	cdphy->ext_ctrl1 = ext1;
 	regmap_write(cdphy->apb_regmap, CDPHY_APB_PHY_EXT_CTRL1, ext1);
 
 	if (cdphy->non24x_fix) {
 		u32 sts = 0;
 
-		regmap_update_bits(cdphy->apb_regmap, CDPHY_APB_PHY_EXT_CTRL1,
-				   CDPHY_APB_FORCETXSTOP_MASK, 0);
+		dw_cdphy_set_forcetxstop(cdphy, false);
 		dw_cdphy_lptx_en_pon_ovr(cdphy, true);
 		dw_cdphy_lptx_din_ovr_val(cdphy, false, false);
 		dw_cdphy_lptx_din_ovr_en(cdphy, true);
@@ -743,9 +770,7 @@ static int dw_dphy_configure_g301(struct phy *phy, union phy_configure_opts *opt
 		usleep_range(50, 60);
 		dw_cdphy_lptx_din_ovr_val(cdphy, true, true);
 		usleep_range(50, 60);
-		regmap_update_bits(cdphy->apb_regmap, CDPHY_APB_PHY_EXT_CTRL1,
-				   CDPHY_APB_FORCETXSTOP_MASK,
-				   CDPHY_APB_FORCETXSTOP_MASK);
+		dw_cdphy_set_forcetxstop(cdphy, true);
 		usleep_range(50, 60);
 
 		ret = regmap_read_poll_timeout(cdphy->apb_regmap,
@@ -783,7 +808,7 @@ static int dw_dphy_configure_g301(struct phy *phy, union phy_configure_opts *opt
 static int dw_dphy_power_on_g301(struct phy *phy)
 {
 	struct dw_mipi_cdphy *cdphy = phy_get_drvdata(phy);
-	u32 sts = 0;
+	u32 sts = 0, ext1 = 0, ulps = 0, ulps_ovr = 0;
 	int ret;
 
 	if (!cdphy)
@@ -824,12 +849,17 @@ static int dw_dphy_power_on_g301(struct phy *phy)
 	if (ret)
 		return ret;
 
-	ret = regmap_update_bits(cdphy->apb_regmap, CDPHY_APB_PHY_EXT_CTRL1,
-				 CDPHY_APB_FORCETXSTOP_MASK, 0);
+	ret = dw_cdphy_set_forcetxstop(cdphy, false);
 	if (ret)
 		return ret;
 
 	cdphy->powered = true;
+	regmap_read(cdphy->apb_regmap, CDPHY_APB_PHY_EXT_CTRL1, &ext1);
+	regmap_read(cdphy->tx_regmap, CDPHY_TX_GLB_ULPS, &ulps);
+	regmap_read(cdphy->tx_regmap, CDPHY_TX_GLB_ULPS_OVR, &ulps_ovr);
+	dev_dbg(cdphy->dev,
+		"G301 ext1=0x%08x cached=0x%08x ulps=0x%08x ovr=0x%08x\n",
+		ext1, cdphy->ext_ctrl1, ulps, ulps_ovr);
 	dev_info(cdphy->dev, "G301 D-PHY powered on (lanes=%u sts=0x%08x)\n",
 		 cdphy->lanes, sts);
 	return 0;
@@ -852,9 +882,7 @@ static int dw_dphy_power_off_g301(struct phy *phy)
 
 	regmap_update_bits(cdphy->apb_regmap, CDPHY_APB_PLL_CFG0,
 			   CDPHY_APB_PLL_CLKSEL_MASK, 0);
-	regmap_update_bits(cdphy->apb_regmap, CDPHY_APB_PHY_EXT_CTRL1,
-			   CDPHY_APB_FORCETXSTOP_MASK,
-			   CDPHY_APB_FORCETXSTOP_MASK);
+	dw_cdphy_set_forcetxstop(cdphy, true);
 
 	cdphy->powered = false;
 	return 0;
