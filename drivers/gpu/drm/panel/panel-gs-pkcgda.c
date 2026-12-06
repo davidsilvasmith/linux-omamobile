@@ -143,9 +143,30 @@ static const struct gs_pkcgda_desc pkkda_desc = {
 static void gs_dcs_write_dsc_config(struct gs_pkcgda *ctx,
 				    struct mipi_dsi_multi_context *dsi_ctx)
 {
+	const struct drm_display_mode *mode = &ctx->desc->modes[0];
+	struct drm_dsc_config dsc = ctx->desc->dsc;
 	struct drm_dsc_picture_parameter_set pps;
+	int ret;
 
-	drm_dsc_pps_payload_pack(&pps, &ctx->desc->dsc);
+	dsc.pic_width = mode->hdisplay;
+	dsc.pic_height = mode->vdisplay;
+	dsc.line_buf_depth = 9;
+	dsc.convert_rgb = true;
+	drm_dsc_set_const_params(&dsc);
+	drm_dsc_set_rc_buf_thresh(&dsc);
+	ret = drm_dsc_setup_rc_params(&dsc, DRM_DSC_1_2_444);
+	if (ret) {
+		dsi_ctx->accum_err = ret;
+		return;
+	}
+	dsc.initial_scale_value = drm_dsc_initial_scale_value(&dsc);
+	ret = drm_dsc_compute_rc_parameters(&dsc);
+	if (ret) {
+		dsi_ctx->accum_err = ret;
+		return;
+	}
+
+	drm_dsc_pps_payload_pack(&pps, &dsc);
 	mipi_dsi_picture_parameter_set_multi(dsi_ctx, &pps);
 	mipi_dsi_compression_mode_multi(dsi_ctx, true);
 }
@@ -183,7 +204,8 @@ static int gs_pkcgda_prepare(struct drm_panel *panel)
 {
 	struct gs_pkcgda *ctx = to_gs_pkcgda(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
-	int ret;
+	u8 pwr_mode = 0;
+	int bta_ret, ret;
 
 	guard(mutex)(&ctx->lock);
 	if (ctx->prepared)
@@ -200,6 +222,11 @@ static int gs_pkcgda_prepare(struct drm_panel *panel)
 	gs_dcs_write_dsc_config(ctx, &dsi_ctx);
 	mipi_dsi_dcs_set_tear_on_multi(&dsi_ctx, MIPI_DSI_DCS_TEAR_MODE_VBLANK);
 	gs_pkcgda_write_rate(&dsi_ctx, ctx->hz);
+
+	bta_ret = mipi_dsi_dcs_get_power_mode(ctx->dsi, &pwr_mode);
+	dev_info(&ctx->dsi->dev,
+		 "%s prepare: tx_err=%d bta_pwr=0x%02x (ret=%d)\n",
+		 ctx->desc->name, dsi_ctx.accum_err, pwr_mode, bta_ret);
 
 	if (dsi_ctx.accum_err) {
 		regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);

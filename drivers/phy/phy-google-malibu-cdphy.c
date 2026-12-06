@@ -449,6 +449,8 @@ static int dw_dphy_power_on_g301(struct phy *phy)
 	}
 
 	cdphy->powered = true;
+	dev_info(cdphy->dev, "G301 D-PHY powered on (lanes=%u 0x70bc=0x%08x)\n",
+		 cdphy->lanes, ready);
 	return 0;
 }
 

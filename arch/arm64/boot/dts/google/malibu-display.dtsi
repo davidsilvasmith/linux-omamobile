@@ -62,6 +62,7 @@
 		power-domains = <&cpm MALIBU_CPM_PD_DSI0>;
 		#phy-cells = <1>;
 		is_cphy = <0>;
+		non24x_fix;
 		status = "disabled";
 	};
 
@@ -69,8 +70,9 @@
 		compatible = "verisilicon,dc9x00-mipi-dsi2h";
 		reg = <0x0 0x0f7d8000 0x0 0x800>;
 		clocks = <&cpm MALIBU_CPM_CLK_DSI0_PIXEL>,
-			 <&cpm MALIBU_CPM_CLK_DISPLAY_BE>;
-		clock-names = "pix", "sys";
+			 <&cpm MALIBU_CPM_CLK_DISPLAY_BE>,
+			 <&cpm MALIBU_CPM_CLK_DSI_PHY>;
+		clock-names = "pix", "sys", "pclk";
 		phys = <&dsi0_phy 0>;
 		phy-names = "dphy";
 		power-domains = <&cpm MALIBU_CPM_PD_DSI0>;
@@ -91,6 +93,7 @@
 		vid_mode_type = <2>;
 		mode_ctrl = <3>;
 		auto_calc_en = <1>;
+		dynamic_hs_clk_en;
 		status = "disabled";
 
 		ports {
