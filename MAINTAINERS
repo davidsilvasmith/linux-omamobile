@@ -11242,6 +11242,7 @@ F:	drivers/clk/samsung/clk-gs201.c
 F:	drivers/clk/samsung/clk-zuma.c
 F:	drivers/clk/samsung/clk-zumapro.c
 F:	drivers/devfreq/gs201-mif-devfreq.c
+F:	drivers/gpio/gpio-da9188.c
 F:	drivers/gpio/gpio-google-malibu-aoss-alert.c
 F:	drivers/gpu/drm/bridge/verisilicon-dsi2h.c
 F:	drivers/gpu/drm/google/malibu-dc9x00.c
