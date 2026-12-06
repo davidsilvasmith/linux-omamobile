@@ -78,7 +78,9 @@
 #define DC9X00_LAYER_CTRL		0x18088
 #define DC9X00_LAYER_CTRL_PRESERVE	0xc080c7feU
 #define DC9X00_LAYER_CTRL_EN		BIT(0)
+#define DC9X00_LAYER_CTRL_SWIZZLE_SHIFT	12
 #define DC9X00_LAYER_CTRL_FMT_SHIFT	24
+#define DC9X00_SWIZZLE_BGRA		3U
 #define DC9X00_LAYER_STD_BLD		0x18094
 #define DC9X00_LAYER_DST_POS		0x1829c
 #define DC9X00_LAYER_DST_SIZE		0x182a0
@@ -374,10 +376,22 @@ static u32 dc9x00_pack_5bit_group(const struct drm_dsc_config *dsc,
 	return val;
 }
 
+/* Samsung DDI overrides ranges [10..14] relative to DRM_DSC_1_2_444. */
+static const struct drm_dsc_rc_range_parameters dc9x00_rc_ranges_tail[5] = {
+	{ .range_min_qp = 5, .range_max_qp = 11, .range_bpg_offset = -10 },
+	{ .range_min_qp = 5, .range_max_qp = 12, .range_bpg_offset = -12 },
+	{ .range_min_qp = 5, .range_max_qp = 13, .range_bpg_offset = -12 },
+	{ .range_min_qp = 7, .range_max_qp = 13, .range_bpg_offset = -12 },
+	{ .range_min_qp = 13, .range_max_qp = 15, .range_bpg_offset = -12 },
+};
+
 /* Program DC9x00 BE DSC0 encoder matching 2-slice 8bpc/8bpp panel PPS. */
 static int dc9x00_config_dsc0(struct malibu_dc9x00 *dc,
 			      const struct drm_display_mode *mode)
 {
+	const u32 ss_num = 2;
+	const u32 slice_per_line = 2;
+	const u32 slice_per_enc = slice_per_line / ss_num;
 	struct drm_dsc_config dsc = {
 		.dsc_version_major = 1,
 		.dsc_version_minor = 2,
@@ -388,11 +402,12 @@ static int dc9x00_config_dsc0(struct malibu_dc9x00 *dc,
 		.block_pred_enable = true,
 		.slice_count = 2,
 		.slice_width = mode->hdisplay / 2,
-		.slice_height = 24,
+		.slice_height = (mode->hdisplay == 1344) ? 34 : 24,
 		.pic_width = mode->hdisplay,
 		.pic_height = mode->vdisplay,
 	};
 	u32 init_bytes, initial_delay_cnt, mux_lat, bpp_int, val, i;
+	u32 dual_delay;
 	int ret;
 
 	drm_dsc_set_const_params(&dsc);
@@ -400,22 +415,30 @@ static int dc9x00_config_dsc0(struct malibu_dc9x00 *dc,
 	ret = drm_dsc_setup_rc_params(&dsc, DRM_DSC_1_2_444);
 	if (ret)
 		return ret;
+	memcpy(&dsc.rc_range_params[10], dc9x00_rc_ranges_tail,
+	       sizeof(dc9x00_rc_ranges_tail));
 	dsc.initial_scale_value = drm_dsc_initial_scale_value(&dsc);
 	ret = drm_dsc_compute_rc_parameters(&dsc);
 	if (ret)
 		return ret;
 
 	bpp_int = dsc.bits_per_pixel >> 4;
-	mux_lat = (u32)dsc.initial_xmit_delay + 279U +
-		  (bpp_int + dsc.mux_word_size + 0x47fU) +
-		  (bpp_int - 1U) + 0x1cU;
+	dual_delay = ((slice_per_enc - 1U) *
+		      (((u32)dsc.initial_scale_value << 3) | 1U)) /
+		     slice_per_enc;
+	mux_lat = (u32)dsc.initial_xmit_delay + ss_num * 279U + 5U +
+		  (bpp_int + dsc.mux_word_size + 0x47fU) / bpp_int +
+		  (bpp_int + dual_delay - 1U) / bpp_int +
+		  dsc.slice_width + 0x1cU;
 	initial_delay_cnt = mux_lat / dsc.slice_width;
-	init_bytes = max_t(u32, dsc.slice_width, 4096U) / 4U;
+	init_bytes = (max_t(u32, dsc.slice_width * ss_num, 4096U) *
+		      (slice_per_enc - 1U)) / (2U * slice_per_enc);
 
 	writel(2, dc->regs + DC9X00_BE_DSC_SEL0);
-	writel(BIT(7) | (((init_bytes << 18) & 0xfff80000U) + 0xc0000U),
+	writel((ss_num << 7) | BIT(6) | BIT(1) | BIT(0) |
+	       (((init_bytes << 18) & 0xfff80000U) + 0xc0000U),
 	       dc->regs + DC9X00_DSC0_CTRL0);
-	writel(0x0e5c0000U | initial_delay_cnt, dc->regs + DC9X00_DSC0_CTRL1);
+	writel(0x072c0000U | initial_delay_cnt, dc->regs + DC9X00_DSC0_CTRL1);
 
 	val = (dsc.bits_per_component & 0xf) |
 	      ((dsc.convert_rgb ? 1U : 0U) << 4) |
@@ -486,10 +509,12 @@ static void dc9x00_cold_enable_display(struct malibu_dc9x00 *dc,
 	u32 vfp = mode->vsync_start - mode->vdisplay;
 	u32 vsw = mode->vsync_end - mode->vsync_start;
 	u32 vbp = mode->vtotal - mode->vsync_end;
-	u32 intr_en, vrefresh, frame_us, vfp_us, te_wait, te_pol;
+	u32 intr_en, vrefresh, frame_us, vfp_us, te_wait, te_pol, i;
 	int ret;
 
-	/* De-isolate BE0 clock domain and pause shadow load during setup. */
+	/* Prime BE CSR path and de-isolate BE0 clock domain during setup. */
+	for (i = 0; i < 6; i++)
+		readl(dc->regs + DC9X00_BE_PANEL_OUT_MUX);
 	writel(0, dc->regs + DC9X00_BE_CLK_ISO);
 	writel(readl(dc->regs + DC9X00_DISP0_SHADOW_EN) & ~BIT(0),
 	       dc->regs + DC9X00_DISP0_SHADOW_EN);
@@ -726,7 +751,9 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 	writel((dc->height << 16) | dc->width, dc->regs + DC9X00_LAYER_FB_SIZE);
 
 	ctrl = readl(dc->regs + DC9X00_LAYER_CTRL) & DC9X00_LAYER_CTRL_PRESERVE;
-	ctrl |= DC9X00_LAYER_CTRL_EN | (fmt << DC9X00_LAYER_CTRL_FMT_SHIFT);
+	ctrl |= DC9X00_LAYER_CTRL_EN |
+		(DC9X00_SWIZZLE_BGRA << DC9X00_LAYER_CTRL_SWIZZLE_SHIFT) |
+		(fmt << DC9X00_LAYER_CTRL_FMT_SHIFT);
 	writel(ctrl, dc->regs + DC9X00_LAYER_CTRL);
 	writel(shadow | DC9X00_LAYER_SHADOW_EN,
 	       dc->regs + DC9X00_LAYER_SHADOW_EN0);
