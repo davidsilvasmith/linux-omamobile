@@ -126,18 +126,27 @@ static const struct gs_pkcgda_desc pkkda_desc = {
 	.modes = pkkda_modes,
 	.num_modes = ARRAY_SIZE(pkkda_modes),
 	.width_mm = 70,
-	.height_mm = 155,
+	.height_mm = 156,
 	.te_hz = 240,
 	.dsc = {
 		.dsc_version_major = 1,
 		.dsc_version_minor = 2,
-		.slice_height = 24,
+		.slice_height = 34,
 		.slice_width = 672,
 		.slice_count = 2,
 		.bits_per_component = 8,
 		.bits_per_pixel = 8 << 4,
 		.block_pred_enable = true,
 	},
+};
+
+/* Samsung DDI overrides ranges [10..14] relative to DRM_DSC_1_2_444. */
+static const struct drm_dsc_rc_range_parameters gs_pkcgda_rc_ranges_tail[5] = {
+	{ .range_min_qp = 5, .range_max_qp = 11, .range_bpg_offset = -10 },
+	{ .range_min_qp = 5, .range_max_qp = 12, .range_bpg_offset = -12 },
+	{ .range_min_qp = 5, .range_max_qp = 13, .range_bpg_offset = -12 },
+	{ .range_min_qp = 7, .range_max_qp = 13, .range_bpg_offset = -12 },
+	{ .range_min_qp = 13, .range_max_qp = 15, .range_bpg_offset = -12 },
 };
 
 static void gs_dcs_write_dsc_config(struct gs_pkcgda *ctx,
@@ -159,6 +168,8 @@ static void gs_dcs_write_dsc_config(struct gs_pkcgda *ctx,
 		dsi_ctx->accum_err = ret;
 		return;
 	}
+	memcpy(&dsc.rc_range_params[10], gs_pkcgda_rc_ranges_tail,
+	       sizeof(gs_pkcgda_rc_ranges_tail));
 	dsc.initial_scale_value = drm_dsc_initial_scale_value(&dsc);
 	ret = drm_dsc_compute_rc_parameters(&dsc);
 	if (ret) {
@@ -167,27 +178,36 @@ static void gs_dcs_write_dsc_config(struct gs_pkcgda *ctx,
 	}
 
 	drm_dsc_pps_payload_pack(&pps, &dsc);
-	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x9d, 0x01);
 	mipi_dsi_picture_parameter_set_multi(dsi_ctx, &pps);
-	mipi_dsi_compression_mode_multi(dsi_ctx, true);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x9d, 0x01);
 }
 
 static void gs_pkcgda_write_rate(struct mipi_dsi_multi_context *dsi_ctx,
 				 unsigned int hz)
 {
+	u8 freq_cmd;
+
 	switch (hz) {
 	case 120:
-		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x2f, 0x00);
+		freq_cmd = 0x64;
 		break;
 	case 60:
-		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x2f, 0x01);
+		freq_cmd = 0x65;
 		break;
 	case 30:
-		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x2f, 0x02);
+		freq_cmd = 0x66;
 		break;
 	default:
-		break;
+		return;
 	}
+
+	const u8 bd_seq[] = { 0xbd, freq_cmd };
+
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb0, 0x00, 0x03, 0xbd);
+	mipi_dsi_dcs_write_buffer_multi(dsi_ctx, bd_seq, sizeof(bd_seq));
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf7, 0x2f);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0xa5, 0xa5);
 }
 
 static void gs_pkcgda_reset_pulse(struct gs_pkcgda *ctx)
@@ -230,9 +250,18 @@ static int gs_pkcgda_prepare(struct drm_panel *panel)
 
 	gs_pkcgda_reset_pulse(ctx);
 
+	gs_dcs_write_dsc_config(ctx, &dsi_ctx);
+	mipi_dsi_dcs_set_tear_on_multi(&dsi_ctx,
+				       MIPI_DSI_DCS_TEAR_MODE_VBLANK);
 	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 120);
-	gs_dcs_write_dsc_config(ctx, &dsi_ctx);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfc, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xe5, 0x1d);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x00, 0x01, 0xf8);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf8, 0x04);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfc, 0xa5, 0xa5);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 	{
 		const u8 c3_seq[] = { 0xc3, scaler };
 		const u8 caset[] = {
@@ -255,8 +284,6 @@ static int gs_pkcgda_prepare(struct drm_panel *panel)
 		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, caset, sizeof(caset));
 		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, paset, sizeof(paset));
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
-		mipi_dsi_dcs_set_tear_on_multi(&dsi_ctx,
-					       MIPI_DSI_DCS_TEAR_MODE_VBLANK);
 		gs_pkcgda_write_rate(&dsi_ctx, ctx->hz);
 		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, wrctrld,
 						sizeof(wrctrld));

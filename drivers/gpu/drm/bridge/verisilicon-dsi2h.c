@@ -26,6 +26,8 @@
 #include <linux/pm_runtime.h>
 #include <linux/regmap.h>
 
+#include <video/mipi_display.h>
+
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_bridge.h>
 #include <drm/drm_mipi_dsi.h>
@@ -37,6 +39,8 @@
 #define DSI2H_PWR_UP			0x000c
 #define DSI2H_PWR_UP_EN			BIT(0)
 #define DSI2H_CMD_TX_LPM		BIT(24)
+#define DSI2H_CMD_TX_BTA		BIT(28)
+#define DSI2H_CMD_TX_LONG		BIT(29)
 
 #define DSI2H_SOFT_RESET		0x0010
 #define DSI2H_SYS_RSTN			BIT(2)
@@ -97,7 +101,6 @@
 #define DSI2H_DSI_VCID_CFG		0x0204
 #define DSI2H_DSI_VID_TX_CFG		0x020c
 #define DSI2H_VID_MODE_TYPE_MASK	GENMASK(1, 0)
-#define DSI2H_LPDT_DISPLAY_CMD_EN	BIT(20)
 #define DSI2H_BTA_TO_CFG		0x0210
 #define DSI2H_TEAR_EFFECT_CFG		0x0214
 #define DSI2H_AUTO_TEAR_EN		BIT(0)
@@ -110,8 +113,6 @@
 #define DSI2H_CRI_RX_HDR		0x02c8
 #define DSI2H_CRI_RX_PLD		0x02cc
 #define DSI2H_CRI_LAUNCH		0x02d0
-#define DSI2H_CRI_LAUNCH_GO		BIT(0)
-#define DSI2H_CRI_RX_AVAIL_HDR		BIT(31)
 
 #define DSI2H_IPI_COLOR_MAN_CFG		0x0300
 #define DSI2H_IPI_FORMAT_MASK		GENMASK(3, 0)
@@ -130,7 +131,7 @@
 #define DSI2H_IPI_VID_VFP_MAN_CFG	0x033c
 #define DSI2H_IPI_PIX_PKT_CFG		0x0344
 
-#define DSI2H_CRI_TIMEOUT_US		20000
+#define DSI2H_CRI_TIMEOUT_US		50000
 #define DSI2H_CRI_POLL_US		50
 
 struct dw_dsi2h_link_cfg {
@@ -278,13 +279,8 @@ static bool dw_dsi2h_cri_rd_data_avail(struct dw_mipi_dsi2h *dsi2h, u32 *rx_hdr)
 	u32 status = 0;
 
 	if (!regmap_read(dsi2h->regmap, DSI2H_CORE_STATUS, &status) &&
-	    (status & DSI2H_CRI_RD_DATA_AVAIL)) {
+	    (status & DSI2H_CRI_RD_DATA_AVAIL))
 		return !regmap_read(dsi2h->regmap, DSI2H_CRI_RX_HDR, rx_hdr);
-	}
-
-	if (!regmap_read(dsi2h->regmap, DSI2H_CRI_RX_HDR, rx_hdr) &&
-	    (*rx_hdr & DSI2H_CRI_RX_AVAIL_HDR))
-		return true;
 
 	return false;
 }
@@ -335,9 +331,15 @@ static ssize_t dw_mipi_dsi2h_host_transfer(struct mipi_dsi_host *host,
 	if (ret)
 		goto out_pm;
 
-	regmap_update_bits(dsi2h->regmap, DSI2H_DSI_VID_TX_CFG,
-			   DSI2H_LPDT_DISPLAY_CMD_EN,
-			   lpm ? DSI2H_LPDT_DISPLAY_CMD_EN : 0);
+	if (msg->rx_buf && msg->rx_len) {
+		u32 mrps = MIPI_DSI_SET_MAXIMUM_RETURN_PACKET_SIZE |
+			   ((msg->rx_len & 0xffffU) << 8) |
+			   (lpm ? DSI2H_CMD_TX_LPM : 0);
+
+		ret = regmap_write(dsi2h->regmap, DSI2H_CRI_TX_HDR, mrps);
+		if (ret)
+			goto out_pm;
+	}
 
 	tx_buf = packet.payload;
 	len = packet.payload_length;
@@ -356,21 +358,14 @@ static ssize_t dw_mipi_dsi2h_host_transfer(struct mipi_dsi_host *host,
 	memcpy(&hdr_val, packet.header, sizeof(packet.header));
 	if (lpm)
 		hdr_val |= DSI2H_CMD_TX_LPM;
+	if (msg->rx_buf && msg->rx_len)
+		hdr_val |= DSI2H_CMD_TX_BTA;
+	if (mipi_dsi_packet_format_is_long(msg->type))
+		hdr_val |= DSI2H_CMD_TX_LONG;
 
 	ret = regmap_write(dsi2h->regmap, DSI2H_CRI_TX_HDR, hdr_val);
 	if (ret)
 		goto out_pm;
-
-	/* Trigger CRI launch (0x2d0) and clear on timeout/error. */
-	ret = regmap_write(dsi2h->regmap, DSI2H_CRI_LAUNCH, DSI2H_CRI_LAUNCH_GO);
-	if (ret)
-		goto out_pm;
-
-	ret = dw_dsi2h_wait_cri_not_busy(dsi2h);
-	if (ret) {
-		regmap_write(dsi2h->regmap, DSI2H_CRI_LAUNCH, 0);
-		goto out_pm;
-	}
 
 	if (msg->rx_buf && msg->rx_len) {
 		u8 *rx_buf = msg->rx_buf;
@@ -380,8 +375,11 @@ static ssize_t dw_mipi_dsi2h_host_transfer(struct mipi_dsi_host *host,
 		ret = read_poll_timeout(dw_dsi2h_cri_rd_data_avail, val, val,
 					DSI2H_CRI_POLL_US, DSI2H_CRI_TIMEOUT_US,
 					false, dsi2h, &rx_hdr);
-		if (ret)
+		if (ret) {
+			regmap_write(dsi2h->regmap, DSI2H_CRI_LAUNCH, 0);
+			dw_dsi2h_wait_cri_not_busy(dsi2h);
 			goto out_pm;
+		}
 
 		data_type = rx_hdr & 0x3f;
 		if (mipi_dsi_packet_format_is_short(data_type)) {
@@ -399,6 +397,12 @@ static ssize_t dw_mipi_dsi2h_host_transfer(struct mipi_dsi_host *host,
 		}
 		ret = msg->rx_len;
 	} else {
+		ret = dw_dsi2h_wait_cri_not_busy(dsi2h);
+		if (ret) {
+			regmap_write(dsi2h->regmap, DSI2H_CRI_LAUNCH, 0);
+			dw_dsi2h_wait_cri_not_busy(dsi2h);
+			goto out_pm;
+		}
 		ret = packet.size;
 	}
 
@@ -710,7 +714,7 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 		dsi2h->phy_powered = true;
 	}
 
-	if (!dsi2h->cfg.is_cphy && !(dsi2h->mode_flags & MIPI_DSI_MODE_VIDEO))
+	if (!dsi2h->cfg.auto_calc_en)
 		dw_mipi_dsi2h_set_mode(dsi2h, 1);
 	dw_mipi_dsi2h_set_mode(dsi2h, dsi2h->cfg.mode_ctrl);
 	dw_mipi_dsi2h_exit_ulps(dsi2h);
