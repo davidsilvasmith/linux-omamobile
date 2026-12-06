@@ -45,6 +45,7 @@ properties:
     description: 3.3 V analog supply
 
   spi-max-frequency: true
+  rx-sample-delay-ns: true
   touchscreen-inverted-x: true
   touchscreen-inverted-y: true
   touchscreen-size-x: true
