@@ -843,9 +843,6 @@
 		resets = <&cpm MALIBU_CPM_RST_AOSS_SPI0>;
 		reset-names = "spi";
 		power-domains = <&cpm MALIBU_CPM_PD_AOSS_PG>;
-		pinctrl-names = "default", "sleep";
-		pinctrl-0 = <&aoss_pg_spi2_default>;
-		pinctrl-1 = <&aoss_pg_spi2_sleep>;
 		num-cs = <1>;
 		cs-gpios = <&aoss_alert_gpio 0x0b GPIO_ACTIVE_LOW>;
 		status = "disabled";
