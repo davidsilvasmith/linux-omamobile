@@ -135,6 +135,7 @@
 #define DC9X00_DISP0_BLD_SIZE		0xb6070
 #define DC9X00_DISP0_BG_COLOR		0xb607c
 #define DC9X00_DISP0_OUT_EN		0xb60b4
+#define DC9X00_BE_PANEL_OUT_MUX		0xd4004
 
 /* Display 0 test pattern (BE generator) */
 #define DC9X00_DISP0_PAT_EN		0xbc068
@@ -188,17 +189,17 @@ static const struct drm_display_mode grizzly_panel_mode = {
 };
 
 static const struct drm_display_mode kodiak_panel_mode = {
-	.clock = (1344 + 80 + 24 + 42) * (2992 + 12 + 4 + 22) * 120 / 1000,
+	.clock = (1344 + 88 + 24 + 44) * (2992 + 12 + 4 + 22) * 120 / 1000,
 	.hdisplay = 1344,
-	.hsync_start = 1344 + 80,
-	.hsync_end = 1344 + 80 + 24,
-	.htotal = 1344 + 80 + 24 + 42,
+	.hsync_start = 1344 + 88,
+	.hsync_end = 1344 + 88 + 24,
+	.htotal = 1344 + 88 + 24 + 44,
 	.vdisplay = 2992,
 	.vsync_start = 2992 + 12,
 	.vsync_end = 2992 + 12 + 4,
 	.vtotal = 2992 + 12 + 4 + 22,
 	.width_mm = 70,
-	.height_mm = 155,
+	.height_mm = 156,
 	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
 };
 
@@ -484,8 +485,12 @@ static void dc9x00_cold_enable_display(struct malibu_dc9x00 *dc,
 	u32 intr_en;
 	int ret;
 
-	/* De-isolate BE0 clock domain after runtime resume. */
+	/* De-isolate BE0 clock domain and pause shadow load during setup. */
 	writel(0, dc->regs + DC9X00_BE_CLK_ISO);
+	writel(readl(dc->regs + DC9X00_DISP0_SHADOW_EN) & ~BIT(0),
+	       dc->regs + DC9X00_DISP0_SHADOW_EN);
+	writel(readl(dc->regs + DC9X00_DISP0_SHADOW_CTRL2) & ~BIT(0),
+	       dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
 
 	/* Configure output controller 0 for DSC command mode (0xb). */
 	writel(1, dc->regs + DC9X00_DISP0_OUT_EN);
@@ -511,8 +516,6 @@ static void dc9x00_cold_enable_display(struct malibu_dc9x00 *dc,
 		dev_warn(dc->dev, "DSC0 config failed: %d\n", ret);
 
 	/* Blender 0 size & output mux (display 0 -> output 0). */
-	writel(1, dc->regs + DC9X00_DISP0_SHADOW_EN);
-	writel(1, dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
 	writel(((u32)mode->vdisplay << 16) | mode->hdisplay,
 	       dc->regs + DC9X00_DISP0_BLD_SIZE);
 	writel(0, dc->regs + DC9X00_DISP0_BG_COLOR);
@@ -526,6 +529,12 @@ static void dc9x00_cold_enable_display(struct malibu_dc9x00 *dc,
 		writel(0x0000, dc->regs + DC9X00_DISP0_PAT_COLOR_BASE + 0x8);
 		writel(0x03ff, dc->regs + DC9X00_DISP0_PAT_COLOR_BASE + 0xc);
 	}
+
+	writel(readl(dc->regs + DC9X00_DISP0_SHADOW_EN) | BIT(0),
+	       dc->regs + DC9X00_DISP0_SHADOW_EN);
+	writel(readl(dc->regs + DC9X00_DISP0_SHADOW_CTRL2) | BIT(0),
+	       dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
+	writel(DC9X00_BE_COMMIT_DISP0, dc->regs + DC9X00_BE_CONFIG_COMMIT);
 
 	writel(DC9X00_BE_STS0_CLEAR_MASK, dc->regs + DC9X00_BE_INTR_STS0);
 	intr_en = readl(dc->regs + DC9X00_BE_INTR_EN0) | DC9X00_BE_EN0_COLD;
@@ -697,6 +706,17 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 
 	writel(DC9X00_BE_COMMIT_DISP0, dc->regs + DC9X00_BE_CONFIG_COMMIT);
 	if (dc->cold_init && !dc->output_started) {
+		u32 mux = readl(dc->regs + DC9X00_BE_PANEL_OUT_MUX);
+		unsigned int i;
+
+		for (i = 1; i < 4; i++) {
+			u32 shift = i * 4;
+
+			if (((mux >> shift) & 0x7U) == 1U)
+				mux &= ~(0x7U << shift);
+		}
+		mux = (mux & ~0x7U) | 1U;
+		writel(mux, dc->regs + DC9X00_BE_PANEL_OUT_MUX);
 		writel(1, dc->regs + DC9X00_DISP0_OUTPUT_START);
 		dc->output_started = true;
 	}

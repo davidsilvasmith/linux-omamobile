@@ -451,15 +451,9 @@ static void dw_cdphy_turndisable_ovr(struct dw_mipi_cdphy *cdphy, bool en)
 
 static void dw_cdphy_clear_overrides(struct dw_mipi_cdphy *cdphy)
 {
-	unsigned int lane;
-
+	dw_cdphy_lptx_din_ovr_en(cdphy, false);
+	dw_cdphy_lptx_en_pon_ovr(cdphy, false);
 	dw_cdphy_turndisable_ovr(cdphy, false);
-	for (lane = 0; lane < CDPHY_AFE_LANES; lane++) {
-		regmap_write(cdphy->tx_regmap, CDPHY_TX_AFE_LANE_ULPS(lane), 0);
-		regmap_write(cdphy->tx_regmap, CDPHY_TX_AFE_LANE_PON(lane), 0);
-		regmap_write(cdphy->tx_regmap, CDPHY_TX_AFE_LANE_TURN(lane), 0);
-		regmap_write(cdphy->tx_regmap, CDPHY_TX_AFE_LANE_OVR(lane), 0);
-	}
 }
 
 static void dw_cdphy_init_tx_common(struct dw_mipi_cdphy *cdphy)
@@ -690,20 +684,20 @@ static int dw_dphy_configure_g301(struct phy *phy, union phy_configure_opts *opt
 		dw_cdphy_lptx_din_ovr_val(cdphy, false, false);
 		dw_cdphy_lptx_din_ovr_en(cdphy, true);
 		dw_cdphy_turndisable_ovr(cdphy, true);
-		usleep_range(20, 30);
+		usleep_range(100, 120);
 
 		regmap_update_bits(cdphy->apb_regmap, CDPHY_APB_PHY_CTRL0,
 				   CDPHY_APB_PHY_RST_N | CDPHY_APB_SHUTDOWN_N,
 				   CDPHY_APB_PHY_RST_N | CDPHY_APB_SHUTDOWN_N);
 
 		dw_cdphy_lptx_din_ovr_val(cdphy, true, false);
-		usleep_range(20, 30);
+		usleep_range(50, 60);
 		dw_cdphy_lptx_din_ovr_val(cdphy, true, true);
-		usleep_range(10, 20);
+		usleep_range(50, 60);
 		regmap_update_bits(cdphy->apb_regmap, CDPHY_APB_PHY_EXT_CTRL1,
 				   CDPHY_APB_FORCETXSTOP_MASK,
 				   CDPHY_APB_FORCETXSTOP_MASK);
-		usleep_range(20, 30);
+		usleep_range(50, 60);
 
 		ret = regmap_read_poll_timeout(cdphy->apb_regmap,
 					       CDPHY_APB_PHY_STS, sts,
