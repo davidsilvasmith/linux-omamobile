@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Google Tensor G6 (Malibu) DesignWare PCIe host controller driver.
+ *
+ * Matches google,malibu-pcie (pcie0@49de024 for the modem slot and
+ * pcie1@49de08c for Wi-Fi) with wrapper top/sii/psm_state register banks,
+ * DWC dbi/atu/config regions, shared google,malibu-pcie-phy, PERST# GPIO,
+ * split MSI0..MSI7 IRQs, and optional runtime PM / CPM power domains.
+ *
+ * Wrapper-specific LTSSM/link-up register sequences remain gated until
+ * live Slot-B bring-up verification.
+ */
+
+#include <linux/delay.h>
+#include <linux/device.h>
+#include <linux/err.h>
+#include <linux/gpio/consumer.h>
+#include <linux/io.h>
+#include <linux/module.h>
+#include <linux/of.h>
+#include <linux/pci.h>
+#include <linux/phy/phy.h>
+#include <linux/platform_device.h>
+#include <linux/pm.h>
+#include <linux/pm_runtime.h>
+
+#include "pcie-designware.h"
+
+struct malibu_pcie {
+	struct dw_pcie pci;
+	void __iomem *top;
+	void __iomem *sii;
+	void __iomem *psm_state;
+	struct phy *phy;
+	struct gpio_desc *reset_gpio;
+	int link_down_irq;
+	int ltssm_irq;
+	int aggr_err_irq;
+};
+
+#define to_malibu_pcie(dw_pcie) \
+	container_of((dw_pcie), struct malibu_pcie, pci)
+
+static int malibu_pcie_host_init(struct dw_pcie_rp *pp)
+{
+	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
+	struct malibu_pcie *pcie = to_malibu_pcie(pci);
+	int ret;
+
+	ret = phy_set_mode(pcie->phy, PHY_MODE_PCIE);
+	if (ret)
+		return ret;
+
+	ret = phy_init(pcie->phy);
+	if (ret)
+		return ret;
+
+	ret = phy_power_on(pcie->phy);
+	if (ret)
+		goto err_phy_exit;
+
+	gpiod_set_value_cansleep(pcie->reset_gpio, 1);
+	msleep(PCIE_T_PVPERL_MS);
+	gpiod_set_value_cansleep(pcie->reset_gpio, 0);
+
+	return 0;
+
+err_phy_exit:
+	phy_exit(pcie->phy);
+	return ret;
+}
+
+static void malibu_pcie_host_deinit(struct dw_pcie_rp *pp)
+{
+	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
+	struct malibu_pcie *pcie = to_malibu_pcie(pci);
+
+	gpiod_set_value_cansleep(pcie->reset_gpio, 1);
+	phy_power_off(pcie->phy);
+	phy_exit(pcie->phy);
+}
+
+static const struct dw_pcie_host_ops malibu_pcie_host_ops = {
+	.init = malibu_pcie_host_init,
+	.deinit = malibu_pcie_host_deinit,
+};
+
+static bool malibu_pcie_link_up(struct dw_pcie *pci)
+{
+	u16 offset = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
+	u16 val;
+
+	if (!offset)
+		return false;
+
+	val = dw_pcie_readw_dbi(pci, offset + PCI_EXP_LNKSTA);
+	return !!(val & PCI_EXP_LNKSTA_DLLLA);
+}
+
+static int malibu_pcie_start_link(struct dw_pcie *pci)
+{
+	return 0;
+}
+
+static void malibu_pcie_stop_link(struct dw_pcie *pci)
+{
+}
+
+static const struct dw_pcie_ops malibu_pcie_ops = {
+	.link_up = malibu_pcie_link_up,
+	.start_link = malibu_pcie_start_link,
+	.stop_link = malibu_pcie_stop_link,
+};
+
+static int malibu_pcie_get_optional_irq(struct platform_device *pdev,
+					const char *name)
+{
+	int irq;
+
+	irq = platform_get_irq_byname_optional(pdev, name);
+	if (irq == -ENXIO)
+		return 0;
+
+	return irq;
+}
+
+static void malibu_pcie_pm_put(void *data)
+{
+	pm_runtime_put_sync(data);
+}
+
+static int malibu_pcie_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct malibu_pcie *pcie;
+	int ret;
+
+	pcie = devm_kzalloc(dev, sizeof(*pcie), GFP_KERNEL);
+	if (!pcie)
+		return -ENOMEM;
+
+	pcie->pci.dev = dev;
+	pcie->pci.ops = &malibu_pcie_ops;
+	pcie->pci.pp.ops = &malibu_pcie_host_ops;
+	pcie->pci.pp.num_vectors = MAX_MSI_IRQS;
+
+	pcie->top = devm_platform_ioremap_resource_byname(pdev, "top");
+	if (IS_ERR(pcie->top))
+		return dev_err_probe(dev, PTR_ERR(pcie->top),
+				     "failed to map top registers\n");
+
+	pcie->sii = devm_platform_ioremap_resource_byname(pdev, "sii");
+	if (IS_ERR(pcie->sii))
+		return dev_err_probe(dev, PTR_ERR(pcie->sii),
+				     "failed to map sii registers\n");
+
+	pcie->psm_state = devm_platform_ioremap_resource_byname(pdev,
+								"psm_state");
+	if (IS_ERR(pcie->psm_state))
+		return dev_err_probe(dev, PTR_ERR(pcie->psm_state),
+				     "failed to map psm_state register\n");
+
+	pcie->phy = devm_phy_get(dev, "pcie");
+	if (IS_ERR(pcie->phy))
+		return dev_err_probe(dev, PTR_ERR(pcie->phy),
+				     "failed to get PCIe PHY\n");
+
+	pcie->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
+	if (IS_ERR(pcie->reset_gpio))
+		return dev_err_probe(dev, PTR_ERR(pcie->reset_gpio),
+				     "failed to get reset GPIO\n");
+
+	pcie->link_down_irq = malibu_pcie_get_optional_irq(pdev, "link_down");
+	if (pcie->link_down_irq < 0)
+		return dev_err_probe(dev, pcie->link_down_irq,
+				     "failed to parse link_down IRQ\n");
+
+	pcie->ltssm_irq = malibu_pcie_get_optional_irq(pdev, "ltssm_int");
+	if (pcie->ltssm_irq < 0)
+		return dev_err_probe(dev, pcie->ltssm_irq,
+				     "failed to parse ltssm_int IRQ\n");
+
+	pcie->aggr_err_irq = malibu_pcie_get_optional_irq(pdev, "aggr_err");
+	if (pcie->aggr_err_irq < 0)
+		return dev_err_probe(dev, pcie->aggr_err_irq,
+				     "failed to parse aggr_err IRQ\n");
+
+	platform_set_drvdata(pdev, pcie);
+
+	ret = devm_pm_runtime_enable(dev);
+	if (ret)
+		return dev_err_probe(dev, ret,
+				     "failed to enable runtime PM\n");
+
+	ret = pm_runtime_resume_and_get(dev);
+	if (ret)
+		return dev_err_probe(dev, ret,
+				     "failed to resume PCIe power domain\n");
+
+	ret = devm_add_action_or_reset(dev, malibu_pcie_pm_put, dev);
+	if (ret)
+		return ret;
+
+	ret = dw_pcie_host_init(&pcie->pci.pp);
+	if (ret)
+		return dev_err_probe(dev, ret,
+				     "failed to initialize PCIe host\n");
+
+	return 0;
+}
+
+static void malibu_pcie_remove(struct platform_device *pdev)
+{
+	struct malibu_pcie *pcie = platform_get_drvdata(pdev);
+
+	dw_pcie_host_deinit(&pcie->pci.pp);
+}
+
+static int malibu_pcie_suspend_noirq(struct device *dev)
+{
+	struct malibu_pcie *pcie = dev_get_drvdata(dev);
+
+	return dw_pcie_suspend_noirq(&pcie->pci);
+}
+
+static int malibu_pcie_resume_noirq(struct device *dev)
+{
+	struct malibu_pcie *pcie = dev_get_drvdata(dev);
+
+	return dw_pcie_resume_noirq(&pcie->pci);
+}
+
+static DEFINE_NOIRQ_DEV_PM_OPS(malibu_pcie_pm_ops,
+			       malibu_pcie_suspend_noirq,
+			       malibu_pcie_resume_noirq);
+
+static const struct of_device_id malibu_pcie_of_match[] = {
+	{ .compatible = "google,malibu-pcie" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, malibu_pcie_of_match);
+
+static struct platform_driver malibu_pcie_driver = {
+	.probe = malibu_pcie_probe,
+	.remove = malibu_pcie_remove,
+	.driver = {
+		.name = "google-malibu-pcie",
+		.of_match_table = malibu_pcie_of_match,
+		.pm = pm_sleep_ptr(&malibu_pcie_pm_ops),
+		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
+	},
+};
+module_platform_driver(malibu_pcie_driver);
+
+MODULE_DESCRIPTION("Google Tensor G6 (Malibu) PCIe host controller driver");
+MODULE_LICENSE("GPL");

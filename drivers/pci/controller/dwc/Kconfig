@@ -440,6 +440,18 @@ config PCIE_GS201_SYSMMU
 	  System MMU that sits in front of the controller. The region is
 	  mapped 1:1, so the device driver keeps using physical addresses.
 
+config PCIE_GOOGLE_MALIBU
+	tristate "Google Malibu PCIe controller (host mode)"
+	depends on OF && (ARM64 || COMPILE_TEST)
+	depends on PCI_MSI
+	select PCIE_DW_HOST
+	select PHY_GOOGLE_MALIBU_PCIE
+	help
+	  Say Y here to enable support for the DesignWare PCIe host
+	  controllers on Google Tensor G6 (Malibu), serving the modem
+	  (pcie0) and Wi-Fi (pcie1) root ports.
+	  To build this driver as a module, choose M here.
+
 config PCIE_FU740
 	bool "SiFive FU740 PCIe controller"
 	depends on PCI_MSI

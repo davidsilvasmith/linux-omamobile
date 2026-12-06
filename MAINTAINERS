@@ -11247,6 +11247,7 @@ F:	drivers/gpu/drm/google/malibu-dc9x00.c
 F:	drivers/gpu/drm/panel/panel-gs-pkcgda.c
 F:	drivers/irqchip/irq-google-malibu-sgia.c
 F:	drivers/mailbox/google-malibu-mba.c
+F:	drivers/pci/controller/dwc/pcie-google-malibu.c
 F:	drivers/phy/phy-google-malibu-cdphy.c
 F:	drivers/phy/phy-google-malibu-pcie.c
 F:	drivers/phy/phy-google-usb.c
