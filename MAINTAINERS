@@ -11247,6 +11247,7 @@ F:	drivers/phy/samsung/phy-zuma-pcie.c
 F:	drivers/phy/samsung/phy-zumapro-ufs.c
 F:	drivers/pinctrl/pinctrl-google-malibu-hsios.c
 F:	drivers/pinctrl/pinctrl-google-malibu-lsioe.c
+F:	drivers/regulator/s2dos07x02-regulator.c
 F:	drivers/spmi/spmi-google-malibu.c
 F:	drivers/thermal/samsung/gs101_acpm_tmu.c
 F:	drivers/ufs/host/ufs-malibu*
