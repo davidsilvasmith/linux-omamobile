@@ -37,5 +37,6 @@
 #define MALIBU_CPM_PD_DPU_WRAPPER	8
 #define MALIBU_CPM_PD_DPU_BE		9
 #define MALIBU_CPM_PD_DSI0		10
+#define MALIBU_CPM_PD_DPU_FE0		11
 
 #endif

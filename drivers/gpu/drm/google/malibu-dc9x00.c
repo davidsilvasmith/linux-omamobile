@@ -12,6 +12,7 @@
  */
 
 #include <linux/aperture.h>
+#include <linux/clk.h>
 #include <linux/device.h>
 #include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
@@ -200,7 +201,7 @@ static int malibu_dc9x00_sample_be_csr(struct platform_device *pdev, int irq)
 	u32 value;
 	int ret;
 
-	if (!of_machine_is_compatible("google,malibu-grizzly") || !dev->pm_domain)
+	if (!of_machine_is_compatible("google,malibu") || !dev->pm_domain)
 		return -ENODEV;
 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
 	if (!res || res->start != 0x0f600000 || res->end < MALIBU_DC_BE_MUX + 3)
@@ -714,6 +715,7 @@ static int malibu_dc9x00_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct malibu_dc9x00 *dc;
+	struct clk *clk;
 	unsigned long irq_flags = 0;
 	int ret;
 
@@ -761,6 +763,20 @@ static int malibu_dc9x00_probe(struct platform_device *pdev)
 			return ret;
 		dc->pm_held = true;
 	}
+
+	clk = devm_clk_get_optional_enabled(dev, "be");
+	if (IS_ERR(clk)) {
+		ret = PTR_ERR(clk);
+		goto err_pm;
+	}
+
+	clk = devm_clk_get_optional_enabled(dev, "fe0");
+	if (IS_ERR(clk)) {
+		ret = PTR_ERR(clk);
+		goto err_pm;
+	}
+
+	dev_info(dev, "DC9x00 pm_runtime + be/fe0 clocks active, reading boot state\n");
 
 	dc->boot_y_lo = readl(dc->regs + DC9X00_LAYER_Y_ADDR_LO);
 	dc->boot_y_hi = readl(dc->regs + DC9X00_LAYER_Y_ADDR_HI);

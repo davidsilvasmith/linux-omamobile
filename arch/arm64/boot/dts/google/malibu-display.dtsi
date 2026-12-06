@@ -33,7 +33,10 @@
 		interrupt-parent = <&dpu_be_sgia>;
 		interrupts = <4>;
 		interrupt-names = "frame-start";
-		power-domains = <&cpm MALIBU_CPM_PD_DPU_BE>;
+		power-domains = <&cpm MALIBU_CPM_PD_DPU_FE0>;
+		clocks = <&cpm MALIBU_CPM_CLK_DISPLAY_BE>,
+			 <&cpm MALIBU_CPM_CLK_DISPLAY_FE0>;
+		clock-names = "be", "fe0";
 		status = "disabled";
 
 		port {
