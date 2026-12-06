@@ -28,8 +28,12 @@
 
 #define MALIBU_LSIOE_SCL		25
 #define MALIBU_LSIOE_SDA		26
+#define MALIBU_LSIOE_I2C4_SCL		28
+#define MALIBU_LSIOE_I2C4_SDA		29
 #define MALIBU_LSIOE_SCL_NAME		"XLSIOE_I23C8_SCL"
 #define MALIBU_LSIOE_SDA_NAME		"XLSIOE_I23C8_SDA"
+#define MALIBU_LSIOE_I2C4_SCL_NAME	"XLSIOE_I23C9_SCL"
+#define MALIBU_LSIOE_I2C4_SDA_NAME	"XLSIOE_I23C9_SDA"
 #define MALIBU_LSIOE_CSR_AUTOSUSPEND_MS	200
 
 enum malibu_lsioe_function {
@@ -46,16 +50,22 @@ struct malibu_lsioe {
 static const struct pinctrl_pin_desc malibu_lsioe_pins[] = {
 	PINCTRL_PIN(MALIBU_LSIOE_SCL, MALIBU_LSIOE_SCL_NAME),
 	PINCTRL_PIN(MALIBU_LSIOE_SDA, MALIBU_LSIOE_SDA_NAME),
+	PINCTRL_PIN(MALIBU_LSIOE_I2C4_SCL, MALIBU_LSIOE_I2C4_SCL_NAME),
+	PINCTRL_PIN(MALIBU_LSIOE_I2C4_SDA, MALIBU_LSIOE_I2C4_SDA_NAME),
 };
 
 static const unsigned int malibu_lsioe_pad_ids[] = {
 	MALIBU_LSIOE_SCL,
 	MALIBU_LSIOE_SDA,
+	MALIBU_LSIOE_I2C4_SCL,
+	MALIBU_LSIOE_I2C4_SDA,
 };
 
 static const char * const malibu_lsioe_groups[] = {
 	MALIBU_LSIOE_SCL_NAME,
 	MALIBU_LSIOE_SDA_NAME,
+	MALIBU_LSIOE_I2C4_SCL_NAME,
+	MALIBU_LSIOE_I2C4_SDA_NAME,
 };
 
 static const char * const malibu_lsioe_functions[] = {
@@ -167,7 +177,8 @@ static int malibu_lsioe_pinconf_set(struct pinctrl_dev *pctldev, unsigned int pi
 	u32 tx;
 	int ret;
 
-	if (pin != MALIBU_LSIOE_SCL && pin != MALIBU_LSIOE_SDA)
+	if (pin != MALIBU_LSIOE_SCL && pin != MALIBU_LSIOE_SDA &&
+	    pin != MALIBU_LSIOE_I2C4_SCL && pin != MALIBU_LSIOE_I2C4_SDA)
 		return -EINVAL;
 	for (i = 0; i < num_configs; i++) {
 		u32 arg = pinconf_to_config_argument(configs[i]);
@@ -261,7 +272,7 @@ static int malibu_lsioe_probe(struct platform_device *pdev)
 	lsioe->base = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
 	if (IS_ERR(lsioe->base))
 		return PTR_ERR(lsioe->base);
-	if (resource_size(res) < MALIBU_LSIOE_SDA * MALIBU_LSIOE_PAD_STRIDE +
+	if (resource_size(res) < MALIBU_LSIOE_I2C4_SDA * MALIBU_LSIOE_PAD_STRIDE +
 				 MALIBU_LSIOE_TXDATA + sizeof(u32))
 		return dev_err_probe(dev, -EINVAL, "LSIOE pad range is too small\n");
 

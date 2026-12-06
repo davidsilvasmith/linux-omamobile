@@ -126,6 +126,7 @@ static const struct {
 	[MALIBU_CPM_RST_UFS_PHY] = { MALIBU_CPM_HSIOS_DOMAIN, 0 },
 	[MALIBU_CPM_RST_AOSS_SPI0] = { MALIBU_CPM_AOSS_PG_AMB_DOMAIN, 0x2e },
 	[MALIBU_CPM_RST_AOSS_SPI2] = { MALIBU_CPM_AOSS_PG_AMB_DOMAIN, 0x31 },
+	[MALIBU_CPM_RST_I2C4] = { MALIBU_CPM_LSIOE_DOMAIN, 0x25 },
 };
 
 struct malibu_cpm_domain {
@@ -263,6 +264,7 @@ static int malibu_cpm_request(struct malibu_cpm *cpm, u8 destination, const u32 
 #define MALIBU_CPM_BUCK_11S		0x33
 #define MALIBU_CPM_BUCK_13S		0x35
 #define MALIBU_CPM_LDO_1S		0x37
+#define MALIBU_CPM_LDO_18S		0x48
 #define MALIBU_CPM_LDO_24S		0x4e
 #define MALIBU_CPM_LDO_26S		0x50
 #define MALIBU_CPM_LDO_27S		0x51
@@ -400,6 +402,7 @@ struct malibu_cpm_usb2_rail {
 	struct regulator_desc desc;
 	u8 voltage_selector;
 	bool must_be_on;
+	bool optional;
 };
 
 static int malibu_cpm_pmic_request(struct malibu_cpm *cpm, u8 service,
@@ -495,7 +498,7 @@ static int malibu_cpm_usb2_rail_set_enabled(struct regulator_dev *rdev, bool ena
 {
 	unsigned int id = rdev_get_id(rdev);
 
-	if (id != MALIBU_CPM_LDO_19M)
+	if (id != MALIBU_CPM_LDO_19M && id != MALIBU_CPM_LDO_18S)
 		return -EOPNOTSUPP;
 
 	return malibu_cpm_rail_request(rdev_get_drvdata(rdev), id,
@@ -552,6 +555,20 @@ static const struct malibu_cpm_usb2_rail malibu_cpm_usb2_rails[] = {
 		.must_be_on = true,
 	}, {
 		.desc = {
+			.name = "ldo_18s",
+			.of_match = "ldo-18s",
+			.regulators_node = "regulators",
+			.id = MALIBU_CPM_LDO_18S,
+			.type = REGULATOR_VOLTAGE,
+			.owner = THIS_MODULE,
+			.ops = &malibu_cpm_usb2_switchable_ops,
+			.n_voltages = 1,
+			.fixed_uV = 3100000,
+		},
+		.voltage_selector = 190,
+		.optional = true,
+	}, {
+		.desc = {
 			.name = "ldo_12s",
 			.of_match = "ldo-12s",
 			.regulators_node = "regulators",
@@ -599,6 +616,7 @@ static int malibu_cpm_register_usb2_rails(struct malibu_cpm *cpm)
 	const struct malibu_cpm_usb2_rail *rail;
 	struct regulator_dev *rdev;
 	void *group;
+	unsigned int present = 0;
 	unsigned int i;
 	int ret;
 
@@ -610,13 +628,17 @@ static int malibu_cpm_register_usb2_rails(struct malibu_cpm *cpm)
 
 		rail = &malibu_cpm_usb2_rails[i];
 		node = of_get_child_by_name(regulators, rail->desc.of_match);
-		if (!node || !of_device_is_available(node))
+		if (!node || !of_device_is_available(node)) {
+			if (rail->optional)
+				continue;
 			return dev_err_probe(cpm->dev, -EINVAL, "missing USB2 rail %s\n",
 					     rail->desc.name);
+		}
 		ret = malibu_cpm_verify_usb2_rail(cpm, rail);
 		if (ret)
 			return dev_err_probe(cpm->dev, ret, "unusable USB2 rail %s\n",
 					     rail->desc.name);
+		present |= BIT(i);
 	}
 
 	group = devres_open_group(cpm->dev, NULL, GFP_KERNEL);
@@ -624,6 +646,8 @@ static int malibu_cpm_register_usb2_rails(struct malibu_cpm *cpm)
 		return -ENOMEM;
 
 	for (i = 0; i < ARRAY_SIZE(malibu_cpm_usb2_rails); i++) {
+		if (!(present & BIT(i)))
+			continue;
 		rail = &malibu_cpm_usb2_rails[i];
 		rdev = devm_regulator_register(cpm->dev, &rail->desc, &config);
 		if (IS_ERR(rdev)) {
@@ -1425,6 +1449,8 @@ static int malibu_cpm_register_clocks(struct malibu_cpm *cpm)
 		[MALIBU_CPM_CLK_AOSS_SPI2_APB] = {
 			"malibu-aoss-spi2-apb", MALIBU_CPM_AOSS_PG_AMB_DOMAIN, 0x0d,
 		},
+		[MALIBU_CPM_CLK_I2C4] = { "malibu-i2c4", MALIBU_CPM_LSIOE_DOMAIN, 0x8 },
+		[MALIBU_CPM_CLK_I2C4_APB] = { "malibu-i2c4-apb", MALIBU_CPM_LSIOE_DOMAIN, 0x16 },
 	};
 	struct clk_hw_onecell_data *clocks;
 	unsigned int id;
