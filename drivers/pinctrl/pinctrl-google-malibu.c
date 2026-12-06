@@ -501,6 +501,8 @@ static void malibu_pinctrl_irq_enable(struct irq_data *data)
 
 	gpiochip_enable_irq(gc, hwirq);
 	raw_spin_lock_irqsave(&pctl->lock, flags);
+	writel(1, malibu_pin_reg(pctl, hwirq, MALIBU_PIN_ISR));
+	writel(1, malibu_pin_reg(pctl, hwirq, MALIBU_PIN_ISROVF));
 	writel(1, malibu_pin_reg(pctl, hwirq, MALIBU_PIN_IER));
 	writel(1, malibu_pin_reg(pctl, hwirq, MALIBU_PIN_IMR));
 	raw_spin_unlock_irqrestore(&pctl->lock, flags);
