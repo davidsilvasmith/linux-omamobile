@@ -233,6 +233,7 @@ struct malibu_dc9x00 {
 	bool kms;
 	bool has_bridge;
 	bool cold_init;
+	bool output_started;
 	bool going_down;
 
 	/* Protects scanout register updates and pending vblank flip event */
@@ -695,8 +696,10 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 	writel(ctrl, dc->regs + DC9X00_LAYER_CTRL);
 
 	writel(DC9X00_BE_COMMIT_DISP0, dc->regs + DC9X00_BE_CONFIG_COMMIT);
-	if (dc->cold_init)
+	if (dc->cold_init && !dc->output_started) {
 		writel(1, dc->regs + DC9X00_DISP0_OUTPUT_START);
+		dc->output_started = true;
+	}
 	writel(1, dc->regs + DC9X00_DISP0_SW_SOF_TRIGGER);
 	dc->flip_pending = true;
 	spin_unlock_irqrestore(&dc->lock, flags);

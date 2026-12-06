@@ -258,6 +258,7 @@ static int gs_pkcgda_prepare(struct drm_panel *panel)
 		 ctx->desc->name, dsi_ctx.accum_err, pwr_mode, bta_ret);
 
 	if (dsi_ctx.accum_err) {
+		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 		regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
 		return dsi_ctx.accum_err;
 	}
@@ -459,7 +460,7 @@ static int gs_pkcgda_probe(struct mipi_dsi_device *dsi)
 
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
-	dsi->mode_flags = MIPI_DSI_CLOCK_NON_CONTINUOUS;
+	dsi->mode_flags = MIPI_DSI_MODE_LPM | MIPI_DSI_CLOCK_NON_CONTINUOUS;
 
 	ctx->panel.prepare_prev_first = true;
 
