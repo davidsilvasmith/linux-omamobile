@@ -67,10 +67,11 @@
 #define MALIBU_MBFS_READ			0x70000000
 #define MALIBU_MBFS_WRITE		0x80000000
 #define MALIBU_MBFS_NAME_SIZE		16
-#define MALIBU_MBFS_DOMAIN_COUNT	(MALIBU_CPM_PD_AOSS_PG + 1)
+#define MALIBU_MBFS_DOMAIN_COUNT	(MALIBU_CPM_PD_DPU_FE0 + 1)
 #define MALIBU_MBFS_NO_PARENT		-1
 #define MALIBU_MBFS_DISPLAY_WRAPPER_ID	0x08
 #define MALIBU_MBFS_DISPLAY_BE_ID	0x200
+#define MALIBU_MBFS_DISPLAY_FE0_ID	0x201
 #define MALIBU_MBFS_DISPLAY_DSI0_ID	0x203
 
 struct malibu_cpm {
@@ -1289,6 +1290,10 @@ static int malibu_cpm_register_domains(struct malibu_cpm *cpm)
 		},
 		[MALIBU_CPM_PD_AOSS_PG] = {
 			"aoss_pg.v", 0x02, MALIBU_MBFS_NO_PARENT, .lazy = true,
+		},
+		[MALIBU_CPM_PD_DPU_FE0] = {
+			"DpuFe0.v", MALIBU_MBFS_DISPLAY_FE0_ID, MALIBU_CPM_PD_DPU_BE,
+			.lazy = true,
 		},
 	};
 	struct device *dev = cpm->dev;
