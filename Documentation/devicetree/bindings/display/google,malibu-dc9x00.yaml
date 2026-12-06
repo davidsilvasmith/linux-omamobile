@@ -21,10 +21,15 @@ properties:
     maxItems: 1
 
   interrupts:
-    maxItems: 1
+    minItems: 1
+    maxItems: 3
 
   interrupt-names:
-    const: frame-start
+    minItems: 1
+    items:
+      - const: frame-start
+      - const: frame-done
+      - const: underrun
 
   power-domains:
     maxItems: 1
