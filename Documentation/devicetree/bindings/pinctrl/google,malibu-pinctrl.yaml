@@ -17,12 +17,13 @@ description: |
 properties:
   compatible:
     enum:
+      - google,malibu-aoss-pinctrl
       - google,malibu-gdmc-pinctrl
       - google,malibu-lsios-pinctrl
       - google,malibu-pcie-pinctrl
 
   $nodename:
-    pattern: '^pinctrl@(3BCE0000|[0-9a-f]+)$'
+    pattern: '^(pinctrl|gpio)@(3BCE0000|[0-9a-f]+)$'
 
   reg:
     maxItems: 1
@@ -35,12 +36,23 @@ properties:
   gpio-ranges:
     maxItems: 1
 
+  gpio-reserved-ranges: true
+
   interrupt-controller: true
 
   '#interrupt-cells':
     const: 2
 
+  '#address-cells':
+    const: 0
+
   interrupts-extended: true
+
+  google,irq-pad-mapping:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    description: |
+      Pad index corresponding to each entry in interrupts-extended when
+      per-pad interrupts route to distinct upstream SGIA inputs.
 
   power-domains:
     maxItems: 1
