@@ -70,6 +70,8 @@ struct malibu_pinctrl {
 	const char **groups;
 	unsigned int *pad_ids;
 	unsigned int npins;
+	u32 *irq_pads;
+	unsigned int num_irq_pads;
 	struct gpio_chip gc;
 	bool has_pm_domain;
 	bool has_gpio_ranges;
@@ -469,6 +471,15 @@ static int malibu_pinctrl_irq_set_type(struct irq_data *data, unsigned int type)
 	}
 
 	raw_spin_lock_irqsave(&pctl->lock, flags);
+	if (!pctl->has_pm_domain) {
+		malibu_pin_update(pctl, hwirq, MALIBU_PIN_DMUX,
+				  MALIBU_PIN_DMUX_FUNC, MALIBU_PIN_DMUX_GPIO);
+		malibu_pin_update(pctl, hwirq, MALIBU_PIN_TXDATA,
+				  MALIBU_PIN_TX_OUTPUT, 0);
+		malibu_pin_update(pctl, hwirq, MALIBU_PIN_PARAM,
+				  MALIBU_PIN_PARAM_INPUT,
+				  MALIBU_PIN_PARAM_INPUT);
+	}
 	malibu_pin_update(pctl, hwirq, MALIBU_PIN_RXDATA,
 			  MALIBU_PIN_RX_TRIGGER, trig);
 	raw_spin_unlock_irqrestore(&pctl->lock, flags);
@@ -562,22 +573,39 @@ static const struct irq_chip malibu_pinctrl_irqchip = {
 	GPIOCHIP_IRQ_RESOURCE_HELPERS,
 };
 
+static void malibu_pinctrl_dispatch_pin(struct malibu_pinctrl *pctl,
+					struct gpio_chip *gc, unsigned int pin)
+{
+	u32 status = readl(malibu_pin_reg(pctl, pin, MALIBU_PIN_ISR));
+	u32 imr = readl(malibu_pin_reg(pctl, pin, MALIBU_PIN_IMR));
+
+	if (!(status & imr))
+		return;
+	generic_handle_domain_irq(gc->irq.domain, pin);
+	writel(status, malibu_pin_reg(pctl, pin, MALIBU_PIN_ISR));
+	writel(status, malibu_pin_reg(pctl, pin, MALIBU_PIN_ISROVF));
+}
+
 static void malibu_pinctrl_irq_handler(struct irq_desc *desc)
 {
 	struct gpio_chip *gc = irq_desc_get_handler_data(desc);
 	struct malibu_pinctrl *pctl = gpiochip_get_data(gc);
 	struct irq_chip *parent = irq_desc_get_chip(desc);
-	unsigned int pin;
+	unsigned int irq = irq_desc_get_irq(desc);
+	unsigned int i;
 
 	chained_irq_enter(parent, desc);
-	for (pin = 0; pin < pctl->npins; pin++) {
-		u32 status = readl(malibu_pin_reg(pctl, pin, MALIBU_PIN_ISR));
-
-		if (!status)
-			continue;
-		generic_handle_domain_irq(gc->irq.domain, pin);
-		writel(status, malibu_pin_reg(pctl, pin, MALIBU_PIN_ISR));
-		writel(status, malibu_pin_reg(pctl, pin, MALIBU_PIN_ISROVF));
+	if (pctl->num_irq_pads) {
+		for (i = 0; i < pctl->num_irq_pads; i++) {
+			if (gc->irq.parents[i] == irq) {
+				malibu_pinctrl_dispatch_pin(pctl, gc,
+							    pctl->irq_pads[i]);
+				break;
+			}
+		}
+	} else {
+		for (i = 0; i < pctl->npins; i++)
+			malibu_pinctrl_dispatch_pin(pctl, gc, i);
 	}
 	chained_irq_exit(parent, desc);
 }
@@ -608,6 +636,77 @@ static int malibu_pinctrl_init_pins(struct malibu_pinctrl *pctl)
 	return 0;
 }
 
+static int malibu_pinctrl_init_irq(struct platform_device *pdev,
+				   struct malibu_pinctrl *pctl)
+{
+	struct device *dev = &pdev->dev;
+	struct gpio_irq_chip *girq = &pctl->gc.irq;
+	int count, i, ret;
+
+	if (!pctl->variant->has_irq ||
+	    !of_property_present(dev->of_node, "interrupt-controller"))
+		return 0;
+
+	if (of_property_present(dev->of_node, "google,irq-pad-mapping")) {
+		count = platform_irq_count(pdev);
+		if (count <= 0)
+			return count ?: -EINVAL;
+		if (of_property_count_u32_elems(dev->of_node,
+						"google,irq-pad-mapping") != count)
+			return dev_err_probe(dev, -EINVAL,
+					     "google,irq-pad-mapping count mismatch\n");
+
+		pctl->irq_pads = devm_kcalloc(dev, count, sizeof(*pctl->irq_pads),
+					      GFP_KERNEL);
+		girq->parents = devm_kcalloc(dev, count, sizeof(*girq->parents),
+					     GFP_KERNEL);
+		if (!pctl->irq_pads || !girq->parents)
+			return -ENOMEM;
+
+		ret = of_property_read_u32_array(dev->of_node,
+						 "google,irq-pad-mapping",
+						 pctl->irq_pads, count);
+		if (ret)
+			return ret;
+
+		for (i = 0; i < count; i++) {
+			int irq;
+
+			if (pctl->irq_pads[i] >= pctl->npins)
+				return dev_err_probe(dev, -EINVAL,
+						     "IRQ pad %u out of range\n",
+						     pctl->irq_pads[i]);
+			irq = platform_get_irq(pdev, i);
+			if (irq < 0)
+				return irq;
+			girq->parents[i] = irq;
+		}
+
+		pctl->num_irq_pads = count;
+		girq->num_parents = count;
+	} else {
+		int parent_irq = platform_get_irq_optional(pdev, 0);
+
+		if (parent_irq < 0 && parent_irq != -ENXIO)
+			return parent_irq;
+		if (parent_irq <= 0)
+			return 0;
+
+		girq->parents = devm_kcalloc(dev, 1, sizeof(*girq->parents),
+					     GFP_KERNEL);
+		if (!girq->parents)
+			return -ENOMEM;
+		girq->parents[0] = parent_irq;
+		girq->num_parents = 1;
+	}
+
+	gpio_irq_chip_set_chip(girq, &malibu_pinctrl_irqchip);
+	girq->parent_handler = malibu_pinctrl_irq_handler;
+	girq->default_type = IRQ_TYPE_NONE;
+	girq->handler = handle_bad_irq;
+	return 0;
+}
+
 static int malibu_pinctrl_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -615,7 +714,6 @@ static int malibu_pinctrl_probe(struct platform_device *pdev)
 	struct pinctrl_dev *pctldev;
 	struct resource *res;
 	unsigned int max_pins;
-	int parent_irq = -ENXIO;
 	int ret;
 
 	pctl = devm_kzalloc(dev, sizeof(*pctl), GFP_KERNEL);
@@ -686,26 +784,9 @@ static int malibu_pinctrl_probe(struct platform_device *pdev)
 	pctl->gc.get = malibu_gpio_get;
 	pctl->gc.set = malibu_gpio_set;
 
-	if (pctl->variant->has_irq &&
-	    of_property_present(dev->of_node, "interrupt-controller")) {
-		parent_irq = platform_get_irq_optional(pdev, 0);
-		if (parent_irq < 0 && parent_irq != -ENXIO)
-			return parent_irq;
-		if (parent_irq > 0) {
-			struct gpio_irq_chip *girq = &pctl->gc.irq;
-
-			gpio_irq_chip_set_chip(girq, &malibu_pinctrl_irqchip);
-			girq->parent_handler = malibu_pinctrl_irq_handler;
-			girq->num_parents = 1;
-			girq->parents = devm_kcalloc(dev, 1, sizeof(*girq->parents),
-						     GFP_KERNEL);
-			if (!girq->parents)
-				return -ENOMEM;
-			girq->parents[0] = parent_irq;
-			girq->default_type = IRQ_TYPE_NONE;
-			girq->handler = handle_bad_irq;
-		}
-	}
+	ret = malibu_pinctrl_init_irq(pdev, pctl);
+	if (ret)
+		return ret;
 
 	ret = devm_gpiochip_add_data(dev, &pctl->gc, pctl);
 	if (ret)
@@ -717,6 +798,11 @@ static int malibu_pinctrl_probe(struct platform_device *pdev)
 	}
 	return 0;
 }
+
+static const struct malibu_pinctrl_variant malibu_aoss_variant = {
+	.max_pins = 123,
+	.has_irq = true,
+};
 
 static const struct malibu_pinctrl_variant malibu_lsios_variant = {
 	.max_pins = 68,
@@ -734,6 +820,7 @@ static const struct malibu_pinctrl_variant malibu_pcie_variant = {
 };
 
 static const struct of_device_id malibu_pinctrl_of_match[] = {
+	{ .compatible = "google,malibu-aoss-pinctrl", .data = &malibu_aoss_variant },
 	{ .compatible = "google,malibu-lsios-pinctrl", .data = &malibu_lsios_variant },
 	{ .compatible = "google,malibu-gdmc-pinctrl", .data = &malibu_gdmc_variant },
 	{ .compatible = "google,malibu-pcie-pinctrl", .data = &malibu_pcie_variant },
