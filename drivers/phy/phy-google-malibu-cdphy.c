@@ -53,17 +53,25 @@
 #define CDPHY_TX_PPI_1			0x3980
 #define CDPHY_TX_PPI_2			0x3984
 #define CDPHY_TX_PPI_3			0x3988
-#define CDPHY_TX_PPI_4			0x399c
+/* Stock G301 programs 0x38d8 [1:0] = 0x3; 0x399c is unused */
+#define CDPHY_TX_PPI_4			0x38d8
 
 #define CDPHY_TX_AFE_LANE_TURNDIS_OVR(n) (0x4020 + (n) * 0x800)
 #define CDPHY_TURNDIS_OVR_MASK		GENMASK(4, 3)
+#define CDPHY_TX_AFE_LANE_BIAS(n)	(0x4088 + (n) * 0x800)
+#define CDPHY_AFE_CLK_LANE_IDX		2
+#define CDPHY_AFE_BIAS_EN		BIT(0)
 #define CDPHY_TX_AFE_LANE_ULPS(n)	(0x408c + (n) * 0x800)
+#define CDPHY_AFE_ULPS_EN		BIT(4)
+#define CDPHY_AFE_ULPS_SEL		BIT(8)
 #define CDPHY_LPTX_DIN_VAL_MASK		GENMASK(10, 9)
 #define CDPHY_TX_AFE_LANE_PON(n)	(0x4090 + (n) * 0x800)
 #define CDPHY_LPTX_DIN_EN_MASK		GENMASK(7, 6)
 #define CDPHY_TX_AFE_LANE_TURN(n)	(0x409c + (n) * 0x800)
+#define CDPHY_AFE_TURN_CLK_EN		(BIT(6) | BIT(7))
 #define CDPHY_LPTX_EN_PON_VAL_MASK	GENMASK(3, 0)
 #define CDPHY_TX_AFE_LANE_OVR(n)	(0x40a0 + (n) * 0x800)
+#define CDPHY_AFE_OVR_CLK_MASK		GENMASK(3, 0)
 #define CDPHY_LPTX_EN_PON_EN_MASK	GENMASK(7, 6)
 
 #define CDPHY_TX_CB_0			0x7080
@@ -87,8 +95,10 @@
 
 /* Per-lane digital HS TX configuration banks inside cdphy-tx */
 #define CDPHY_DLANE_CFG(n)		(0xc100 + (n) * 0x800)
+#define CDPHY_DLANE_CFG_POST(n)		(0xc108 + (n) * 0x800)
 #define CDPHY_DLANE_TX_BASE(n)		(0xc400 + (n) * 0x800)
 #define CDPHY_CLANE_CFG			0xe100
+#define CDPHY_CLANE_CFG_POST		0xe108
 #define CDPHY_CLANE_TX_BASE		0xe400
 
 #define CDPHY_LANE_THSPRPR_REG		0x00
@@ -468,7 +478,7 @@ static void dw_cdphy_init_tx_common(struct dw_mipi_cdphy *cdphy)
 		{ CDPHY_TX_GLB_3, 0x21 },
 		{ CDPHY_TX_GLB_4, 0x2f },
 		{ CDPHY_TX_GLB_5, 0x233 },
-		{ CDPHY_TX_GLB_6, 0x500 },
+		{ CDPHY_TX_GLB_6, 0x1f4 },
 		{ CDPHY_TX_SYS_0, 0x99 },
 		{ CDPHY_TX_SYS_1, 0x320 },
 		{ CDPHY_TX_SYS_2, 0x1b },
@@ -480,17 +490,56 @@ static void dw_cdphy_init_tx_common(struct dw_mipi_cdphy *cdphy)
 		{ CDPHY_TX_PPI_2, 0xbf },
 		{ CDPHY_TX_PPI_3, 0x0 },
 		{ CDPHY_TX_PPI_4, 0x3 },
-		{ CDPHY_TX_CB_6, 0x3f },
-		{ CDPHY_TX_CB_7, 0x0 },
 	};
 	unsigned int i;
+
+	regmap_update_bits(cdphy->tx_regmap, CDPHY_TX_GLB_ULPS, GENMASK(7, 2),
+			   FIELD_PREP(GENMASK(7, 2), 0x3f));
+	regmap_update_bits(cdphy->tx_regmap, CDPHY_TX_GLB_ULPS_OVR,
+			   CDPHY_GLB_ULPS_OVR_EN | CDPHY_GLB_ULPS_OVR_VAL, 0);
 
 	for (i = 0; i < ARRAY_SIZE(init_seq); i++)
 		regmap_write(cdphy->tx_regmap, init_seq[i].reg, init_seq[i].val);
 
-	for (i = 0; i < CDPHY_MAX_LANES; i++)
-		regmap_write(cdphy->tx_regmap, CDPHY_DLANE_CFG(i), 0x1006);
+	for (i = 0; i < CDPHY_AFE_LANES; i++) {
+		bool is_clk = (i == CDPHY_AFE_CLK_LANE_IDX);
+
+		regmap_update_bits(cdphy->tx_regmap, CDPHY_TX_AFE_LANE_BIAS(i),
+				   CDPHY_AFE_BIAS_EN,
+				   is_clk ? CDPHY_AFE_BIAS_EN : 0);
+		regmap_update_bits(cdphy->tx_regmap, CDPHY_TX_AFE_LANE_ULPS(i),
+				   CDPHY_AFE_ULPS_SEL | CDPHY_AFE_ULPS_EN,
+				   is_clk ? 0 : CDPHY_AFE_ULPS_EN);
+		if (is_clk) {
+			regmap_update_bits(cdphy->tx_regmap,
+					   CDPHY_TX_AFE_LANE_TURN(i),
+					   CDPHY_AFE_TURN_CLK_EN,
+					   CDPHY_AFE_TURN_CLK_EN);
+			regmap_update_bits(cdphy->tx_regmap,
+					   CDPHY_TX_AFE_LANE_OVR(i),
+					   CDPHY_AFE_OVR_CLK_MASK, 0);
+		}
+	}
+
+	regmap_update_bits(cdphy->tx_regmap, CDPHY_TX_CB_0, BIT(15), 0);
+	regmap_update_bits(cdphy->tx_regmap, CDPHY_TX_CB_1, BIT(15), 0);
+	regmap_update_bits(cdphy->tx_regmap, CDPHY_TX_CB_3, BIT(8) | BIT(9),
+			   BIT(8) | BIT(9));
+	regmap_update_bits(cdphy->tx_regmap, CDPHY_TX_CB_4, BIT(15), 0);
+	regmap_update_bits(cdphy->tx_regmap, CDPHY_TX_CB_5, BIT(8), 0);
+	regmap_update_bits(cdphy->tx_regmap, CDPHY_TX_CB_6, BIT(13) | BIT(14),
+			   BIT(13) | BIT(14));
+	regmap_update_bits(cdphy->tx_regmap, CDPHY_TX_CB_7, GENMASK(14, 9),
+			   GENMASK(14, 11));
+
+	/* G301 programs bits [15:12]=1 and [11:8]=6 on active data lanes. */
+	for (i = 0; i < CDPHY_MAX_LANES; i++) {
+		regmap_write(cdphy->tx_regmap, CDPHY_DLANE_CFG(i), 0x1600);
+		regmap_update_bits(cdphy->tx_regmap, CDPHY_DLANE_CFG_POST(i),
+				   BIT(0), 0);
+	}
 	regmap_write(cdphy->tx_regmap, CDPHY_CLANE_CFG, 0x1000);
+	regmap_update_bits(cdphy->tx_regmap, CDPHY_CLANE_CFG_POST, BIT(0), 0);
 }
 
 static void dw_cdphy_write_lane_timings(struct dw_mipi_cdphy *cdphy, u32 base,
