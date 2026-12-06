@@ -232,6 +232,9 @@
 		reg = <0>;
 		spi-max-frequency = <19200000>;
 		rx-sample-delay-ns = <25>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&ts0_int_default>;
+		pinctrl-1 = <&ts0_int_sleep>;
 		interrupts-extended = <&aoss_alert_gpio 0x36 IRQ_TYPE_LEVEL_LOW>;
 		reset-gpios = <&da9188_gpio 0x11 GPIO_ACTIVE_LOW>;
 		avdd-supply = <&ts_avdd>;

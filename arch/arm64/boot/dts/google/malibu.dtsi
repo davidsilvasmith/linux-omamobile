@@ -485,6 +485,78 @@
 			0x56 0x5a 0x60 0x61 0x72 0x75 0x76
 		>;
 		status = "disabled";
+
+		aoss_pg_spi2_default: aoss-pg-spi2-default-pins {
+			spi-cfg {
+				pins = "PAD20", "PAD21";
+				function = "func2";
+				bias-disable;
+				drive-strength = <5>;
+				input-enable;
+				output-enable;
+			};
+
+			miso-cfg {
+				pins = "PAD22";
+				function = "func2";
+				bias-pull-down;
+				input-enable;
+				output-disable;
+			};
+
+			cs-cfg {
+				pins = "PAD23";
+				function = "gpio";
+				bias-disable;
+				drive-strength = <5>;
+				input-enable;
+				output-enable;
+			};
+		};
+
+		aoss_pg_spi2_sleep: aoss-pg-spi2-sleep-pins {
+			spi-cfg {
+				pins = "PAD20", "PAD21";
+				function = "gpio";
+				input-enable;
+				output-low;
+			};
+
+			miso-cfg {
+				pins = "PAD22";
+				function = "gpio";
+				bias-pull-down;
+				input-enable;
+				output-disable;
+			};
+
+			cs-cfg {
+				pins = "PAD23";
+				function = "gpio";
+				input-enable;
+				output-high;
+			};
+		};
+
+		ts0_int_default: ts0-int-default-pins {
+			int-cfg {
+				pins = "PAD54";
+				function = "gpio";
+				bias-pull-up;
+				input-enable;
+				output-disable;
+			};
+		};
+
+		ts0_int_sleep: ts0-int-sleep-pins {
+			int-cfg {
+				pins = "PAD54";
+				function = "gpio";
+				bias-pull-up;
+				input-enable;
+				output-disable;
+			};
+		};
 	};
 
 	aoss_sgia4: interrupt-controller@e602020 {
@@ -771,6 +843,9 @@
 		resets = <&cpm MALIBU_CPM_RST_AOSS_SPI0>;
 		reset-names = "spi";
 		power-domains = <&cpm MALIBU_CPM_PD_AOSS_PG>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&aoss_pg_spi2_default>;
+		pinctrl-1 = <&aoss_pg_spi2_sleep>;
 		num-cs = <1>;
 		cs-gpios = <&aoss_alert_gpio 0x0b GPIO_ACTIVE_LOW>;
 		status = "disabled";
@@ -788,6 +863,9 @@
 		resets = <&cpm MALIBU_CPM_RST_AOSS_SPI2>;
 		reset-names = "spi";
 		power-domains = <&cpm MALIBU_CPM_PD_AOSS_PG>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&aoss_pg_spi2_default>;
+		pinctrl-1 = <&aoss_pg_spi2_sleep>;
 		num-cs = <1>;
 		cs-gpios = <&aoss_alert_gpio 0x17 GPIO_ACTIVE_LOW>;
 		status = "disabled";
