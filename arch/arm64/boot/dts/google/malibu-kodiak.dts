@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 /dts-v1/;
 
+#include <dt-bindings/gpio/gpio.h>
+
 #include "malibu.dtsi"
 
 / {
@@ -56,6 +58,9 @@
 };
 
 &cpm {
+	gpio-controller;
+	#gpio-cells = <2>;
+
 	usb2_rails: regulators {
 		status = "disabled";
 
@@ -78,6 +83,12 @@
 			regulator-max-microvolt = <1200000>;
 			regulator-always-on;
 		};
+
+		ldo_18s: ldo-18s {
+			regulator-name = "ldo_18s";
+			regulator-min-microvolt = <3100000>;
+			regulator-max-microvolt = <3100000>;
+		};
 	};
 };
 
@@ -91,7 +102,28 @@
 	};
 };
 
+&lsioe_i2c4 {
+	disp_vddd: regulator@60 {
+		compatible = "samsung,s2dos07x02";
+		reg = <0x60>;
+		regulator-name = "s2dos07x02-pmic";
+		regulator-min-microvolt = <862500>;
+		regulator-max-microvolt = <887500>;
+		status = "disabled";
+	};
+};
+
 &spmi_cpm {
+	reboot-mode@1 {
+		compatible = "maxim,max77779sp-reboot-mode";
+		reg = <1 0>;
+		mode-bootloader = <0xfc>;
+		mode-fastboot = <0xfa>;
+		mode-recovery = <0xff>;
+		mode-rescue = <0xf9>;
+		mode-reboot-ab-update = <0x51>;
+	};
+
 	/* The bootloader updates this connector by its full DT path. */
 	tcpc: max77759tcpc-spmi@4 {
 		compatible = "maxim,max77779-tcpc-spmi";
@@ -120,6 +152,10 @@
 	panel@0 {
 		compatible = "google,gs-pkkda";
 		reg = <0>;
+		vci-supply = <&ldo_18s>;
+		vddi-supply = <&buck_12s>;
+		vddd-supply = <&disp_vddd>;
+		reset-gpios = <&cpm 11 GPIO_ACTIVE_LOW>;
 		status = "disabled";
 
 		port {
