@@ -82,7 +82,6 @@
 #define DC9X00_LAYER_STD_BLD		0x18094
 #define DC9X00_LAYER_DST_POS		0x1829c
 #define DC9X00_LAYER_DST_SIZE		0x182a0
-#define DC9X00_LAYER_SHADOW_CTRL	0x28000
 #define DC9X00_LAYER_SHADOW_EN		BIT(0)
 #define DC9X00_LAYER0_OUT_MUX		0xe7000
 
@@ -104,8 +103,7 @@
 #define DC9X00_BE_STS0_DISP0_FD		BIT(1)
 #define DC9X00_BE_STS0_DISP0_VB		BIT(25)
 #define DC9X00_BE_STS0_CLEAR_MASK	0xffff1fffU
-#define DC9X00_BE_CONFIG_COMMIT		0x8001c
-#define DC9X00_BE_COMMIT_DISP0		BIT(0)
+#define DC9X00_BE_INTR_STS1		0x8001c
 #define DC9X00_BE_OUT_MUX		0x8006c
 #define DC9X00_BE_CLK_ISO		0x80248
 
@@ -119,6 +117,10 @@
 #define DC9X00_DISP0_OUTPUT_START	0xb6000
 #define DC9X00_DISP0_SW_SOF_TRIGGER	0xb6004
 #define DC9X00_DISP0_CMD_VFP		0xb6008
+#define DC9X00_DISP0_CMD_VFP_TE_EN	BIT(1)
+#define DC9X00_DISP0_TE_POL		0xb6014
+#define DC9X00_DISP0_TE_POL_MASK	GENMASK(1, 0)
+#define DC9X00_DISP0_TE_MODE		0xb6018
 #define DC9X00_DISP0_HPOL		0xb601c
 #define DC9X00_DISP0_HFP		0xb6020
 #define DC9X00_DISP0_HACTIVE		0xb6024
@@ -134,6 +136,8 @@
 #define DC9X00_DISP0_SHADOW_CTRL2	0xb606c
 #define DC9X00_DISP0_BLD_SIZE		0xb6070
 #define DC9X00_DISP0_BG_COLOR		0xb607c
+#define DC9X00_DISP0_TE_WINDOW		0xb6094
+#define DC9X00_DISP0_TE_OPT		0xb609c
 #define DC9X00_DISP0_OUT_EN		0xb60b4
 #define DC9X00_BE_PANEL_OUT_MUX		0xd4004
 
@@ -482,7 +486,7 @@ static void dc9x00_cold_enable_display(struct malibu_dc9x00 *dc,
 	u32 vfp = mode->vsync_start - mode->vdisplay;
 	u32 vsw = mode->vsync_end - mode->vsync_start;
 	u32 vbp = mode->vtotal - mode->vsync_end;
-	u32 intr_en;
+	u32 intr_en, vrefresh, frame_us, vfp_us, te_wait, te_pol;
 	int ret;
 
 	/* De-isolate BE0 clock domain and pause shadow load during setup. */
@@ -507,7 +511,23 @@ static void dc9x00_cold_enable_display(struct malibu_dc9x00 *dc,
 	writel(mode->vdisplay, dc->regs + DC9X00_DISP0_VACTIVE);
 	writel(vbp, dc->regs + DC9X00_DISP0_VBP);
 	writel(vsw, dc->regs + DC9X00_DISP0_VSW);
-	writel(vfp, dc->regs + DC9X00_DISP0_CMD_VFP);
+	writel(vfp | DC9X00_DISP0_CMD_VFP_TE_EN, dc->regs + DC9X00_DISP0_CMD_VFP);
+
+	/* Configure command-mode external TE wait window (vs_drm display_set_mode). */
+	vrefresh = drm_mode_vrefresh(mode) ? : 120;
+	frame_us = 1000000U / vrefresh;
+	vfp_us = mode->vtotal ? (u32)div_u64((u64)vfp * 1000000ULL,
+					     (u64)mode->vtotal * vrefresh) : 0;
+	te_wait = (frame_us > vfp_us && mode->vdisplay) ?
+		  ((frame_us - vfp_us) * 99U) / mode->vdisplay : 0;
+	te_pol = readl(dc->regs + DC9X00_DISP0_TE_POL) &
+		 ~DC9X00_DISP0_TE_POL_MASK;
+	writel(te_pol, dc->regs + DC9X00_DISP0_TE_POL);
+	writel(0, dc->regs + DC9X00_DISP0_TE_MODE);
+	writel(((u32)mode->vdisplay << 16) | (te_wait & 0xffffU),
+	       dc->regs + DC9X00_DISP0_TE_WINDOW);
+	writel(0, dc->regs + DC9X00_DISP0_TE_OPT);
+
 	writel(mode->hdisplay, dc->regs + DC9X00_BE_PANEL_H);
 	writel(mode->vdisplay, dc->regs + DC9X00_BE_PANEL_V);
 
@@ -534,7 +554,6 @@ static void dc9x00_cold_enable_display(struct malibu_dc9x00 *dc,
 	       dc->regs + DC9X00_DISP0_SHADOW_EN);
 	writel(readl(dc->regs + DC9X00_DISP0_SHADOW_CTRL2) | BIT(0),
 	       dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
-	writel(DC9X00_BE_COMMIT_DISP0, dc->regs + DC9X00_BE_CONFIG_COMMIT);
 
 	writel(DC9X00_BE_STS0_CLEAR_MASK, dc->regs + DC9X00_BE_INTR_STS0);
 	intr_en = readl(dc->regs + DC9X00_BE_INTR_EN0) | DC9X00_BE_EN0_COLD;
@@ -565,15 +584,22 @@ static void dc9x00_flip_timeout(struct work_struct *work)
 
 static void dc9x00_restore_boot_fb(struct malibu_dc9x00 *dc)
 {
+	u32 shadow;
+
 	if (!dc->regs)
 		return;
 
+	shadow = readl(dc->regs + DC9X00_LAYER_SHADOW_EN0);
+	writel(shadow & ~DC9X00_LAYER_SHADOW_EN,
+	       dc->regs + DC9X00_LAYER_SHADOW_EN0);
 	writel(dc->boot_y_lo, dc->regs + DC9X00_LAYER_Y_ADDR_LO);
 	writel(dc->boot_y_hi, dc->regs + DC9X00_LAYER_Y_ADDR_HI);
 	writel(dc->boot_stride, dc->regs + DC9X00_LAYER_Y_STRIDE);
 	writel(dc->boot_size, dc->regs + DC9X00_LAYER_FB_SIZE);
 	writel(dc->boot_ctrl, dc->regs + DC9X00_LAYER_CTRL);
-	writel(DC9X00_BE_COMMIT_DISP0, dc->regs + DC9X00_BE_CONFIG_COMMIT);
+	writel(shadow | DC9X00_LAYER_SHADOW_EN,
+	       dc->regs + DC9X00_LAYER_SHADOW_EN0);
+	writel(DC9X00_BE_STS0_DISP0_FS, dc->regs + DC9X00_BE_INTR_STS0);
 	writel(1, dc->regs + DC9X00_DISP0_SW_SOF_TRIGGER);
 }
 
@@ -675,13 +701,12 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 	      DC9X00_FMT_ARGB8888 : DC9X00_FMT_XRGB8888;
 
 	spin_lock_irqsave(&dc->lock, flags);
-	shadow = readl(dc->regs + DC9X00_LAYER_SHADOW_CTRL);
-	writel(shadow | DC9X00_LAYER_SHADOW_EN,
-	       dc->regs + DC9X00_LAYER_SHADOW_CTRL);
+	/* Gate layer 0 shadow updates during register programming, then arm. */
+	shadow = readl(dc->regs + DC9X00_LAYER_SHADOW_EN0);
+	writel(shadow & ~DC9X00_LAYER_SHADOW_EN,
+	       dc->regs + DC9X00_LAYER_SHADOW_EN0);
 
 	if (dc->cold_init) {
-		writel(readl(dc->regs + DC9X00_LAYER_SHADOW_EN0) | BIT(0),
-		       dc->regs + DC9X00_LAYER_SHADOW_EN0);
 		writel(0, dc->regs + DC9X00_LAYER_U_ADDR_LO);
 		writel(0, dc->regs + DC9X00_LAYER_U_ADDR_HI);
 		writel(0, dc->regs + DC9X00_LAYER_V_ADDR_LO);
@@ -703,8 +728,10 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 	ctrl = readl(dc->regs + DC9X00_LAYER_CTRL) & DC9X00_LAYER_CTRL_PRESERVE;
 	ctrl |= DC9X00_LAYER_CTRL_EN | (fmt << DC9X00_LAYER_CTRL_FMT_SHIFT);
 	writel(ctrl, dc->regs + DC9X00_LAYER_CTRL);
+	writel(shadow | DC9X00_LAYER_SHADOW_EN,
+	       dc->regs + DC9X00_LAYER_SHADOW_EN0);
 
-	writel(DC9X00_BE_COMMIT_DISP0, dc->regs + DC9X00_BE_CONFIG_COMMIT);
+	writel(DC9X00_BE_STS0_DISP0_FS, dc->regs + DC9X00_BE_INTR_STS0);
 	if (dc->cold_init && !dc->output_started) {
 		u32 mux = readl(dc->regs + DC9X00_BE_PANEL_OUT_MUX);
 		unsigned int i;

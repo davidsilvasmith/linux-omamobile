@@ -93,13 +93,15 @@
 #define DSI2H_DSI_GENERAL_CFG		0x0200
 #define DSI2H_EOTP_TX_EN		BIT(0)
 #define DSI2H_BTA_EN			BIT(1)
-#define DSI2H_TEAR_EFFECT_EN		BIT(4)
 
 #define DSI2H_DSI_VCID_CFG		0x0204
 #define DSI2H_DSI_VID_TX_CFG		0x020c
 #define DSI2H_VID_MODE_TYPE_MASK	GENMASK(1, 0)
 #define DSI2H_LPDT_DISPLAY_CMD_EN	BIT(20)
 #define DSI2H_BTA_TO_CFG		0x0210
+#define DSI2H_TEAR_EFFECT_CFG		0x0214
+#define DSI2H_AUTO_TEAR_EN		BIT(0)
+#define DSI2H_AUTO_TEAR_BTA_DISABLE	BIT(1)
 #define DSI2H_CRI_LPDT_CMD_EN		0x0218
 
 /* CRI TX/RX & launch registers */
@@ -597,11 +599,12 @@ static void dw_mipi_dsi2h_program_timings(struct dw_mipi_dsi2h *dsi2h)
 		gen_cfg |= DSI2H_EOTP_TX_EN;
 	if (dsi2h->cfg.bta)
 		gen_cfg |= DSI2H_BTA_EN;
-	if (dsi2h->cfg.tear_effect)
-		gen_cfg |= DSI2H_TEAR_EFFECT_EN;
 	regmap_write(dsi2h->regmap, DSI2H_DSI_GENERAL_CFG, gen_cfg);
 	regmap_write(dsi2h->regmap, DSI2H_DSI_VCID_CFG, dsi2h->channel & 0x3);
 	regmap_write(dsi2h->regmap, DSI2H_BTA_TO_CFG, 1000);
+	regmap_write(dsi2h->regmap, DSI2H_TEAR_EFFECT_CFG,
+		     DSI2H_AUTO_TEAR_BTA_DISABLE |
+		     (dsi2h->cfg.tear_effect ? DSI2H_AUTO_TEAR_EN : 0));
 	regmap_write(dsi2h->regmap, DSI2H_CRI_LPDT_CMD_EN, 1);
 	regmap_update_bits(dsi2h->regmap, DSI2H_DSI_VID_TX_CFG,
 			   DSI2H_VID_MODE_TYPE_MASK,
@@ -707,7 +710,7 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 		dsi2h->phy_powered = true;
 	}
 
-	if (!dsi2h->cfg.is_cphy && (dsi2h->mode_flags & MIPI_DSI_MODE_VIDEO))
+	if (!dsi2h->cfg.is_cphy && !(dsi2h->mode_flags & MIPI_DSI_MODE_VIDEO))
 		dw_mipi_dsi2h_set_mode(dsi2h, 1);
 	dw_mipi_dsi2h_set_mode(dsi2h, dsi2h->cfg.mode_ctrl);
 	dw_mipi_dsi2h_exit_ulps(dsi2h);
