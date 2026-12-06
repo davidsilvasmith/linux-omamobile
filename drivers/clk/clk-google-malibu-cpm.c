@@ -343,6 +343,52 @@ int malibu_cpm_read_thermal(struct device *supplier, u8 service, u8 sensor_id,
 }
 EXPORT_SYMBOL_GPL(malibu_cpm_read_thermal);
 
+/**
+ * malibu_cpm_rtc_xfer - dispatch a DA9188 RTC operation via CPM
+ * @supplier: parent CPM device (google,malibu-cpm-io)
+ * @op: RTC operation selector
+ * @tm: RTC time payload for time read/set operations
+ * @alrm: RTC alarm payload for alarm read/set operations
+ * @enabled: alarm IRQ enable flag for alarm IRQ enable operations
+ *
+ * Returns -EPROBE_DEFER until the parent CPM driver is bound, and -EOPNOTSUPP
+ * until live Slot-B CPM RTC mailbox opcodes are verified on hardware.
+ */
+int malibu_cpm_rtc_xfer(struct device *supplier, enum malibu_cpm_rtc_op op,
+			struct rtc_time *tm, struct rtc_wkalrm *alrm,
+			unsigned int enabled)
+{
+	struct malibu_cpm *cpm;
+
+	if (!supplier)
+		return -EINVAL;
+
+	guard(device)(supplier);
+	if (supplier->driver != &malibu_cpm_driver.driver)
+		return -EPROBE_DEFER;
+
+	cpm = dev_get_drvdata(supplier);
+	if (!cpm)
+		return -EPROBE_DEFER;
+
+	switch (op) {
+	case MALIBU_CPM_RTC_READ_TIME:
+		return tm ? -EOPNOTSUPP : -EINVAL;
+	case MALIBU_CPM_RTC_SET_TIME:
+		return tm ? -EOPNOTSUPP : -EINVAL;
+	case MALIBU_CPM_RTC_READ_ALARM:
+		return alrm ? -EOPNOTSUPP : -EINVAL;
+	case MALIBU_CPM_RTC_SET_ALARM:
+		return alrm ? -EOPNOTSUPP : -EINVAL;
+	case MALIBU_CPM_RTC_ALARM_IRQ_ENABLE:
+		(void)enabled;
+		return -EOPNOTSUPP;
+	default:
+		return -EINVAL;
+	}
+}
+EXPORT_SYMBOL_GPL(malibu_cpm_rtc_xfer);
+
 struct malibu_cpm_usb2_rail {
 	struct regulator_desc desc;
 	u8 voltage_selector;

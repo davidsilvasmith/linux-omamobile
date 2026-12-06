@@ -11259,6 +11259,7 @@ F:	drivers/phy/samsung/phy-zumapro-ufs.c
 F:	drivers/pinctrl/pinctrl-google-malibu.c
 F:	drivers/pinctrl/pinctrl-google-malibu-hsios.c
 F:	drivers/pinctrl/pinctrl-google-malibu-lsioe.c
+F:	drivers/rtc/rtc-da9188.c
 F:	drivers/spmi/spmi-google-malibu.c
 F:	drivers/thermal/google/
 F:	drivers/thermal/samsung/gs101_acpm_tmu.c
