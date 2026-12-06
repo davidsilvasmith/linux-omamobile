@@ -38,6 +38,7 @@
 #define MALIBU_CPM_CLOCK_SERVICE	2
 #define MALIBU_CPM_RESET_SERVICE	4
 #define MALIBU_CPM_LPCM_DESTINATION	8
+#define MALIBU_CPM_AOSS_PG_AMB_DOMAIN	3
 #define MALIBU_CPM_HSION_DOMAIN		7
 #define MALIBU_CPM_HSIOS_DOMAIN		8
 #define MALIBU_CPM_LSIOE_DOMAIN		5
@@ -66,7 +67,7 @@
 #define MALIBU_MBFS_READ			0x70000000
 #define MALIBU_MBFS_WRITE		0x80000000
 #define MALIBU_MBFS_NAME_SIZE		16
-#define MALIBU_MBFS_DOMAIN_COUNT	(MALIBU_CPM_PD_DSI0 + 1)
+#define MALIBU_MBFS_DOMAIN_COUNT	(MALIBU_CPM_PD_AOSS_PG + 1)
 #define MALIBU_MBFS_NO_PARENT		-1
 #define MALIBU_MBFS_DISPLAY_WRAPPER_ID	0x08
 #define MALIBU_MBFS_DISPLAY_BE_ID	0x200
@@ -122,6 +123,8 @@ static const struct {
 	[MALIBU_CPM_RST_USB_TOP] = { MALIBU_CPM_HSION_DOMAIN, 7 },
 	[MALIBU_CPM_RST_I2C3] = { MALIBU_CPM_LSIOE_DOMAIN, 0x23 },
 	[MALIBU_CPM_RST_UFS_PHY] = { MALIBU_CPM_HSIOS_DOMAIN, 0 },
+	[MALIBU_CPM_RST_AOSS_SPI0] = { MALIBU_CPM_AOSS_PG_AMB_DOMAIN, 0x2e },
+	[MALIBU_CPM_RST_AOSS_SPI2] = { MALIBU_CPM_AOSS_PG_AMB_DOMAIN, 0x31 },
 };
 
 struct malibu_cpm_domain {
@@ -248,7 +251,8 @@ static int malibu_cpm_request(struct malibu_cpm *cpm, u8 destination, const u32 
 
 #define MALIBU_CPM_REGULATOR_DESTINATION	0x0a
 #define MALIBU_CPM_REGULATOR_TIMEOUT_MS	3000
-#define MALIBU_CPM_REGULATOR_REQUEST	0x01000000
+#define MALIBU_CPM_PMIC_SVC_REGULATOR	1
+#define MALIBU_CPM_PMIC_SVC_GPIO	3
 #define MALIBU_CPM_REGULATOR_STATUS	GENMASK(31, 24)
 #define MALIBU_CPM_RAIL_GET_ENABLED	1
 #define MALIBU_CPM_RAIL_SET_ENABLED	2
@@ -259,6 +263,8 @@ static int malibu_cpm_request(struct malibu_cpm *cpm, u8 destination, const u32 
 #define MALIBU_CPM_BUCK_13S		0x35
 #define MALIBU_CPM_LDO_1S		0x37
 #define MALIBU_CPM_LDO_24S		0x4e
+#define MALIBU_CPM_LDO_26S		0x50
+#define MALIBU_CPM_LDO_27S		0x51
 
 #define MALIBU_CPM_PMIC_WRITE		0x00020000
 #define MALIBU_CPM_UFS_VCC_CONTROL	0x1857
@@ -395,11 +401,12 @@ struct malibu_cpm_usb2_rail {
 	bool must_be_on;
 };
 
-static int malibu_cpm_rail_request(struct malibu_cpm *cpm, unsigned int id,
-				   unsigned int op, u32 argument, u32 *value)
+static int malibu_cpm_pmic_request(struct malibu_cpm *cpm, u8 service,
+				   unsigned int id, unsigned int op,
+				   u32 argument, u32 *value)
 {
 	const u32 payload[] = {
-		MALIBU_CPM_REGULATOR_REQUEST | (op << 16) | id, argument, 0,
+		((u32)service << 24) | (op << 16) | id, argument, 0,
 	};
 	u32 reply[3];
 	int ret;
@@ -416,6 +423,52 @@ static int malibu_cpm_rail_request(struct malibu_cpm *cpm, unsigned int id,
 		*value = reply[1];
 	return 0;
 }
+
+static int malibu_cpm_rail_request(struct malibu_cpm *cpm, unsigned int id,
+				   unsigned int op, u32 argument, u32 *value)
+{
+	return malibu_cpm_pmic_request(cpm, MALIBU_CPM_PMIC_SVC_REGULATOR, id,
+				       op, argument, value);
+}
+
+/**
+ * malibu_cpm_gpio_xfer - dispatch a DA9188 GPIO or vGPIO operation via CPM
+ * @supplier: parent CPM device (google,malibu-cpm-io)
+ * @op: GPIO operation selector
+ * @pin: physical (0..18) or virtual (19..49) DA9188 GPIO index
+ * @arg: operation argument (direction or output value)
+ * @reply: optional output word for read/direction operations
+ */
+int malibu_cpm_gpio_xfer(struct device *supplier, enum malibu_cpm_gpio_op op,
+			 u16 pin, u32 arg, u32 *reply)
+{
+	struct malibu_cpm *cpm;
+
+	if (!supplier)
+		return -EINVAL;
+
+	switch (op) {
+	case MALIBU_CPM_GPIO_GET_DIR:
+	case MALIBU_CPM_GPIO_SET_DIR:
+	case MALIBU_CPM_GPIO_GET_VAL:
+	case MALIBU_CPM_GPIO_SET_VAL:
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	guard(device)(supplier);
+	if (supplier->driver != &malibu_cpm_driver.driver)
+		return -EPROBE_DEFER;
+
+	cpm = dev_get_drvdata(supplier);
+	if (!cpm)
+		return -EPROBE_DEFER;
+
+	return malibu_cpm_pmic_request(cpm, MALIBU_CPM_PMIC_SVC_GPIO, pin, op,
+				       arg, reply);
+}
+EXPORT_SYMBOL_GPL(malibu_cpm_gpio_xfer);
 
 static int malibu_cpm_rail_state(struct malibu_cpm *cpm, unsigned int id)
 {
@@ -583,6 +636,46 @@ static int malibu_cpm_register_usb2_rails(struct malibu_cpm *cpm)
 	return 0;
 }
 
+static int malibu_cpm_register_rail_group(struct malibu_cpm *cpm,
+					  const char *node_name,
+					  const struct regulator_desc *descs,
+					  size_t count)
+{
+	const struct regulator_config config = {
+		.dev = cpm->dev,
+		.driver_data = cpm,
+	};
+	struct device_node *regulators __free(device_node) =
+		of_get_child_by_name(cpm->dev->of_node, node_name);
+	struct regulator_dev *rdev;
+	void *group;
+	size_t i;
+
+	if (!regulators || !of_device_is_available(regulators))
+		return 0;
+
+	for (i = 0; i < count; i++) {
+		struct device_node *node __free(device_node) =
+			of_get_child_by_name(regulators, descs[i].of_match);
+
+		if (!node || !of_device_is_available(node))
+			return -EINVAL;
+	}
+
+	group = devres_open_group(cpm->dev, NULL, GFP_KERNEL);
+	if (!group)
+		return -ENOMEM;
+	for (i = 0; i < count; i++) {
+		rdev = devm_regulator_register(cpm->dev, &descs[i], &config);
+		if (IS_ERR(rdev)) {
+			devres_release_group(cpm->dev, group);
+			return PTR_ERR(rdev);
+		}
+	}
+	devres_remove_group(cpm->dev, group);
+	return 0;
+}
+
 static int malibu_cpm_ufs_get_voltage_sel(struct regulator_dev *rdev)
 {
 	u32 selector;
@@ -666,39 +759,58 @@ static const struct regulator_desc malibu_cpm_ufs_rails[] = {
 
 static int malibu_cpm_register_ufs_rails(struct malibu_cpm *cpm)
 {
-	const struct regulator_config config = {
-		.dev = cpm->dev,
-		.driver_data = cpm,
-	};
-	struct device_node *regulators __free(device_node) =
-		of_get_child_by_name(cpm->dev->of_node, "ufs-regulators");
-	struct regulator_dev *rdev;
-	void *group;
-	unsigned int i;
+	return malibu_cpm_register_rail_group(cpm, "ufs-regulators",
+					      malibu_cpm_ufs_rails,
+					      ARRAY_SIZE(malibu_cpm_ufs_rails));
+}
 
-	if (!regulators || !of_device_is_available(regulators))
-		return 0;
+static int malibu_cpm_touch_rail_set_enabled(struct regulator_dev *rdev,
+					     bool enable)
+{
+	return malibu_cpm_rail_request(rdev_get_drvdata(rdev),
+				       rdev_get_id(rdev),
+				       MALIBU_CPM_RAIL_SET_ENABLED, enable,
+				       NULL);
+}
 
-	for (i = 0; i < ARRAY_SIZE(malibu_cpm_ufs_rails); i++) {
-		struct device_node *node __free(device_node) =
-			of_get_child_by_name(regulators, malibu_cpm_ufs_rails[i].of_match);
+static int malibu_cpm_touch_rail_enable(struct regulator_dev *rdev)
+{
+	return malibu_cpm_touch_rail_set_enabled(rdev, true);
+}
 
-		if (!node || !of_device_is_available(node))
-			return -EINVAL;
-	}
+static int malibu_cpm_touch_rail_disable(struct regulator_dev *rdev)
+{
+	return malibu_cpm_touch_rail_set_enabled(rdev, false);
+}
 
-	group = devres_open_group(cpm->dev, NULL, GFP_KERNEL);
-	if (!group)
-		return -ENOMEM;
-	for (i = 0; i < ARRAY_SIZE(malibu_cpm_ufs_rails); i++) {
-		rdev = devm_regulator_register(cpm->dev, &malibu_cpm_ufs_rails[i], &config);
-		if (IS_ERR(rdev)) {
-			devres_release_group(cpm->dev, group);
-			return PTR_ERR(rdev);
-		}
-	}
-	devres_remove_group(cpm->dev, group);
-	return 0;
+static const struct regulator_ops malibu_cpm_touch_rail_ops = {
+	.enable = malibu_cpm_touch_rail_enable,
+	.disable = malibu_cpm_touch_rail_disable,
+	.is_enabled = malibu_cpm_rail_is_enabled,
+};
+
+#define MALIBU_TOUCH_RAIL(_name, _match, _id, _uv) {		\
+	.name = (_name),					\
+	.of_match = (_match),					\
+	.regulators_node = "touch-regulators",			\
+	.id = (_id),						\
+	.type = REGULATOR_VOLTAGE,				\
+	.owner = THIS_MODULE,					\
+	.ops = &malibu_cpm_touch_rail_ops,			\
+	.n_voltages = 1,					\
+	.fixed_uV = (_uv),					\
+}
+
+static const struct regulator_desc malibu_cpm_touch_rails[] = {
+	MALIBU_TOUCH_RAIL("ldo_26s", "ldo-26s", MALIBU_CPM_LDO_26S, 3300000),
+	MALIBU_TOUCH_RAIL("ldo_27s", "ldo-27s", MALIBU_CPM_LDO_27S, 1800000),
+};
+
+static int malibu_cpm_register_touch_rails(struct malibu_cpm *cpm)
+{
+	return malibu_cpm_register_rail_group(cpm, "touch-regulators",
+					      malibu_cpm_touch_rails,
+					      ARRAY_SIZE(malibu_cpm_touch_rails));
 }
 
 static int malibu_cpm_lpcm_request(struct malibu_cpm *cpm, u32 command, u32 arg,
@@ -1175,6 +1287,9 @@ static int malibu_cpm_register_domains(struct malibu_cpm *cpm)
 			"DpuDsi0.v", MALIBU_MBFS_DISPLAY_DSI0_ID, MALIBU_CPM_PD_DPU_BE,
 			.lazy = true,
 		},
+		[MALIBU_CPM_PD_AOSS_PG] = {
+			"aoss_pg.v", 0x02, MALIBU_MBFS_NO_PARENT, .lazy = true,
+		},
 	};
 	struct device *dev = cpm->dev;
 	struct malibu_cpm_domains *provider;
@@ -1292,6 +1407,18 @@ static int malibu_cpm_register_clocks(struct malibu_cpm *cpm)
 		[MALIBU_CPM_CLK_DISPLAY_FE0] = {
 			"malibu-display-fe0", MALIBU_CPM_DISPLAY_DOMAIN,
 			MALIBU_CPM_DISPLAY_FE0_CLOCK,
+		},
+		[MALIBU_CPM_CLK_AOSS_SPI0] = {
+			"malibu-aoss-spi0", MALIBU_CPM_AOSS_PG_AMB_DOMAIN, 0x1c,
+		},
+		[MALIBU_CPM_CLK_AOSS_SPI0_APB] = {
+			"malibu-aoss-spi0-apb", MALIBU_CPM_AOSS_PG_AMB_DOMAIN, 0x0a,
+		},
+		[MALIBU_CPM_CLK_AOSS_SPI2] = {
+			"malibu-aoss-spi2", MALIBU_CPM_AOSS_PG_AMB_DOMAIN, 0x1f,
+		},
+		[MALIBU_CPM_CLK_AOSS_SPI2_APB] = {
+			"malibu-aoss-spi2-apb", MALIBU_CPM_AOSS_PG_AMB_DOMAIN, 0x0d,
 		},
 	};
 	struct clk_hw_onecell_data *clocks;
@@ -1416,6 +1543,9 @@ static int malibu_cpm_probe(struct platform_device *pdev)
 	ret = malibu_cpm_register_ufs_rails(cpm);
 	if (ret)
 		dev_warn(dev, "UFS regulator service unavailable: %pe\n", ERR_PTR(ret));
+	ret = malibu_cpm_register_touch_rails(cpm);
+	if (ret)
+		dev_warn(dev, "Touch regulator service unavailable: %pe\n", ERR_PTR(ret));
 	platform_set_drvdata(pdev, cpm);
 	ret = devm_of_platform_populate(dev);
 	if (ret)
