@@ -172,6 +172,12 @@
 #define DC9X00_DISP0_PAT_MODE		0xbc06c
 #define DC9X00_DISP0_PAT_COLOR_BASE	0xbc070
 
+/* DPU GPCSR block (optional reg resource 1, 0x0f790000) */
+#define DC9X00_GPCSR_BE_IDLE_REQ	0x107c
+#define DC9X00_GPCSR_BE_IDLE_REQ_VAL	0x01000002U
+#define DC9X00_GPCSR_BE_IDLE_STS	0x1084
+#define DC9X00_GPCSR_BE_BUSY_BIT	BIT(14)
+
 /* DSC encoder 0 */
 #define DC9X00_DSC0_CTRL0		0xf9000
 #define DC9X00_DSC0_CTRL1		0xf9100
@@ -237,6 +243,7 @@ struct malibu_dc9x00 {
 	struct drm_device drm;
 	struct device *dev;
 	void __iomem *regs;
+	void __iomem *gpcsr;
 
 	struct drm_plane plane;
 	struct drm_crtc crtc;
@@ -973,6 +980,24 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 	spin_unlock_irqrestore(&dc->lock, flags);
 }
 
+static void dc9x00_wait_be_idle(struct malibu_dc9x00 *dc)
+{
+	u32 val;
+	int ret;
+
+	if (!dc->gpcsr)
+		return;
+
+	writel(DC9X00_GPCSR_BE_IDLE_REQ_VAL,
+	       dc->gpcsr + DC9X00_GPCSR_BE_IDLE_REQ);
+	ret = readl_poll_timeout(dc->gpcsr + DC9X00_GPCSR_BE_IDLE_STS, val,
+				 !(val & DC9X00_GPCSR_BE_BUSY_BIT),
+				 50, 100000);
+	if (ret)
+		dev_warn(dc->dev, "DC9x00 BE idle timeout (gpcsr_1084=0x%08x)\n",
+			 val);
+}
+
 static void dc9x00_wait_idle(struct malibu_dc9x00 *dc)
 {
 	u32 val;
@@ -1109,6 +1134,7 @@ static void dc9x00_crtc_atomic_disable(struct drm_crtc *crtc,
 		u32 ctrl2;
 
 		dc9x00_wait_idle(dc);
+		dc9x00_wait_be_idle(dc);
 		spin_lock_irqsave(&dc->lock, flags);
 		writel(readl(dc->regs + DC9X00_DISP0_CMD_VFP) &
 		       ~DC9X00_DISP0_CMD_VFP_TE_EN,
@@ -1333,6 +1359,7 @@ static int malibu_dc9x00_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct malibu_dc9x00 *dc;
 	struct clk *clk;
+	struct resource *res;
 	unsigned long irq_flags = 0;
 	int ret;
 
@@ -1370,6 +1397,13 @@ static int malibu_dc9x00_probe(struct platform_device *pdev)
 	dc->regs = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(dc->regs))
 		return PTR_ERR(dc->regs);
+
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 1);
+	if (res) {
+		dc->gpcsr = devm_ioremap_resource(dev, res);
+		if (IS_ERR(dc->gpcsr))
+			return PTR_ERR(dc->gpcsr);
+	}
 
 	if (dev->pm_domain) {
 		ret = devm_pm_runtime_enable(dev);
