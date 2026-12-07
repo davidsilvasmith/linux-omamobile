@@ -837,17 +837,29 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 		return;
 	}
 
+	if (dsi2h->phy && dsi2h->phy_powered) {
+		/*
+		 * post_atomic_disable() keeps PHY/clocks alive when CORE/IPI
+		 * stayed busy; avoid slamming PWR_UP=0/SOFT_RESET=0 mid-traffic
+		 * and simply re-enter target mode cleanly.
+		 */
+		dw_mipi_dsi2h_set_mode(dsi2h, 1);
+		dw_mipi_dsi2h_set_mode(dsi2h, dw_mipi_dsi2h_target_mode(dsi2h));
+		dw_mipi_dsi2h_exit_ulps(dsi2h);
+		regmap_read(dsi2h->regmap, DSI2H_CORE_STATUS, &core_sts);
+		regmap_read(dsi2h->regmap, DSI2H_PHY_STATUS, &phy_sts);
+		dev_info(dsi2h->dev,
+			 "DSI2H re-enabled with held PHY (mode=%u sts=0x%08x psts=0x%08x)\n",
+			 dw_mipi_dsi2h_target_mode(dsi2h), core_sts, phy_sts);
+		return;
+	}
+
 	regmap_field_update_bits_base(dsi2h->fld_pwr_up, 1, 0,
 				      NULL, false, false);
 	regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET, 0);
 	usleep_range(10, 20);
 	regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET,
 		     DSI2H_SYS_RSTN | DSI2H_PHY_RSTN | DSI2H_IPI_RSTN);
-	if (dsi2h->phy && dsi2h->phy_powered) {
-		phy_power_off(dsi2h->phy);
-		phy_exit(dsi2h->phy);
-		dsi2h->phy_powered = false;
-	}
 	dw_mipi_dsi2h_program_timings(dsi2h);
 
 	ret = dw_mipi_dsi2h_prepare_phy(dsi2h);
