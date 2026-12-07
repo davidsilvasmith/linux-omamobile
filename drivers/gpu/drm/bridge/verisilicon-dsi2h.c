@@ -925,6 +925,8 @@ static void dw_mipi_dsi2h_bridge_post_atomic_disable(struct drm_bridge *bridge,
 	int ret = 0;
 
 	guard(mutex)(&dsi2h->lock);
+	dev_info(dsi2h->dev, "DSI2H post_atomic_disable enter (handoff=%d phy=%d)\n",
+		 dsi2h->handoff_active, dsi2h->phy_powered);
 
 	if (!dsi2h->handoff_active) {
 		ret = regmap_read_poll_timeout(dsi2h->regmap, DSI2H_CORE_STATUS,
@@ -975,6 +977,7 @@ static void dw_mipi_dsi2h_bridge_post_atomic_disable(struct drm_bridge *bridge,
 	}
 
 	dw_mipi_dsi2h_release_clks_pm(dsi2h);
+	dev_info(dsi2h->dev, "DSI2H post_atomic_disable exit\n");
 }
 
 static void dw_mipi_dsi2h_bridge_mode_set(struct drm_bridge *bridge,
