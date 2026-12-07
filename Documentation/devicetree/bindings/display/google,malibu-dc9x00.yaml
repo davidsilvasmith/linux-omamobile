@@ -42,7 +42,7 @@ properties:
 
   power-domains:
     minItems: 1
-    maxItems: 2
+    maxItems: 4
 
   clocks:
     minItems: 2

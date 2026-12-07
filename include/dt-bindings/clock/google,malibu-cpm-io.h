@@ -44,5 +44,6 @@
 #define MALIBU_CPM_PD_DSI0		10
 #define MALIBU_CPM_PD_DPU_FE0		11
 #define MALIBU_CPM_PD_DPU_FE1		12
+#define MALIBU_CPM_PD_DSI1		13
 
 #endif
