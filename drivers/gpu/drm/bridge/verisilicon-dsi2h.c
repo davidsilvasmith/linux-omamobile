@@ -935,21 +935,6 @@ static void dw_mipi_dsi2h_bridge_post_atomic_disable(struct drm_bridge *bridge,
 							DSI2H_IPI_BUSY |
 							DSI2H_CRI_BUSY)),
 					       DSI2H_CRI_POLL_US, 25000);
-		if (ret) {
-			regmap_field_update_bits_base(dsi2h->fld_pwr_up, 1, 0,
-						      NULL, false, false);
-			regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET, 0);
-			usleep_range(10, 20);
-			regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET,
-				     DSI2H_SYS_RSTN | DSI2H_PHY_RSTN |
-				     DSI2H_IPI_RSTN);
-			ret = regmap_read_poll_timeout(dsi2h->regmap,
-						       DSI2H_CORE_STATUS, sts,
-						       !(sts & (DSI2H_CORE_BUSY |
-								DSI2H_IPI_BUSY |
-								DSI2H_CRI_BUSY)),
-						       DSI2H_CRI_POLL_US, 5000);
-		}
 		if (ret)
 			dev_warn(dsi2h->dev,
 				 "DSI2H core still busy before power-down (sts=0x%08x)\n",
