@@ -84,7 +84,10 @@
 #define DC9X00_LAYER_CTRL_FMT_SHIFT	24
 #define DC9X00_SWIZZLE_NONE		0U
 #define DC9X00_LAYER_STD_BLD		0x18094
-#define DC9X00_LAYER_DMA_SRAM_SIZE	0x18290
+#define DC9X00_LAYER_DMA_SRAM_ID	0x18098
+#define DC9X00_LAYER_DMA_SRAM_SIZE	0x1809c
+#define DC9X00_LAYER_ROI_X_INIT		0x18280
+#define DC9X00_LAYER_ROI_Y_INIT		0x18284
 #define DC9X00_LAYER_DST_POS		0x1829c
 #define DC9X00_LAYER_DST_SIZE		0x182a0
 #define DC9X00_LAYER_IDLE_STS0		0x18a54
@@ -938,12 +941,18 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 	}
 
 	if (dc->cold_init && !dc->output_started) {
-		u32 bld0;
+		u32 bld0, dma_sram_size;
 
 		dc9x00_set_disp0_shadow(dc, false);
 		writel(0, dc->regs + DC9X00_DISP0_PAT_EN);
 		writel(0x7fU, dc->regs + DC9X00_LAYER_AXI_BURST);
-		writel(0U, dc->regs + DC9X00_LAYER_DMA_SRAM_SIZE);
+		dma_sram_size = round_up(max_t(u32, fb->pitches[0] * 4U,
+					       0x10000U),
+					 0x10000U);
+		writel(1U, dc->regs + DC9X00_LAYER_DMA_SRAM_ID);
+		writel(dma_sram_size, dc->regs + DC9X00_LAYER_DMA_SRAM_SIZE);
+		writel(0U, dc->regs + DC9X00_LAYER_ROI_X_INIT);
+		writel(0U, dc->regs + DC9X00_LAYER_ROI_Y_INIT);
 		writel(0, dc->regs + DC9X00_LAYER_U_ADDR_LO);
 		writel(0, dc->regs + DC9X00_LAYER_U_ADDR_HI);
 		writel(0, dc->regs + DC9X00_LAYER_V_ADDR_LO);
@@ -1043,6 +1052,7 @@ static void dc9x00_plane_atomic_disable(struct drm_plane *plane,
 		       dc->regs + DC9X00_LAYER_SHADOW_EN0);
 		if (dc->output_started) {
 			writel(0, dc->regs + DC9X00_DISP0_OUTPUT_START);
+			writel(0, dc->regs + DC9X00_DISP0_SW_SOF_TRIGGER);
 			dc->output_started = false;
 		}
 	} else {
@@ -1133,6 +1143,7 @@ static void dc9x00_crtc_atomic_disable(struct drm_crtc *crtc,
 		writel(0, dc->regs + DC9X00_DISP0_PAT_EN);
 		if (dc->output_started) {
 			writel(0, dc->regs + DC9X00_DISP0_OUTPUT_START);
+			writel(0, dc->regs + DC9X00_DISP0_SW_SOF_TRIGGER);
 			dc->output_started = false;
 		}
 		dc->display_enabled = false;
@@ -1148,10 +1159,10 @@ static void dc9x00_crtc_atomic_disable(struct drm_crtc *crtc,
 		writel(readl(dc->regs + DC9X00_DISP0_CMD_VFP) &
 		       ~DC9X00_DISP0_CMD_VFP_TE_EN,
 		       dc->regs + DC9X00_DISP0_CMD_VFP);
-		writel(0, dc->regs + DC9X00_DISP0_OUT_EN);
 		ctrl2 = readl(dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
 		writel(ctrl2 | DC9X00_DISP0_HARD_RESET,
 		       dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
+		writel(0, dc->regs + DC9X00_DISP0_OUT_EN);
 		writel(readl(dc->regs + DC9X00_BE_PANEL_OUT_MUX) & ~0x7U,
 		       dc->regs + DC9X00_BE_PANEL_OUT_MUX);
 		writel(dc->boot_intr_en, dc->regs + DC9X00_BE_INTR_EN0);
