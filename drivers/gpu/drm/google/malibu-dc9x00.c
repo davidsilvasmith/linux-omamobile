@@ -115,10 +115,14 @@
 #define DC9X00_BE_STS0_DISP0_VB		BIT(25)
 #define DC9X00_BE_STS0_CLEAR_MASK	0xffff1fffU
 #define DC9X00_BE_INTR_STS1		0x8001c
-#define DC9X00_BE_OUT_MUX		0x8006c
+#define DC9X00_BE_QOS_VALUE		0x8006c
 #define DC9X00_BE_CLK_ISO		0x80248
 #define DC9X00_BE_LAYER0_CFG0		0x88000
+#define DC9X00_BE_LAYER0_CFG0_PRESERVE	0xf000d800U
+#define DC9X00_BE_LAYER0_CFG0_BLEND_EN	BIT(13)
+#define DC9X00_BE_LAYER0_CFG0_INIT	0x03b204ccU
 #define DC9X00_BE_LAYER0_ALPHA		0x88004
+#define DC9X00_BE_LAYER0_CFG2		0x88008
 #define DC9X00_BE_LAYER0_CFG3		0x8800c
 #define DC9X00_BE_LAYER0_CFG4		0x88010
 #define DC9X00_BE_BLD0_W		0x88294
@@ -159,9 +163,9 @@
 #define DC9X00_DISP0_BPC		0xb6064
 #define DC9X00_DISP0_SHADOW_CTRL2	0xb606c
 #define DC9X00_DISP0_HARD_RESET		BIT(1)
-#define DC9X00_DISP0_BLD_SIZE		0xb6070
-#define DC9X00_DISP0_BLD_H2		0xb6074
-#define DC9X00_DISP0_BG_COLOR		0xb607c
+#define DC9X00_DISP0_QOS_TH0		0xb6070
+#define DC9X00_DISP0_QOS_TH1		0xb6074
+#define DC9X00_DISP0_URGENT_TH0		0xb607c
 #define DC9X00_DISP0_TE_WINDOW		0xb6094
 #define DC9X00_DISP0_TE_OPT		0xb609c
 #define DC9X00_DISP0_OUT_EN		0xb60b4
@@ -667,14 +671,11 @@ static void dc9x00_cold_enable_display(struct malibu_dc9x00 *dc,
 	       dc->regs + DC9X00_DISP0_TE_WINDOW);
 	writel(0, dc->regs + DC9X00_DISP0_TE_OPT);
 
-	/* Blender 0 size & output mux (display 0 -> output 0). */
+	/* Blender 0 size (FE blender + DISP0 input size). */
 	writel(mode->hdisplay, dc->regs + DC9X00_BE_BLD0_W);
 	writel(mode->vdisplay, dc->regs + DC9X00_BE_BLD0_H);
 	writel(mode->hdisplay, dc->regs + DC9X00_DISP0_BLD_W);
 	writel(mode->vdisplay, dc->regs + DC9X00_DISP0_BLD_H);
-	writel(mode->hdisplay, dc->regs + DC9X00_DISP0_BLD_SIZE);
-	writel(mode->vdisplay, dc->regs + DC9X00_DISP0_BLD_H2);
-	writel(0, dc->regs + DC9X00_BE_OUT_MUX);
 
 	if (test_pattern) {
 		writel(1, dc->regs + DC9X00_DISP0_PAT_EN);
@@ -704,7 +705,7 @@ static void dc9x00_flip_timeout(struct work_struct *work)
 	spin_lock_irqsave(&dc->lock, flags);
 	if (dc->flip_pending) {
 		dev_warn_ratelimited(dc->dev,
-				     "flip timed out waiting for vblank (sts0=0x%08x sts1=0x%08x fe0=0x%08x dsc=0x%08x/%08x/%08x/%08x dsc_c=%08x/%08x out=0x%08x en=0x%08x disp=%ux%u out_bld=%ux%u fmt=0x%x sh=%x/%x/%x mux=0x%08x/%08x/lmux=%x/%x bld=%08x/%ux%u fe=%08x/%08x/%08x irqs=%llu fs=%llu fd=%llu ur=%llu)\n",
+				     "flip timed out waiting for vblank (sts0=0x%08x sts1=0x%08x fe0=0x%08x dsc=0x%08x/%08x/%08x/%08x dsc_c=%08x/%08x out=0x%08x en=0x%08x disp=%ux%u qos=%x/%x fmt=0x%x sh=%x/%x/%x be_qos=0x%08x mux=0x%08x lmux=%x/%x bld=%08x/%ux%u fe=%08x/%08x/%08x irqs=%llu fs=%llu fd=%llu ur=%llu)\n",
 				     readl(dc->regs + DC9X00_BE_INTR_STS0),
 				     readl(dc->regs + DC9X00_BE_INTR_STS1),
 				     readl(dc->regs + 0x0f0),
@@ -718,13 +719,13 @@ static void dc9x00_flip_timeout(struct work_struct *work)
 				     readl(dc->regs + DC9X00_DISP0_OUT_EN),
 				     readl(dc->regs + DC9X00_DISP0_HACTIVE),
 				     readl(dc->regs + DC9X00_DISP0_VACTIVE),
-				     readl(dc->regs + DC9X00_DISP0_BLD_SIZE),
-				     readl(dc->regs + DC9X00_DISP0_BLD_H2),
+				     readl(dc->regs + DC9X00_DISP0_QOS_TH0),
+				     readl(dc->regs + DC9X00_DISP0_QOS_TH1),
 				     readl(dc->regs + DC9X00_DISP0_OUT_FMT),
 				     readl(dc->regs + DC9X00_DISP0_SHADOW_EN),
 				     readl(dc->regs + DC9X00_DISP0_SHADOW_EN2),
 				     readl(dc->regs + DC9X00_DISP0_SHADOW_CTRL2),
-				     readl(dc->regs + DC9X00_BE_OUT_MUX),
+				     readl(dc->regs + DC9X00_BE_QOS_VALUE),
 				     readl(dc->regs + DC9X00_BE_PANEL_OUT_MUX),
 				     readl(dc->regs + DC9X00_LAYER0_OUT_MUX),
 				     readl(dc->regs + DC9X00_BE_LAYER0_OUT_MUX),
@@ -956,8 +957,12 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 		writel(0, dc->regs + DC9X00_BE_LAYER0_OUT_MUX);
 
 		writel(0x3ffU, dc->regs + DC9X00_BE_LAYER0_ALPHA);
-		bld0 = readl(dc->regs + DC9X00_BE_LAYER0_CFG0) & 0xf0000000U;
-		writel(bld0 | 0x03b204ccU, dc->regs + DC9X00_BE_LAYER0_CFG0);
+		writel(0x3ffU, dc->regs + DC9X00_BE_LAYER0_CFG2);
+		bld0 = readl(dc->regs + DC9X00_BE_LAYER0_CFG0) &
+		       DC9X00_BE_LAYER0_CFG0_PRESERVE;
+		writel(bld0 | DC9X00_BE_LAYER0_CFG0_BLEND_EN |
+		       DC9X00_BE_LAYER0_CFG0_INIT,
+		       dc->regs + DC9X00_BE_LAYER0_CFG0);
 		writel(0x3ffU, dc->regs + DC9X00_BE_LAYER0_CFG3);
 		writel(0x3ffU, dc->regs + DC9X00_BE_LAYER0_CFG4);
 	}
