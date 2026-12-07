@@ -1495,14 +1495,8 @@ static int malibu_dc9x00_probe(struct platform_device *pdev)
 
 	if (!of_reserved_mem_region_to_resource_byname(dev->of_node,
 						       "boot-framebuffer",
-						       &dc->boot_fb))
+						       &dc->boot_fb)) {
 		dc->has_boot_fb = true;
-
-	ret = dc9x00_kms_init(dc);
-	if (ret)
-		goto err_irqs;
-
-	if (dc->has_boot_fb) {
 		ret = aperture_remove_conflicting_devices(dc->boot_fb.start,
 							  resource_size(&dc->boot_fb),
 							  dc9x00_drm_driver.name);
@@ -1514,6 +1508,10 @@ static int malibu_dc9x00_probe(struct platform_device *pdev)
 		if (ret)
 			goto err_irqs;
 	}
+
+	ret = dc9x00_kms_init(dc);
+	if (ret)
+		goto err_irqs;
 
 	dc->kms = true;
 	ret = drm_dev_register(&dc->drm, 0);
