@@ -65,6 +65,7 @@
 
 /* FE layer 0 (offsets from DC9x00 base 0x0f600000) */
 #define DC9X00_LAYER_SHADOW_EN0		0x18000
+#define DC9X00_LAYER_AXI_BURST		0x18020
 #define DC9X00_LAYER_Y_ADDR_LO		0x1802c
 #define DC9X00_LAYER_Y_ADDR_HI		0x18030
 #define DC9X00_LAYER_U_ADDR_LO		0x18034
@@ -80,8 +81,9 @@
 #define DC9X00_LAYER_CTRL_EN		BIT(0)
 #define DC9X00_LAYER_CTRL_SWIZZLE_SHIFT	12
 #define DC9X00_LAYER_CTRL_FMT_SHIFT	24
-#define DC9X00_SWIZZLE_BGRA		3U
+#define DC9X00_SWIZZLE_NONE		0U
 #define DC9X00_LAYER_STD_BLD		0x18094
+#define DC9X00_LAYER_DMA_SRAM_SIZE	0x18290
 #define DC9X00_LAYER_DST_POS		0x1829c
 #define DC9X00_LAYER_DST_SIZE		0x182a0
 #define DC9X00_LAYER_SHADOW_EN		BIT(0)
@@ -844,6 +846,27 @@ static int dc9x00_plane_atomic_check(struct drm_plane *plane,
 						   false, false);
 }
 
+static void dc9x00_start_disp0_locked(struct malibu_dc9x00 *dc)
+{
+	if (dc->cold_init && !dc->output_started) {
+		u32 mux = readl(dc->regs + DC9X00_BE_PANEL_OUT_MUX);
+		unsigned int i;
+
+		for (i = 1; i < 4; i++) {
+			u32 shift = i * 4;
+
+			if (((mux >> shift) & 0x7U) == 1U)
+				mux &= ~(0x7U << shift);
+		}
+		mux = (mux & ~0x7U) | 1U;
+		writel(mux, dc->regs + DC9X00_BE_PANEL_OUT_MUX);
+		writel(1, dc->regs + DC9X00_DISP0_OUTPUT_START);
+		dc->output_started = true;
+	}
+	writel(1, dc->regs + DC9X00_DISP0_SW_SOF_TRIGGER);
+	dc->flip_pending = true;
+}
+
 static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 				       struct drm_atomic_commit *state)
 {
@@ -873,16 +896,35 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 	      DC9X00_FMT_ARGB8888 : DC9X00_FMT_XRGB8888;
 
 	spin_lock_irqsave(&dc->lock, flags);
-	/* Gate layer 0 and DISP0 shadow updates during register programming. */
+	/* Gate layer 0 shadow updates during register programming. */
 	shadow = readl(dc->regs + DC9X00_LAYER_SHADOW_EN0);
 	writel(shadow & ~DC9X00_LAYER_SHADOW_EN,
 	       dc->regs + DC9X00_LAYER_SHADOW_EN0);
-	if (dc->cold_init)
-		dc9x00_set_disp0_shadow(dc, false);
 
-	if (dc->cold_init) {
+	if (dc->cold_init && test_pattern) {
+		/*
+		 * Keep test_pattern=1 strictly BE0-only: leave Layer 0 DMA
+		 * disabled and do not program FE0 addresses, strides, or muxes.
+		 */
+		ctrl = readl(dc->regs + DC9X00_LAYER_CTRL) &
+		       DC9X00_LAYER_CTRL_PRESERVE;
+		writel(ctrl, dc->regs + DC9X00_LAYER_CTRL);
+		writel(shadow | DC9X00_LAYER_SHADOW_EN,
+		       dc->regs + DC9X00_LAYER_SHADOW_EN0);
+		writel(DC9X00_BE_STS0_DISP0_FS | DC9X00_BE_STS0_DISP0_FD,
+		       dc->regs + DC9X00_BE_INTR_STS0);
+		dc9x00_start_disp0_locked(dc);
+		spin_unlock_irqrestore(&dc->lock, flags);
+		return;
+	}
+
+	if (dc->cold_init && !dc->output_started) {
 		u32 bld0;
 
+		dc9x00_set_disp0_shadow(dc, false);
+		writel(0, dc->regs + DC9X00_DISP0_PAT_EN);
+		writel(0x7fU, dc->regs + DC9X00_LAYER_AXI_BURST);
+		writel(0U, dc->regs + DC9X00_LAYER_DMA_SRAM_SIZE);
 		writel(0, dc->regs + DC9X00_LAYER_U_ADDR_LO);
 		writel(0, dc->regs + DC9X00_LAYER_U_ADDR_HI);
 		writel(0, dc->regs + DC9X00_LAYER_V_ADDR_LO);
@@ -909,9 +951,8 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 	writel((dc->height << 16) | dc->width, dc->regs + DC9X00_LAYER_FB_SIZE);
 
 	ctrl = readl(dc->regs + DC9X00_LAYER_CTRL) & DC9X00_LAYER_CTRL_PRESERVE;
-	if (!test_pattern)
-		ctrl |= DC9X00_LAYER_CTRL_EN;
-	ctrl |= (DC9X00_SWIZZLE_BGRA << DC9X00_LAYER_CTRL_SWIZZLE_SHIFT) |
+	ctrl |= DC9X00_LAYER_CTRL_EN |
+		(DC9X00_SWIZZLE_NONE << DC9X00_LAYER_CTRL_SWIZZLE_SHIFT) |
 		(fmt << DC9X00_LAYER_CTRL_FMT_SHIFT);
 	writel(ctrl, dc->regs + DC9X00_LAYER_CTRL);
 	writel(shadow | DC9X00_LAYER_SHADOW_EN,
@@ -920,25 +961,9 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 	writel(DC9X00_BE_STS0_DISP0_FS | DC9X00_BE_STS0_DISP0_FD,
 	       dc->regs + DC9X00_BE_INTR_STS0);
 	/* Arm DISP0/BE0 shadow registers before starting output or SOF trigger. */
-	if (dc->cold_init)
+	if (dc->cold_init && !dc->output_started)
 		dc9x00_set_disp0_shadow(dc, true);
-	if (dc->cold_init && !dc->output_started) {
-		u32 mux = readl(dc->regs + DC9X00_BE_PANEL_OUT_MUX);
-		unsigned int i;
-
-		for (i = 1; i < 4; i++) {
-			u32 shift = i * 4;
-
-			if (((mux >> shift) & 0x7U) == 1U)
-				mux &= ~(0x7U << shift);
-		}
-		mux = (mux & ~0x7U) | 1U;
-		writel(mux, dc->regs + DC9X00_BE_PANEL_OUT_MUX);
-		writel(1, dc->regs + DC9X00_DISP0_OUTPUT_START);
-		dc->output_started = true;
-	}
-	writel(1, dc->regs + DC9X00_DISP0_SW_SOF_TRIGGER);
-	dc->flip_pending = true;
+	dc9x00_start_disp0_locked(dc);
 	spin_unlock_irqrestore(&dc->lock, flags);
 }
 
