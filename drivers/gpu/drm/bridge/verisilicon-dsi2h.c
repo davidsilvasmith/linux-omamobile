@@ -100,12 +100,19 @@
 #define DSI2H_BTA_EN			BIT(1)
 
 #define DSI2H_DSI_VCID_CFG		0x0204
+#define DSI2H_DSI_SCRAMBLING_CFG	0x0208
 #define DSI2H_DSI_VID_TX_CFG		0x020c
 #define DSI2H_VID_MODE_TYPE_MASK	GENMASK(1, 0)
+#define DSI2H_BLK_HSA_HS_EN		BIT(4)
+#define DSI2H_BLK_HBP_HS_EN		BIT(5)
+#define DSI2H_BLK_HFP_HS_EN		BIT(6)
+#define DSI2H_BLK_VSA_HS_EN		BIT(12)
+#define DSI2H_BLK_VBP_HS_EN		BIT(13)
+#define DSI2H_BLK_VFP_HS_EN		BIT(14)
 #define DSI2H_BTA_TO_CFG		0x0210
 #define DSI2H_TEAR_EFFECT_CFG		0x0214
-#define DSI2H_AUTO_TEAR_EN		BIT(0)
-#define DSI2H_AUTO_TEAR_BTA_DISABLE	BIT(1)
+#define DSI2H_AUTO_TEAR_BTA_DISABLE	BIT(0)
+#define DSI2H_TE_TYPE_HW		BIT(1)
 #define DSI2H_CRI_LPDT_CMD_EN		0x0218
 #define DSI2H_PRI_TX_TRIG		0x01c0
 #define DSI2H_PRI_TX_CFG		0x01cc
@@ -154,6 +161,7 @@ struct dw_dsi2h_link_cfg {
 	u32 eotp;
 	u32 bta;
 	u32 tear_effect;
+	u32 hs_en[6];
 	u32 vid_mode_type;
 	u32 mode_ctrl;
 	u32 auto_calc_en;
@@ -227,6 +235,12 @@ static void dw_dsi2h_import_device_config(struct dw_mipi_dsi2h *dsi2h)
 	cfg->eotp = 1;
 	cfg->bta = 1;
 	cfg->tear_effect = 1;
+	cfg->hs_en[0] = 1; /* blk_vfp_hs_en */
+	cfg->hs_en[1] = 1; /* blk_vbp_hs_en */
+	cfg->hs_en[2] = 1; /* blk_vsa_hs_en */
+	cfg->hs_en[3] = 0; /* blk_hfp_hs_en */
+	cfg->hs_en[4] = 1; /* blk_hbp_hs_en */
+	cfg->hs_en[5] = 1; /* blk_hsa_hs_en */
 	cfg->vid_mode_type = 2;
 	cfg->mode_ctrl = 3;
 	cfg->auto_calc_en = 1;
@@ -246,6 +260,8 @@ static void dw_dsi2h_import_device_config(struct dw_mipi_dsi2h *dsi2h)
 	of_property_read_u32(np, "eotp", &cfg->eotp);
 	of_property_read_u32(np, "bta", &cfg->bta);
 	of_property_read_u32(np, "tear_effect", &cfg->tear_effect);
+	of_property_read_u32_array(np, "hs_en", cfg->hs_en,
+				   ARRAY_SIZE(cfg->hs_en));
 	of_property_read_u32(np, "vid_mode_type", &cfg->vid_mode_type);
 	of_property_read_u32(np, "mode_ctrl", &cfg->mode_ctrl);
 	of_property_read_u32(np, "auto_calc_en", &cfg->auto_calc_en);
@@ -625,7 +641,7 @@ static void dw_mipi_dsi2h_program_timings(struct dw_mipi_dsi2h *dsi2h)
 	const struct drm_display_mode *mode = &dsi2h->mode;
 	bool cmd_mode = !(dsi2h->mode_flags & MIPI_DSI_MODE_VIDEO);
 	u32 txbyte_khz, ratio_q16, div_raw, lptx_div, clk_cfg;
-	u32 gen_cfg = 0, ipi_fmt;
+	u32 gen_cfg = 0, vid_tx_cfg = 0, ipi_fmt;
 
 	regmap_write(dsi2h->regmap, DSI2H_TIMEOUT_HSTX_CFG, 0);
 	regmap_write(dsi2h->regmap, DSI2H_TIMEOUT_HSRD_CFG, 0xffff);
@@ -700,15 +716,27 @@ static void dw_mipi_dsi2h_program_timings(struct dw_mipi_dsi2h *dsi2h)
 		gen_cfg |= DSI2H_BTA_EN;
 	regmap_write(dsi2h->regmap, DSI2H_DSI_GENERAL_CFG, gen_cfg);
 	regmap_write(dsi2h->regmap, DSI2H_DSI_VCID_CFG, dsi2h->channel & 0x3);
+	regmap_write(dsi2h->regmap, DSI2H_DSI_SCRAMBLING_CFG, 0);
 	regmap_write(dsi2h->regmap, DSI2H_BTA_TO_CFG, 1000);
 	regmap_write(dsi2h->regmap, DSI2H_TEAR_EFFECT_CFG,
-		     dsi2h->cfg.tear_effect ? DSI2H_AUTO_TEAR_EN : 0);
+		     dsi2h->cfg.tear_effect ? DSI2H_AUTO_TEAR_BTA_DISABLE : 0);
 	regmap_write(dsi2h->regmap, DSI2H_CRI_LPDT_CMD_EN, 1);
 	/* 0x0348 is IPI hibernate enable/count, not auto_calc_en; keep disabled. */
 	regmap_write(dsi2h->regmap, DSI2H_IPI_HIBERNATE_CFG, 0);
+	vid_tx_cfg = FIELD_PREP(DSI2H_VID_MODE_TYPE_MASK,
+				dsi2h->cfg.vid_mode_type) |
+		     (dsi2h->cfg.hs_en[0] ? DSI2H_BLK_VFP_HS_EN : 0) |
+		     (dsi2h->cfg.hs_en[1] ? DSI2H_BLK_VBP_HS_EN : 0) |
+		     (dsi2h->cfg.hs_en[2] ? DSI2H_BLK_VSA_HS_EN : 0) |
+		     (dsi2h->cfg.hs_en[3] ? DSI2H_BLK_HFP_HS_EN : 0) |
+		     (dsi2h->cfg.hs_en[4] ? DSI2H_BLK_HBP_HS_EN : 0) |
+		     (dsi2h->cfg.hs_en[5] ? DSI2H_BLK_HSA_HS_EN : 0);
 	regmap_update_bits(dsi2h->regmap, DSI2H_DSI_VID_TX_CFG,
-			   DSI2H_VID_MODE_TYPE_MASK,
-			   FIELD_PREP(DSI2H_VID_MODE_TYPE_MASK, dsi2h->cfg.vid_mode_type));
+			   DSI2H_VID_MODE_TYPE_MASK | DSI2H_BLK_HSA_HS_EN |
+			   DSI2H_BLK_HBP_HS_EN | DSI2H_BLK_HFP_HS_EN |
+			   DSI2H_BLK_VSA_HS_EN | DSI2H_BLK_VBP_HS_EN |
+			   DSI2H_BLK_VFP_HS_EN,
+			   vid_tx_cfg);
 	regmap_write(dsi2h->regmap, DSI2H_PRI_CFG_0, 0x0003001f);
 	regmap_write(dsi2h->regmap, DSI2H_PRI_CFG_1, 0x0);
 	regmap_write(dsi2h->regmap, DSI2H_PRI_CFG_2, 0x0000ffff);
