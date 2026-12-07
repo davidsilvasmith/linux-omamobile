@@ -398,8 +398,8 @@ static ssize_t dw_mipi_dsi2h_host_transfer(struct mipi_dsi_host *host,
 
 	if (!dsi2h->handoff_active &&
 	    !regmap_read(dsi2h->regmap, DSI2H_MODE_STATUS, &orig_mode) &&
-	    orig_mode == 3) {
-		ret = dw_mipi_dsi2h_set_mode(dsi2h, 4);
+	    orig_mode == 4) {
+		ret = dw_mipi_dsi2h_set_mode(dsi2h, 3);
 		if (ret)
 			goto out_pm;
 		restore_ipi = true;
@@ -496,7 +496,7 @@ static ssize_t dw_mipi_dsi2h_host_transfer(struct mipi_dsi_host *host,
 
 out_pm:
 	if (restore_ipi) {
-		int mret = dw_mipi_dsi2h_set_mode(dsi2h, 3);
+		int mret = dw_mipi_dsi2h_set_mode(dsi2h, 4);
 
 		if (mret && ret >= 0)
 			ret = mret;
@@ -871,14 +871,20 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 		dsi2h->phy_powered = true;
 	}
 
-	dw_mipi_dsi2h_set_mode(dsi2h, 1);
-	dw_mipi_dsi2h_set_mode(dsi2h, dw_mipi_dsi2h_target_mode(dsi2h));
+	if (dsi2h->mode_flags & MIPI_DSI_MODE_VIDEO) {
+		dw_mipi_dsi2h_set_mode(dsi2h, 1);
+		dw_mipi_dsi2h_set_mode(dsi2h, dw_mipi_dsi2h_target_mode(dsi2h));
+	} else {
+		/* Command mode uses manual mode (0x0024=1); start in op-mode 3 (CRI). */
+		dw_mipi_dsi2h_set_mode(dsi2h, 3);
+	}
 	dw_mipi_dsi2h_exit_ulps(dsi2h);
 	regmap_read(dsi2h->regmap, DSI2H_CORE_STATUS, &core_sts);
 	regmap_read(dsi2h->regmap, DSI2H_PHY_STATUS, &phy_sts);
 	dev_info(dsi2h->dev,
 		 "DSI2H cold enabled (mode=%u lanes=%u rate=%uMbps sts=0x%08x psts=0x%08x)\n",
-		 dw_mipi_dsi2h_target_mode(dsi2h),
+		 (dsi2h->mode_flags & MIPI_DSI_MODE_VIDEO) ?
+		 dw_mipi_dsi2h_target_mode(dsi2h) : 3U,
 		 dsi2h->cfg.lanes, dsi2h->cfg.datarate_mbps,
 		 core_sts, phy_sts);
 	return;
@@ -906,17 +912,38 @@ static void dw_mipi_dsi2h_bridge_atomic_enable(struct drm_bridge *bridge,
 {
 	struct dw_mipi_dsi2h *dsi2h = bridge_to_dsi2h(bridge);
 	u32 target = dw_mipi_dsi2h_target_mode(dsi2h);
+
+	if (dsi2h->handoff_active)
+		return;
+
+	guard(mutex)(&dsi2h->lock);
+	dw_mipi_dsi2h_set_mode(dsi2h, target);
+}
+
+static void dw_mipi_dsi2h_bridge_atomic_disable(struct drm_bridge *bridge,
+						struct drm_atomic_commit *state)
+{
+	struct dw_mipi_dsi2h *dsi2h = bridge_to_dsi2h(bridge);
+	u32 sts = 0;
 	int ret;
 
 	if (dsi2h->handoff_active)
 		return;
 
 	guard(mutex)(&dsi2h->lock);
-	ret = dw_mipi_dsi2h_set_mode(dsi2h, target);
-	if (ret && ret != -EBUSY && !(dsi2h->mode_flags & MIPI_DSI_MODE_VIDEO)) {
-		if (!dw_mipi_dsi2h_set_mode(dsi2h, 1))
-			dw_mipi_dsi2h_set_mode(dsi2h, target);
+	ret = regmap_read_poll_timeout(dsi2h->regmap, DSI2H_CORE_STATUS,
+				       sts,
+				       !(sts & (DSI2H_CORE_BUSY |
+						DSI2H_IPI_BUSY)),
+				       DSI2H_CRI_POLL_US, DSI2H_CRI_TIMEOUT_US);
+	if (ret) {
+		dev_warn(dsi2h->dev,
+			 "DSI2H atomic_disable core still busy (sts=0x%08x)\n",
+			 sts);
+		return;
 	}
+	if (!(dsi2h->mode_flags & MIPI_DSI_MODE_VIDEO))
+		dw_mipi_dsi2h_set_mode(dsi2h, 3);
 }
 
 static void dw_mipi_dsi2h_bridge_post_atomic_disable(struct drm_bridge *bridge,
@@ -955,6 +982,13 @@ static void dw_mipi_dsi2h_bridge_post_atomic_disable(struct drm_bridge *bridge,
 	dsi2h->ulps_active = false;
 	dsi2h->host_enabled = false;
 
+	if (!dsi2h->handoff_active) {
+		regmap_write(dsi2h->regmap, DSI2H_MODE_CTRL, 0);
+		regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET, 0);
+		regmap_field_update_bits_base(dsi2h->fld_pwr_up, 1, 0,
+					      NULL, false, false);
+	}
+
 	if (dsi2h->phy_powered) {
 		dev_info(dsi2h->dev, "DSI2H phy_power_off\n");
 		phy_power_off(dsi2h->phy);
@@ -992,6 +1026,7 @@ static const struct drm_bridge_funcs dw_mipi_dsi2h_bridge_funcs = {
 	.atomic_create_state = drm_atomic_helper_bridge_create_state,
 	.atomic_pre_enable = dw_mipi_dsi2h_bridge_atomic_pre_enable,
 	.atomic_enable = dw_mipi_dsi2h_bridge_atomic_enable,
+	.atomic_disable = dw_mipi_dsi2h_bridge_atomic_disable,
 	.atomic_post_disable = dw_mipi_dsi2h_bridge_post_atomic_disable,
 	.mode_set = dw_mipi_dsi2h_bridge_mode_set,
 	.attach = dw_mipi_dsi2h_bridge_attach,
