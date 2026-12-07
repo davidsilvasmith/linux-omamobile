@@ -617,10 +617,14 @@ static void dc9x00_cold_enable_display(struct malibu_dc9x00 *dc,
 	writel(0, dc->regs + DC9X00_BE_CLK_ISO);
 
 	/*
-	 * Enable DISP0 output block first (matches vs_drm display_set_mode):
-	 * writes to 0xb6008..0xb606c are ignored while DISP0_OUT_EN is 0.
+	 * Enable DISP0 output block first (matches display_set_mode):
+	 * writes to 0xb6008..0xb606c are ignored while DISP0_OUT_EN is 0, then
+	 * release any prior DISP0 hard-reset latch before programming.
 	 */
 	writel(1, dc->regs + DC9X00_DISP0_OUT_EN);
+	writel(readl(dc->regs + DC9X00_DISP0_SHADOW_CTRL2) &
+	       ~DC9X00_DISP0_HARD_RESET,
+	       dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
 	dc9x00_set_disp0_shadow(dc, false);
 	dc9x00_be_hw_init(dc);
 
@@ -1134,7 +1138,6 @@ static void dc9x00_crtc_atomic_disable(struct drm_crtc *crtc,
 		u32 ctrl2;
 
 		dc9x00_wait_idle(dc);
-		dc9x00_wait_be_idle(dc);
 		spin_lock_irqsave(&dc->lock, flags);
 		writel(readl(dc->regs + DC9X00_DISP0_CMD_VFP) &
 		       ~DC9X00_DISP0_CMD_VFP_TE_EN,
@@ -1143,7 +1146,8 @@ static void dc9x00_crtc_atomic_disable(struct drm_crtc *crtc,
 		ctrl2 = readl(dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
 		writel(ctrl2 | DC9X00_DISP0_HARD_RESET,
 		       dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
-		writel(0, dc->regs + DC9X00_BE_PANEL_OUT_MUX);
+		writel(readl(dc->regs + DC9X00_BE_PANEL_OUT_MUX) & ~0x7U,
+		       dc->regs + DC9X00_BE_PANEL_OUT_MUX);
 		writel(dc->boot_intr_en, dc->regs + DC9X00_BE_INTR_EN0);
 		writel(DC9X00_BE_STS0_CLEAR_MASK,
 		       dc->regs + DC9X00_BE_INTR_STS0);
@@ -1540,6 +1544,8 @@ static void malibu_dc9x00_remove(struct platform_device *pdev)
 		drm_atomic_helper_shutdown(&dc->drm);
 		cancel_delayed_work_sync(&dc->flip_timeout);
 		dc9x00_restore_boot_fb(dc);
+		if (dc->cold_init)
+			dc9x00_wait_be_idle(dc);
 	}
 	dc9x00_irqs_off(dc);
 	if (stage == DC9X00_STAGE_SCAFFOLD && sample_be_csr)
@@ -1556,6 +1562,8 @@ static void malibu_dc9x00_shutdown(struct platform_device *pdev)
 		dc->going_down = true;
 		drm_atomic_helper_shutdown(&dc->drm);
 		dc9x00_restore_boot_fb(dc);
+		if (dc->cold_init)
+			dc9x00_wait_be_idle(dc);
 	}
 	dc9x00_irqs_off(dc);
 }
