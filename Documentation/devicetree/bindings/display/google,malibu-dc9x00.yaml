@@ -18,7 +18,16 @@ properties:
     const: google,malibu-dc9x00
 
   reg:
-    maxItems: 1
+    minItems: 1
+    items:
+      - description: DPU FE/BE register block.
+      - description: DPU GPCSR register block.
+
+  reg-names:
+    minItems: 1
+    items:
+      - const: dpu-fe-be
+      - const: dpu-gpcsr
 
   interrupts:
     minItems: 1
