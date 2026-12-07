@@ -353,6 +353,8 @@ static int gs_pkcgda_disable(struct drm_panel *panel)
 	struct gs_pkcgda *ctx = to_gs_pkcgda(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 
+	dev_info(&ctx->dsi->dev, "%s disable enter (enabled=%d)\n",
+		 ctx->desc->name, ctx->enabled);
 	guard(mutex)(&ctx->lock);
 	if (!ctx->enabled)
 		return 0;
@@ -362,6 +364,8 @@ static int gs_pkcgda_disable(struct drm_panel *panel)
 	mipi_dsi_msleep(&dsi_ctx, 20);
 	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 100);
+	dev_info(&ctx->dsi->dev, "%s disable tx_err=%d\n",
+		 ctx->desc->name, dsi_ctx.accum_err);
 	if (!dsi_ctx.accum_err)
 		ctx->enabled = false;
 
@@ -372,6 +376,8 @@ static int gs_pkcgda_unprepare(struct drm_panel *panel)
 {
 	struct gs_pkcgda *ctx = to_gs_pkcgda(panel);
 
+	dev_info(&ctx->dsi->dev, "%s unprepare enter (prepared=%d)\n",
+		 ctx->desc->name, ctx->prepared);
 	guard(mutex)(&ctx->lock);
 	if (!ctx->prepared)
 		return 0;
@@ -380,6 +386,7 @@ static int gs_pkcgda_unprepare(struct drm_panel *panel)
 	gs_pkcgda_power_off_rails(ctx);
 
 	ctx->prepared = false;
+	dev_info(&ctx->dsi->dev, "%s unprepare exit\n", ctx->desc->name);
 	return 0;
 }
 
