@@ -841,6 +841,11 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 	usleep_range(10, 20);
 	regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET,
 		     DSI2H_SYS_RSTN | DSI2H_PHY_RSTN | DSI2H_IPI_RSTN);
+	if (dsi2h->phy && dsi2h->phy_powered) {
+		phy_power_off(dsi2h->phy);
+		phy_exit(dsi2h->phy);
+		dsi2h->phy_powered = false;
+	}
 	dw_mipi_dsi2h_program_timings(dsi2h);
 
 	ret = dw_mipi_dsi2h_prepare_phy(dsi2h);
@@ -864,15 +869,8 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 		dsi2h->phy_powered = true;
 	}
 
-	if (dsi2h->mode_flags & MIPI_DSI_MODE_VIDEO) {
-		u32 target = dw_mipi_dsi2h_target_mode(dsi2h);
-
-		dw_mipi_dsi2h_set_mode(dsi2h, 1);
-		dw_mipi_dsi2h_set_mode(dsi2h, target);
-	} else {
-		/* Enter command/IPI+CRI mode 4 before panel->prepare() DCS transfers. */
-		dw_mipi_dsi2h_set_mode(dsi2h, 4);
-	}
+	dw_mipi_dsi2h_set_mode(dsi2h, 1);
+	dw_mipi_dsi2h_set_mode(dsi2h, dw_mipi_dsi2h_target_mode(dsi2h));
 	dw_mipi_dsi2h_exit_ulps(dsi2h);
 	regmap_read(dsi2h->regmap, DSI2H_CORE_STATUS, &core_sts);
 	regmap_read(dsi2h->regmap, DSI2H_PHY_STATUS, &phy_sts);
@@ -935,26 +933,45 @@ static void dw_mipi_dsi2h_bridge_post_atomic_disable(struct drm_bridge *bridge,
 							DSI2H_IPI_BUSY |
 							DSI2H_CRI_BUSY)),
 					       DSI2H_CRI_POLL_US, 25000);
-		if (ret)
-			dev_warn(dsi2h->dev,
-				 "DSI2H core still busy before power-down (sts=0x%08x)\n",
-				 sts);
+		if (ret) {
+			/*
+			 * Leaving DSI2H in mode 4 keeps IPI/CORE busy after DISP0
+			 * stops. Soft-reset with clocks held so PHY/CRI unwind cleanly.
+			 */
+			regmap_field_update_bits_base(dsi2h->fld_pwr_up, 1, 0,
+						      NULL, false, false);
+			regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET, 0);
+			usleep_range(10, 20);
+			regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET,
+				     DSI2H_SYS_RSTN | DSI2H_PHY_RSTN |
+				     DSI2H_IPI_RSTN);
+			ret = regmap_read_poll_timeout(dsi2h->regmap,
+						       DSI2H_CORE_STATUS, sts,
+						       !(sts & (DSI2H_CORE_BUSY |
+								DSI2H_IPI_BUSY |
+								DSI2H_CRI_BUSY)),
+						       DSI2H_CRI_POLL_US, 10000);
+			if (ret)
+				dev_warn(dsi2h->dev,
+					 "DSI2H core still busy before power-down (sts=0x%08x)\n",
+					 sts);
+		}
 	}
 
 	dsi2h->ulps_active = false;
 	dsi2h->host_enabled = false;
 
+	if (ret) {
+		dev_warn(dsi2h->dev,
+			 "Keeping DSI2H PHY/clocks/PM held while busy (sts=0x%08x) to avoid NOC hang\n",
+			 sts);
+		return;
+	}
+
 	if (dsi2h->phy_powered) {
 		phy_power_off(dsi2h->phy);
 		phy_exit(dsi2h->phy);
 		dsi2h->phy_powered = false;
-	}
-
-	if (ret) {
-		dev_warn(dsi2h->dev,
-			 "Keeping DSI2H clocks/PM held while busy (sts=0x%08x) to avoid NOC hang\n",
-			 sts);
-		return;
 	}
 
 	dw_mipi_dsi2h_release_clks_pm(dsi2h);
