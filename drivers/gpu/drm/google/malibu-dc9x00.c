@@ -150,6 +150,8 @@
 
 #define DC9X00_DISP0_SHADOW_EN		0x8c000
 #define DC9X00_DISP0_SHADOW_EN2		0x8c004
+#define DC9X00_DISP0_ONLINE		0x8c020
+#define DC9X00_DISP0_ONLINE_EN		BIT(31)
 #define DC9X00_DISP0_BUS_FMT		0x8c028
 #define DC9X00_DISP0_BLD_W		0x8c044
 #define DC9X00_DISP0_BLD_H		0x8c048
@@ -190,6 +192,22 @@
 #define DC9X00_DISP0_TE_OPT		0xb609c
 #define DC9X00_DISP0_OUT_EN		0xb60b4
 #define DC9X00_BE_PANEL_OUT_MUX		0xd4004
+#define DC9X00_BE_PANEL_OUT_CFG0	0xd4008
+#define DC9X00_BE_PANEL_OUT_CFG_EN	BIT(2)
+
+/* Display pipeline link node 0 crossbar (FE0 layer 0 -> blender -> DISP0) */
+#define DC9X00_LINK_NODE0_MASK		0x104064
+#define DC9X00_LINK_NODE0_COMMIT	0x1040a0
+#define DC9X00_LINK_NODE0_EN		0x1040b4
+#define DC9X00_LINK_NODE0_CTRL		0x104304
+#define DC9X00_LINK_NODE_LAYER0		BIT(0)
+#define DC9X00_LINK_NODE_DISP0		BIT(14)
+#define DC9X00_LINK_NODE_BLD0		BIT(25)
+#define DC9X00_LINK_NODE_OUT0		BIT(28)
+#define DC9X00_LINK_NODE_DISP0_MASK	(DC9X00_LINK_NODE_LAYER0 | \
+					 DC9X00_LINK_NODE_DISP0 | \
+					 DC9X00_LINK_NODE_BLD0 | \
+					 DC9X00_LINK_NODE_OUT0)
 
 /* Display 0 test pattern (BE generator) */
 #define DC9X00_DISP0_PAT_EN		0xbc068
@@ -604,6 +622,21 @@ static void dc9x00_be_hw_init(struct malibu_dc9x00 *dc)
 		writel(dc9x00_be_lut0[i], dc->regs + DC9X00_BE_LUT0_BASE + i * 4);
 	for (i = 0; i < ARRAY_SIZE(dc9x00_be_lut1); i++)
 		writel(dc9x00_be_lut1[i], dc->regs + DC9X00_BE_LUT1_BASE + i * 4);
+}
+
+static void dc9x00_set_link_node_locked(struct malibu_dc9x00 *dc, bool enable)
+{
+	u32 online = readl(dc->regs + DC9X00_DISP0_ONLINE);
+
+	writel(enable ? (online | DC9X00_DISP0_ONLINE_EN) :
+			(online & ~DC9X00_DISP0_ONLINE_EN),
+	       dc->regs + DC9X00_DISP0_ONLINE);
+	writel(DC9X00_BE_PANEL_OUT_CFG_EN, dc->regs + DC9X00_BE_PANEL_OUT_CFG0);
+	writel(enable ? DC9X00_LINK_NODE_DISP0_MASK : 0U,
+	       dc->regs + DC9X00_LINK_NODE0_MASK);
+	writel(0x7U, dc->regs + DC9X00_LINK_NODE0_CTRL);
+	writel(1U, dc->regs + DC9X00_LINK_NODE0_EN);
+	writel(1U, dc->regs + DC9X00_LINK_NODE0_COMMIT);
 }
 
 static void dc9x00_set_disp0_shadow(struct malibu_dc9x00 *dc, bool enable)
@@ -1092,9 +1125,12 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 
 	writel(DC9X00_BE_STS0_DISP0_FS | DC9X00_BE_STS0_DISP0_FD,
 	       dc->regs + DC9X00_BE_INTR_STS0);
-	/* Arm DISP0/BE0 shadow registers before starting output or SOF trigger. */
-	if (dc->cold_init)
+	/* Arm FE0->BE0 link node and DISP0/BE0 shadow registers before SOF. */
+	if (dc->cold_init) {
+		if (!dc->output_started)
+			dc9x00_set_link_node_locked(dc, true);
 		dc9x00_set_disp0_shadow(dc, true);
+	}
 	dc9x00_start_disp0_locked(dc);
 	spin_unlock_irqrestore(&dc->lock, flags);
 }
@@ -1268,6 +1304,7 @@ static void dc9x00_quiesce_disp0(struct malibu_dc9x00 *dc)
 	dc9x00_wait_be_idle(dc);
 
 	spin_lock_irqsave(&dc->lock, flags);
+	dc9x00_set_link_node_locked(dc, false);
 	dc9x00_set_disp0_shadow(dc, false);
 	writel(0, dc->regs + DC9X00_LAYER0_OUT_MUX);
 	writel(0, dc->regs + DC9X00_BE_LAYER0_OUT_MUX);
