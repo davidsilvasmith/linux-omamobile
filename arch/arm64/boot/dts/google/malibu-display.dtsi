@@ -35,10 +35,13 @@
 		interrupt-parent = <&dpu_be_sgia>;
 		interrupts = <4>, <5>, <6>;
 		interrupt-names = "frame-start", "frame-done", "underrun";
-		power-domains = <&cpm MALIBU_CPM_PD_DPU_FE0>;
+		power-domains = <&cpm MALIBU_CPM_PD_DPU_FE0>,
+				<&cpm MALIBU_CPM_PD_DPU_FE1>;
 		clocks = <&cpm MALIBU_CPM_CLK_DISPLAY_BE>,
-			 <&cpm MALIBU_CPM_CLK_DISPLAY_FE0>;
-		clock-names = "be", "fe0";
+			 <&cpm MALIBU_CPM_CLK_DISPLAY_FE0>,
+			 <&cpm MALIBU_CPM_CLK_DISPLAY_FE1>,
+			 <&cpm MALIBU_CPM_CLK_DPU_CHNL>;
+		clock-names = "be", "fe0", "fe1", "chnl";
 		status = "disabled";
 
 		port {
