@@ -357,7 +357,10 @@ static int gs_pkcgda_disable(struct drm_panel *panel)
 	if (!ctx->enabled)
 		return 0;
 
+	/* Send both Display OFF (0x28) and Sleep In (0x10) while DSI host clocks live. */
 	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
+	mipi_dsi_msleep(&dsi_ctx, 20);
+	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 100);
 	if (!dsi_ctx.accum_err)
 		ctx->enabled = false;
@@ -368,20 +371,16 @@ static int gs_pkcgda_disable(struct drm_panel *panel)
 static int gs_pkcgda_unprepare(struct drm_panel *panel)
 {
 	struct gs_pkcgda *ctx = to_gs_pkcgda(panel);
-	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 
 	guard(mutex)(&ctx->lock);
 	if (!ctx->prepared)
 		return 0;
 
-	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
-	mipi_dsi_msleep(&dsi_ctx, 120);
-
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	gs_pkcgda_power_off_rails(ctx);
 
 	ctx->prepared = false;
-	return dsi_ctx.accum_err;
+	return 0;
 }
 
 static int gs_pkcgda_get_modes(struct drm_panel *panel,
