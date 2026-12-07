@@ -185,27 +185,37 @@ static void gs_dcs_write_dsc_config(struct gs_pkcgda *ctx,
 static void gs_pkcgda_write_rate(struct mipi_dsi_multi_context *dsi_ctx,
 				 unsigned int hz)
 {
-	u8 freq_cmd;
+	u8 div_val, rate_cmd;
+	u8 bd_seq[2];
+	u8 rate_seq[2];
 
 	switch (hz) {
 	case 120:
-		freq_cmd = 0x64;
+		div_val = 0x64;
+		rate_cmd = 0x00;
 		break;
 	case 60:
-		freq_cmd = 0x65;
+		div_val = 0x65;
+		rate_cmd = 0x08;
 		break;
 	case 30:
-		freq_cmd = 0x66;
+		div_val = 0x66;
+		rate_cmd = 0x0a;
 		break;
 	default:
 		return;
 	}
 
-	const u8 bd_seq[] = { 0xbd, freq_cmd };
+	bd_seq[0] = 0xbd;
+	bd_seq[1] = div_val;
+	rate_seq[0] = 0x83;
+	rate_seq[1] = rate_cmd;
 
 	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xbd, 0x01);
 	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb0, 0x00, 0x03, 0xbd);
 	mipi_dsi_dcs_write_buffer_multi(dsi_ctx, bd_seq, sizeof(bd_seq));
+	mipi_dsi_dcs_write_buffer_multi(dsi_ctx, rate_seq, sizeof(rate_seq));
 	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf7, 0x2f);
 	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0xa5, 0xa5);
 }
@@ -292,7 +302,7 @@ static int gs_pkcgda_prepare(struct drm_panel *panel)
 			MIPI_DCS_SET_PAGE_ADDRESS,
 			0x00, 0x00, vmax >> 8, vmax & 0xff,
 		};
-		const u8 wrctrld[] = { MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x20 };
+		const u8 wrctrld[] = { MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x28 };
 		const u8 brt[] = {
 			MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
 			ctx->brightness >> 8, ctx->brightness & 0xff,
@@ -308,6 +318,9 @@ static int gs_pkcgda_prepare(struct drm_panel *panel)
 		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, wrctrld,
 						sizeof(wrctrld));
 		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, brt, sizeof(brt));
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf7, 0x2f);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 	}
 
 	bta_ret = mipi_dsi_dcs_get_power_mode(ctx->dsi, &pwr_mode);
@@ -336,12 +349,19 @@ static int gs_pkcgda_enable(struct drm_panel *panel)
 {
 	struct gs_pkcgda *ctx = to_gs_pkcgda(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+	u8 pwr_mode = 0;
+	int bta_ret;
 
 	guard(mutex)(&ctx->lock);
 	if (ctx->enabled)
 		return 0;
 
 	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+	usleep_range(10000, 12000);
+	bta_ret = mipi_dsi_dcs_get_power_mode(ctx->dsi, &pwr_mode);
+	dev_info(&ctx->dsi->dev,
+		 "%s enable: tx_err=%d bta_pwr=0x%02x (ret=%d)\n",
+		 ctx->desc->name, dsi_ctx.accum_err, pwr_mode, bta_ret);
 	if (!dsi_ctx.accum_err)
 		ctx->enabled = true;
 
