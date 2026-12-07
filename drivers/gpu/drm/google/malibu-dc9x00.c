@@ -17,6 +17,7 @@
 #include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
 #include <linux/irq.h>
 #include <linux/irqdomain.h>
 #include <linux/jiffies.h>
@@ -86,6 +87,10 @@
 #define DC9X00_LAYER_DMA_SRAM_SIZE	0x18290
 #define DC9X00_LAYER_DST_POS		0x1829c
 #define DC9X00_LAYER_DST_SIZE		0x182a0
+#define DC9X00_LAYER_IDLE_STS0		0x18a54
+#define DC9X00_LAYER_IDLE_STS1		0x18a58
+#define DC9X00_LAYER_IDLE_MASK		0x1fU
+#define DC9X00_LAYER_IDLE_DONE		0x18U
 #define DC9X00_LAYER_SHADOW_EN		BIT(0)
 #define DC9X00_LAYER0_OUT_MUX		0xd7000
 #define DC9X00_BE_LAYER0_OUT_MUX	0xe7000
@@ -153,6 +158,7 @@
 #define DC9X00_DISP0_OUT_FMT		0xb6060
 #define DC9X00_DISP0_BPC		0xb6064
 #define DC9X00_DISP0_SHADOW_CTRL2	0xb606c
+#define DC9X00_DISP0_HARD_RESET		BIT(1)
 #define DC9X00_DISP0_BLD_SIZE		0xb6070
 #define DC9X00_DISP0_BLD_H2		0xb6074
 #define DC9X00_DISP0_BG_COLOR		0xb607c
@@ -967,17 +973,45 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 	spin_unlock_irqrestore(&dc->lock, flags);
 }
 
+static void dc9x00_wait_idle(struct malibu_dc9x00 *dc)
+{
+	u32 val;
+	int ret;
+
+	ret = readl_poll_timeout(dc->regs + DC9X00_LAYER_IDLE_STS0, val,
+				 (val | readl(dc->regs + DC9X00_LAYER_IDLE_STS1)) == 0 ||
+				 (val & DC9X00_LAYER_IDLE_MASK) == DC9X00_LAYER_IDLE_DONE,
+				 100, 50000);
+	if (ret)
+		dev_warn(dc->dev, "DC9x00 FE0 layer0 idle timeout (sts0=0x%08x)\n",
+			 val);
+}
+
 static void dc9x00_plane_atomic_disable(struct drm_plane *plane,
 					struct drm_atomic_commit *state)
 {
 	struct malibu_dc9x00 *dc = drm_to_dc9x00(plane->dev);
 	unsigned long flags;
+	u32 ctrl, shadow;
 
 	spin_lock_irqsave(&dc->lock, flags);
-	dc9x00_restore_boot_fb(dc);
-	if (dc->cold_init && dc->output_started) {
-		writel(0, dc->regs + DC9X00_DISP0_OUTPUT_START);
-		dc->output_started = false;
+	if (dc->cold_init) {
+		shadow = readl(dc->regs + DC9X00_LAYER_SHADOW_EN0);
+		writel(shadow & ~DC9X00_LAYER_SHADOW_EN,
+		       dc->regs + DC9X00_LAYER_SHADOW_EN0);
+		ctrl = readl(dc->regs + DC9X00_LAYER_CTRL) &
+		       DC9X00_LAYER_CTRL_PRESERVE;
+		writel(ctrl, dc->regs + DC9X00_LAYER_CTRL);
+		writel(0, dc->regs + DC9X00_LAYER0_OUT_MUX);
+		writel(0, dc->regs + DC9X00_BE_LAYER0_OUT_MUX);
+		writel(shadow | DC9X00_LAYER_SHADOW_EN,
+		       dc->regs + DC9X00_LAYER_SHADOW_EN0);
+		if (dc->output_started) {
+			writel(0, dc->regs + DC9X00_DISP0_OUTPUT_START);
+			dc->output_started = false;
+		}
+	} else {
+		dc9x00_restore_boot_fb(dc);
 	}
 	spin_unlock_irqrestore(&dc->lock, flags);
 }
@@ -1053,27 +1087,42 @@ static void dc9x00_crtc_atomic_disable(struct drm_crtc *crtc,
 {
 	struct malibu_dc9x00 *dc = drm_to_dc9x00(crtc->dev);
 	unsigned long flags;
+	bool was_cold = false;
 
 	spin_lock_irqsave(&dc->lock, flags);
 	if (dc->flip_pending)
 		dc9x00_complete_flip_locked(dc);
 	dc9x00_restore_boot_fb(dc);
 	if (dc->cold_init) {
-		writel(dc->boot_intr_en, dc->regs + DC9X00_BE_INTR_EN0);
-		writel(DC9X00_BE_STS0_CLEAR_MASK, dc->regs + DC9X00_BE_INTR_STS0);
+		was_cold = true;
 		writel(0, dc->regs + DC9X00_DISP0_PAT_EN);
 		if (dc->output_started) {
 			writel(0, dc->regs + DC9X00_DISP0_OUTPUT_START);
 			dc->output_started = false;
 		}
-		writel(readl(dc->regs + DC9X00_DISP0_CMD_VFP) &
-		       ~DC9X00_DISP0_CMD_VFP_TE_EN,
-		       dc->regs + DC9X00_DISP0_CMD_VFP);
-		writel(0, dc->regs + DC9X00_DISP0_OUT_EN);
 		dc->display_enabled = false;
 	}
 	spin_unlock_irqrestore(&dc->lock, flags);
 	cancel_delayed_work_sync(&dc->flip_timeout);
+
+	if (was_cold) {
+		u32 ctrl2;
+
+		dc9x00_wait_idle(dc);
+		spin_lock_irqsave(&dc->lock, flags);
+		writel(readl(dc->regs + DC9X00_DISP0_CMD_VFP) &
+		       ~DC9X00_DISP0_CMD_VFP_TE_EN,
+		       dc->regs + DC9X00_DISP0_CMD_VFP);
+		writel(0, dc->regs + DC9X00_DISP0_OUT_EN);
+		ctrl2 = readl(dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
+		writel(ctrl2 | DC9X00_DISP0_HARD_RESET,
+		       dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
+		writel(0, dc->regs + DC9X00_BE_PANEL_OUT_MUX);
+		writel(dc->boot_intr_en, dc->regs + DC9X00_BE_INTR_EN0);
+		writel(DC9X00_BE_STS0_CLEAR_MASK,
+		       dc->regs + DC9X00_BE_INTR_STS0);
+		spin_unlock_irqrestore(&dc->lock, flags);
+	}
 
 	drm_crtc_vblank_off(crtc);
 
