@@ -571,7 +571,8 @@ static const struct irq_chip malibu_pinctrl_irqchip = {
 	.irq_mask = malibu_pinctrl_irq_mask,
 	.irq_unmask = malibu_pinctrl_irq_unmask,
 	.irq_set_type = malibu_pinctrl_irq_set_type,
-	.flags = IRQCHIP_IMMUTABLE | IRQCHIP_MASK_ON_SUSPEND,
+	.flags = IRQCHIP_IMMUTABLE | IRQCHIP_MASK_ON_SUSPEND |
+		 IRQCHIP_SKIP_SET_WAKE,
 	GPIOCHIP_IRQ_RESOURCE_HELPERS,
 };
 
