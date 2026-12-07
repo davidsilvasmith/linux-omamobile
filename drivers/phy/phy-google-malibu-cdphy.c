@@ -928,10 +928,6 @@ static int dw_dphy_power_off_g301(struct phy *phy)
 	if (ret)
 		return ret;
 
-	regmap_update_bits(cdphy->apb_regmap, CDPHY_APB_PLL_CFG0,
-			   CDPHY_APB_PLL_CLKSEL_MASK, 0);
-	dw_cdphy_set_forcetxstop(cdphy, true);
-
 	cdphy->powered = false;
 	return 0;
 }
