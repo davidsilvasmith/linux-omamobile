@@ -64,9 +64,12 @@
 #define MALIBU_DC_BE_MUX		0x0f6d4004
 #define MALIBU_BE_SGIA			0x0f46e020
 
-/* FE layer 0 (offsets from DC9x00 base 0x0f600000) */
+/* FE0 global interrupts & layer 0 (offsets from DC9x00 base 0x0f600000) */
+#define DC9X00_FE_INTR_EN0		0x000ec
+#define DC9X00_FE_INTR_EN_ALL		0x00ffffffU
 #define DC9X00_LAYER_SHADOW_EN0		0x18000
 #define DC9X00_LAYER_AXI_BURST		0x18020
+#define DC9X00_LAYER_AXI_BURST_INIT	0x7fU
 #define DC9X00_LAYER_Y_ADDR_LO		0x1802c
 #define DC9X00_LAYER_Y_ADDR_HI		0x18030
 #define DC9X00_LAYER_U_ADDR_LO		0x18034
@@ -78,16 +81,14 @@
 #define DC9X00_LAYER_V_STRIDE		0x1804c
 #define DC9X00_LAYER_FB_SIZE		0x1805c
 #define DC9X00_LAYER_CTRL		0x18088
-#define DC9X00_LAYER_CTRL_PRESERVE	0xc080c7feU
+#define DC9X00_LAYER_CTRL_PRESERVE	0xc080c6feU
 #define DC9X00_LAYER_CTRL_EN		BIT(0)
 #define DC9X00_LAYER_CTRL_SWIZZLE_SHIFT	12
 #define DC9X00_LAYER_CTRL_FMT_SHIFT	24
 #define DC9X00_SWIZZLE_NONE		0U
-#define DC9X00_LAYER_STD_BLD		0x18094
-#define DC9X00_LAYER_DMA_SRAM_ID	0x18098
-#define DC9X00_LAYER_DMA_SRAM_SIZE	0x1809c
-#define DC9X00_LAYER_ROI_X_INIT		0x18280
-#define DC9X00_LAYER_ROI_Y_INIT		0x18284
+#define DC9X00_LAYER_Y2R		0x18094
+#define DC9X00_LAYER_SCL_SRAM_SIZE_KB	0x18288
+#define DC9X00_LAYER_ROI_MODE		0x1828c
 #define DC9X00_LAYER_DMA_SRAM_SIZE_KB	0x18290
 #define DC9X00_LAYER_DST_POS		0x1829c
 #define DC9X00_LAYER_DST_SIZE		0x182a0
@@ -689,9 +690,11 @@ static void dc9x00_cold_enable_display(struct malibu_dc9x00 *dc,
 		writel(0x0080, dc->regs + DC9X00_DISP0_PAT_COLOR_BASE + 0x4);
 		writel(0x0000, dc->regs + DC9X00_DISP0_PAT_COLOR_BASE + 0x8);
 		writel(0x03ff, dc->regs + DC9X00_DISP0_PAT_COLOR_BASE + 0xc);
+		dc9x00_set_disp0_shadow(dc, true);
+	} else {
+		writel(DC9X00_FE_INTR_EN_ALL, dc->regs + DC9X00_FE_INTR_EN0);
+		writel(0, dc->regs + DC9X00_DISP0_PAT_EN);
 	}
-
-	dc9x00_set_disp0_shadow(dc, true);
 
 	writel(DC9X00_BE_STS0_CLEAR_MASK, dc->regs + DC9X00_BE_INTR_STS0);
 	intr_en = readl(dc->regs + DC9X00_BE_INTR_EN0) | DC9X00_BE_EN0_COLD;
@@ -942,19 +945,20 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 	}
 
 	if (dc->cold_init && !dc->output_started) {
-		u32 bld0, dma_sram_size;
+		u32 bld0, dma_sram_size, dma_sram_idx;
 
 		dc9x00_set_disp0_shadow(dc, false);
 		writel(0, dc->regs + DC9X00_DISP0_PAT_EN);
 		dma_sram_size = round_up(max_t(u32, fb->pitches[0] * 4U,
 					       0x10000U),
 					 0x10000U);
-		writel(1U, dc->regs + DC9X00_LAYER_DMA_SRAM_ID);
-		writel(dma_sram_size, dc->regs + DC9X00_LAYER_DMA_SRAM_SIZE);
-		writel(dma_sram_size >> 10,
+		dma_sram_idx = clamp_t(u32, dma_sram_size >> 16, 1U, 6U) - 1U;
+		writel(DC9X00_LAYER_AXI_BURST_INIT,
+		       dc->regs + DC9X00_LAYER_AXI_BURST);
+		writel(0U, dc->regs + DC9X00_LAYER_SCL_SRAM_SIZE_KB);
+		writel(0U, dc->regs + DC9X00_LAYER_ROI_MODE);
+		writel(dma_sram_idx,
 		       dc->regs + DC9X00_LAYER_DMA_SRAM_SIZE_KB);
-		writel(0U, dc->regs + DC9X00_LAYER_ROI_X_INIT);
-		writel(0U, dc->regs + DC9X00_LAYER_ROI_Y_INIT);
 		writel(0, dc->regs + DC9X00_LAYER_U_ADDR_LO);
 		writel(0, dc->regs + DC9X00_LAYER_U_ADDR_HI);
 		writel(0, dc->regs + DC9X00_LAYER_V_ADDR_LO);
@@ -964,7 +968,7 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 		writel(0, dc->regs + DC9X00_LAYER_DST_POS);
 		writel((dc->height << 16) | dc->width,
 		       dc->regs + DC9X00_LAYER_DST_SIZE);
-		writel(0x000000ffU, dc->regs + DC9X00_LAYER_STD_BLD);
+		writel(0U, dc->regs + DC9X00_LAYER_Y2R);
 		writel(0, dc->regs + DC9X00_LAYER0_OUT_MUX);
 		writel(0, dc->regs + DC9X00_BE_LAYER0_OUT_MUX);
 
@@ -1142,11 +1146,7 @@ static void dc9x00_crtc_atomic_disable(struct drm_crtc *crtc,
 	dc9x00_restore_boot_fb(dc);
 	if (dc->cold_init) {
 		was_cold = true;
-		writel(0, dc->regs + DC9X00_LAYER0_OUT_MUX);
-		writel(0, dc->regs + DC9X00_BE_LAYER0_OUT_MUX);
 		writel(0, dc->regs + DC9X00_DISP0_PAT_EN);
-		writel(readl(dc->regs + DC9X00_BE_PANEL_OUT_MUX) & ~0x7U,
-		       dc->regs + DC9X00_BE_PANEL_OUT_MUX);
 		if (dc->output_started) {
 			writel(0, dc->regs + DC9X00_DISP0_OUTPUT_START);
 			writel(0, dc->regs + DC9X00_DISP0_SW_SOF_TRIGGER);
@@ -1162,18 +1162,21 @@ static void dc9x00_crtc_atomic_disable(struct drm_crtc *crtc,
 
 		dc9x00_wait_idle(dc);
 		spin_lock_irqsave(&dc->lock, flags);
+		writel(0, dc->regs + DC9X00_LAYER0_OUT_MUX);
+		writel(0, dc->regs + DC9X00_BE_LAYER0_OUT_MUX);
+		writel(readl(dc->regs + DC9X00_BE_PANEL_OUT_MUX) & ~0x7U,
+		       dc->regs + DC9X00_BE_PANEL_OUT_MUX);
 		writel(readl(dc->regs + DC9X00_DISP0_CMD_VFP) &
 		       ~DC9X00_DISP0_CMD_VFP_TE_EN,
 		       dc->regs + DC9X00_DISP0_CMD_VFP);
-		writel(0, dc->regs + DC9X00_DISP0_OUT_EN);
 		ctrl2 = readl(dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
 		writel(ctrl2 | DC9X00_DISP0_HARD_RESET,
 		       dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
+		writel(0, dc->regs + DC9X00_DISP0_OUT_EN);
 		writel(dc->boot_intr_en, dc->regs + DC9X00_BE_INTR_EN0);
 		writel(DC9X00_BE_STS0_CLEAR_MASK,
 		       dc->regs + DC9X00_BE_INTR_STS0);
 		spin_unlock_irqrestore(&dc->lock, flags);
-		dc9x00_wait_be_idle(dc);
 	}
 
 	drm_crtc_vblank_off(crtc);
