@@ -819,6 +819,8 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 		return;
 	}
 
+	regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET,
+		     DSI2H_SYS_RSTN | DSI2H_PHY_RSTN | DSI2H_IPI_RSTN);
 	dw_mipi_dsi2h_program_timings(dsi2h);
 
 	ret = dw_mipi_dsi2h_prepare_phy(dsi2h);
@@ -916,9 +918,10 @@ static void dw_mipi_dsi2h_bridge_post_atomic_disable(struct drm_bridge *bridge,
 			dev_warn(dsi2h->dev,
 				 "DSI2H core still busy before power-down (sts=0x%08x)\n",
 				 sts);
-		else
-			regmap_field_update_bits_base(dsi2h->fld_pwr_up, 1, 0,
-						      NULL, false, false);
+
+		regmap_field_update_bits_base(dsi2h->fld_pwr_up, 1, 0,
+					      NULL, false, false);
+		regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET, 0);
 	}
 
 	if (dsi2h->phy_powered) {
