@@ -789,9 +789,11 @@ static void dw_mipi_dsi2h_release_clks_pm(struct dw_mipi_dsi2h *dsi2h)
 		return;
 
 	dsi2h->clks_pm_held = false;
+	dev_info(dsi2h->dev, "DSI2H disabling pix/sys/pclk\n");
 	clk_disable_unprepare(dsi2h->pix_clk);
 	clk_disable_unprepare(dsi2h->sys_clk);
 	clk_disable_unprepare(dsi2h->pclk);
+	dev_info(dsi2h->dev, "DSI2H pm_runtime_put_sync\n");
 	pm_runtime_put_sync(dsi2h->dev);
 }
 
@@ -937,41 +939,26 @@ static void dw_mipi_dsi2h_bridge_post_atomic_disable(struct drm_bridge *bridge,
 					       DSI2H_CRI_POLL_US, 25000);
 		if (ret) {
 			/*
-			 * Leaving DSI2H in mode 4 keeps IPI/CORE busy after DISP0
-			 * stops. Soft-reset with clocks held so PHY/CRI unwind cleanly.
+			 * Never pulse DSI2H_PWR_UP=0 or DSI2H_SOFT_RESET=0 while
+			 * CORE/IPI is still busy, and never gate PHY/clks/PM while
+			 * busy, matching stock mipi-dsi2h disable safety.
 			 */
-			regmap_field_update_bits_base(dsi2h->fld_pwr_up, 1, 0,
-						      NULL, false, false);
-			regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET, 0);
-			usleep_range(10, 20);
-			regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET,
-				     DSI2H_SYS_RSTN | DSI2H_PHY_RSTN |
-				     DSI2H_IPI_RSTN);
-			ret = regmap_read_poll_timeout(dsi2h->regmap,
-						       DSI2H_CORE_STATUS, sts,
-						       !(sts & (DSI2H_CORE_BUSY |
-								DSI2H_IPI_BUSY |
-								DSI2H_CRI_BUSY)),
-						       DSI2H_CRI_POLL_US, 10000);
-			if (ret)
-				dev_warn(dsi2h->dev,
-					 "DSI2H core still busy before power-down (sts=0x%08x)\n",
-					 sts);
+			dev_warn(dsi2h->dev,
+				 "Keeping DSI2H PHY/clocks/PM held while busy (sts=0x%08x)\n",
+				 sts);
+			dsi2h->ulps_active = false;
+			dsi2h->host_enabled = false;
+			return;
 		}
 	}
 
 	dsi2h->ulps_active = false;
 	dsi2h->host_enabled = false;
 
-	if (ret) {
-		dev_warn(dsi2h->dev,
-			 "Keeping DSI2H PHY/clocks/PM held while busy (sts=0x%08x) to avoid NOC hang\n",
-			 sts);
-		return;
-	}
-
 	if (dsi2h->phy_powered) {
+		dev_info(dsi2h->dev, "DSI2H phy_power_off\n");
 		phy_power_off(dsi2h->phy);
+		dev_info(dsi2h->dev, "DSI2H phy_exit\n");
 		phy_exit(dsi2h->phy);
 		dsi2h->phy_powered = false;
 	}
