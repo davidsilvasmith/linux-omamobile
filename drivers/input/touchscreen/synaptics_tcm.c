@@ -160,6 +160,7 @@ struct tcm_ts {
 
 	bool has_crc;
 	bool crc_known;
+	bool crc_confirmed;
 	u16 max_write_size;
 
 	struct tcm_identify id;
@@ -189,6 +190,7 @@ struct tcm_ts {
 	 */
 	bool suspended;
 	bool irq_deferred;
+	bool irq_wake;
 };
 
 static int tcm_spi_read(struct tcm_ts *ts, u8 *buf, unsigned int len)
@@ -239,7 +241,7 @@ static int tcm_spi_write(struct tcm_ts *ts, const u8 *buf, unsigned int len)
  * io_lock held. Up to TCM_MAX_PAYLOAD bytes land in ts->rx + 2; anything
  * beyond that is read and dropped.
  */
-static int tcm_read_payload(struct tcm_ts *ts, unsigned int len)
+static int tcm_read_payload(struct tcm_ts *ts, unsigned int len, bool check_crc)
 {
 	unsigned int extra = ts->crc_known ? (ts->has_crc ? 2 : 0) : 2;
 	unsigned int xfer_len;
@@ -287,9 +289,10 @@ static int tcm_read_payload(struct tcm_ts *ts, unsigned int len)
 	/*
 	 * Firmware with message CRCs enabled appends a CRC-16 after the
 	 * padding byte; without, the device keeps sending padding. Decide
-	 * once, on the first message with a payload (the identify report).
+	 * only on protocol control messages (identify report or an in-flight
+	 * command OK response), never on streamed sensor frames.
 	 */
-	if (!ts->crc_known) {
+	if (check_crc && !ts->crc_known) {
 		u8 a = ts->rx[xfer_len - 2];
 		u8 b = ts->rx[xfer_len - 1];
 
@@ -540,17 +543,24 @@ static int tcm_read_message(struct tcm_ts *ts)
 		goto out_unlock;
 
 	if (len) {
-		error = tcm_read_payload(ts, len);
+		bool check_crc = !ts->crc_known &&
+			(code == TCM_REPORT_IDENTIFY ||
+			 (code == TCM_STATUS_OK && ts->cmd));
+
+		error = tcm_read_payload(ts, len, check_crc);
 		if (error)
 			goto out_unlock;
+		if (check_crc && code == TCM_REPORT_IDENTIFY)
+			ts->crc_confirmed = true;
 	}
-
-	mutex_unlock(&ts->io_lock);
 
 	if (code >= TCM_REPORT_IDENTIFY) {
 		if (code == TCM_REPORT_TOUCH) {
-			if (READ_ONCE(ts->input_ready))
+			if (READ_ONCE(ts->input_ready)) {
+				mutex_unlock(&ts->io_lock);
 				tcm_report_touch(ts, ts->rx + 2, len);
+				return 0;
+			}
 		} else if (code == TCM_REPORT_IDENTIFY) {
 			dev_dbg(&ts->spi->dev, "identify report\n");
 			tcm_handle_identify(ts, ts->rx + 2, len);
@@ -558,24 +568,25 @@ static int tcm_read_message(struct tcm_ts *ts)
 			if (ts->cmd == TCM_CMD_RESET) {
 				ts->resp_code = TCM_STATUS_OK;
 				ts->resp_len = 0;
+				ts->cmd = 0;
 				complete(&ts->cmd_done);
 			}
 		}
-		return 0;
+		goto out_unlock;
 	}
 
 	/* A response to the command in flight */
 	if (!ts->cmd) {
 		dev_warn_ratelimited(&ts->spi->dev,
 				     "unexpected status %#04x\n", code);
-		return 0;
+		goto out_unlock;
 	}
 
 	ts->resp_code = code;
 	ts->resp_len = min_t(unsigned int, len, sizeof(ts->resp));
 	memcpy(ts->resp, ts->rx + 2, ts->resp_len);
+	ts->cmd = 0;
 	complete(&ts->cmd_done);
-	return 0;
 
 out_unlock:
 	mutex_unlock(&ts->io_lock);
@@ -613,16 +624,20 @@ static irqreturn_t tcm_irq(int irq, void *data)
 static int tcm_command(struct tcm_ts *ts, u8 cmd, const u8 *payload,
 		       unsigned int len, void *resp, unsigned int resp_size)
 {
-	unsigned int size = 3 + len + (ts->has_crc ? 2 : 0);
+	unsigned int size;
 	int error;
-
-	if (size > TCM_XFER_SIZE ||
-	    (ts->max_write_size && size > ts->max_write_size))
-		return -E2BIG;
 
 	mutex_lock(&ts->cmd_lock);
 
 	mutex_lock(&ts->io_lock);
+	size = 3 + len + (ts->has_crc ? 2 : 0);
+	if (size > TCM_XFER_SIZE ||
+	    (ts->max_write_size && size > ts->max_write_size)) {
+		mutex_unlock(&ts->io_lock);
+		mutex_unlock(&ts->cmd_lock);
+		return -E2BIG;
+	}
+
 	ts->tx[0] = cmd;
 	put_unaligned_le16(len, &ts->tx[1]);
 	if (len)
@@ -636,30 +651,40 @@ static int tcm_command(struct tcm_ts *ts, u8 cmd, const u8 *payload,
 	error = tcm_spi_write(ts, ts->tx, size);
 	/* Reads clock out 0xff */
 	memset(ts->tx, 0xff, TCM_XFER_SIZE);
-	mutex_unlock(&ts->io_lock);
-	if (error)
+	if (error) {
+		ts->cmd = 0;
+		mutex_unlock(&ts->io_lock);
 		goto out;
+	}
+	mutex_unlock(&ts->io_lock);
 
 	if (!wait_for_completion_timeout(&ts->cmd_done,
 					 msecs_to_jiffies(TCM_CMD_TIMEOUT_MS))) {
-		dev_err(&ts->spi->dev, "command %#04x timed out\n", cmd);
-		error = -ETIMEDOUT;
-		goto out;
+		mutex_lock(&ts->io_lock);
+		if (!try_wait_for_completion(&ts->cmd_done)) {
+			ts->cmd = 0;
+			mutex_unlock(&ts->io_lock);
+			dev_err(&ts->spi->dev, "command %#04x timed out\n", cmd);
+			error = -ETIMEDOUT;
+			goto out;
+		}
+	} else {
+		mutex_lock(&ts->io_lock);
 	}
 
+	ts->cmd = 0;
 	if (ts->resp_code != TCM_STATUS_OK) {
 		dev_err(&ts->spi->dev, "command %#04x failed: status %#04x\n",
 			cmd, ts->resp_code);
 		error = -EIO;
-		goto out;
+	} else {
+		if (resp)
+			memcpy(resp, ts->resp, min(ts->resp_len, resp_size));
+		error = ts->resp_len;
 	}
-
-	if (resp)
-		memcpy(resp, ts->resp, min(ts->resp_len, resp_size));
-	error = ts->resp_len;
+	mutex_unlock(&ts->io_lock);
 
 out:
-	ts->cmd = 0;
 	mutex_unlock(&ts->cmd_lock);
 	return error;
 }
@@ -779,6 +804,27 @@ static int tcm_get_info(struct tcm_ts *ts)
 
 	ret = tcm_command(ts, TCM_CMD_GET_APP_INFO, NULL, 0,
 			  &ts->app, sizeof(ts->app));
+	if (ret == 0 && !ts->crc_confirmed) {
+		bool prev_crc, prev_known;
+
+		mutex_lock(&ts->io_lock);
+		prev_crc = ts->has_crc;
+		prev_known = ts->crc_known;
+		ts->has_crc = !prev_crc;
+		ts->crc_known = true;
+		mutex_unlock(&ts->io_lock);
+
+		dev_info(dev, "empty app info, retrying with message CRC %s\n",
+			 !prev_crc ? "on" : "off");
+		ret = tcm_command(ts, TCM_CMD_GET_APP_INFO, NULL, 0,
+				  &ts->app, sizeof(ts->app));
+		if (ret <= 0) {
+			mutex_lock(&ts->io_lock);
+			ts->has_crc = prev_crc;
+			ts->crc_known = prev_known;
+			mutex_unlock(&ts->io_lock);
+		}
+	}
 	if (ret < 0)
 		return ret;
 	if (ret < (int)(offsetof(struct tcm_app_info, max_objects) + 2)) {
@@ -924,8 +970,10 @@ static int tcm_probe(struct spi_device *spi)
 	enable_irq(spi->irq);
 
 	error = tcm_reset_and_identify(ts);
-	if (error)
+	if (error) {
+		disable_irq(spi->irq);
 		return dev_err_probe(dev, error, "device did not identify\n");
+	}
 
 	/* Able to wake the system on a touch; off until user space asks. */
 	device_set_wakeup_capable(dev, true);
@@ -936,8 +984,10 @@ static int tcm_probe(struct spi_device *spi)
 		 ts->has_crc ? "on" : "off");
 
 	error = tcm_get_info(ts);
-	if (error)
+	if (error) {
+		disable_irq(spi->irq);
 		return dev_err_probe(dev, error, "failed to read sensor info\n");
+	}
 
 	dev_info(dev, "app fw %#06x, config %16phN, %ux%u, %u objects, %u byte report config\n",
 		 le16_to_cpu(ts->app.version), ts->app.customer_config_id,
@@ -949,10 +999,21 @@ static int tcm_probe(struct spi_device *spi)
 	 * dropped by tcm_read_message().
 	 */
 	error = tcm_input_init(ts);
-	if (error)
+	if (error) {
+		disable_irq(spi->irq);
 		return dev_err_probe(dev, error, "failed to register input\n");
+	}
 
 	return 0;
+}
+
+static void tcm_remove(struct spi_device *spi)
+{
+	struct tcm_ts *ts = spi_get_drvdata(spi);
+
+	/* Quiesce the threaded IRQ before devres frees report_cfg and input. */
+	WRITE_ONCE(ts->input_ready, false);
+	disable_irq(spi->irq);
 }
 
 /*
@@ -978,7 +1039,8 @@ static int tcm_suspend(struct device *dev)
 	WRITE_ONCE(ts->suspended, true);
 	/* A thread already reading finishes before the bus can suspend. */
 	synchronize_irq(irq);
-	if (enable_irq_wake(irq))
+	ts->irq_wake = !enable_irq_wake(irq);
+	if (!ts->irq_wake)
 		dev_warn(dev, "could not arm the touch interrupt for wakeup\n");
 	return 0;
 }
@@ -993,10 +1055,13 @@ static int tcm_resume(struct device *dev)
 		return 0;
 	}
 
-	disable_irq_wake(irq);
-	/* The IRQ thread can't be in its deferral once this returns. */
-	synchronize_irq(irq);
+	if (ts->irq_wake) {
+		disable_irq_wake(irq);
+		ts->irq_wake = false;
+	}
 	WRITE_ONCE(ts->suspended, false);
+	/* Any handler that saw suspended=true finishes before this returns. */
+	synchronize_irq(irq);
 	if (READ_ONCE(ts->irq_deferred)) {
 		WRITE_ONCE(ts->irq_deferred, false);
 		/* Still asserted, so the thread now reads what woke us. */
@@ -1029,6 +1094,7 @@ static struct spi_driver tcm_driver = {
 	},
 	.id_table = tcm_spi_ids,
 	.probe = tcm_probe,
+	.remove = tcm_remove,
 };
 module_spi_driver(tcm_driver);
 
