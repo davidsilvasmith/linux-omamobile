@@ -86,6 +86,7 @@
 #define DC9X00_LAYER_DST_SIZE		0x182a0
 #define DC9X00_LAYER_SHADOW_EN		BIT(0)
 #define DC9X00_LAYER0_OUT_MUX		0xd7000
+#define DC9X00_BE_LAYER0_OUT_MUX	0xe7000
 
 #define DC9X00_FMT_ARGB8888		0x0U
 #define DC9X00_FMT_XRGB8888		0x1U
@@ -103,6 +104,7 @@
 #define DC9X00_BE_INTR_STS0		0x80008
 #define DC9X00_BE_STS0_DISP0_FS		BIT(0)
 #define DC9X00_BE_STS0_DISP0_FD		BIT(1)
+#define DC9X00_BE_STS0_DISP0_UR		BIT(2)
 #define DC9X00_BE_STS0_DISP0_VB		BIT(25)
 #define DC9X00_BE_STS0_CLEAR_MASK	0xffff1fffU
 #define DC9X00_BE_INTR_STS1		0x8001c
@@ -116,9 +118,14 @@
 #define DC9X00_BE_BLD0_H		0x88298
 
 #define DC9X00_DISP0_SHADOW_EN		0x8c000
+#define DC9X00_DISP0_SHADOW_EN2		0x8c004
 #define DC9X00_DISP0_BUS_FMT		0x8c028
 #define DC9X00_DISP0_BLD_W		0x8c044
 #define DC9X00_DISP0_BLD_H		0x8c048
+#define DC9X00_BE_LUT0_BASE		0xd2010
+#define DC9X00_BE_LUT1_BASE		0xd2144
+#define DC9X00_BE_LUT_EN0		0xd21f0
+#define DC9X00_BE_LUT_EN1		0xd21f4
 #define DC9X00_BE_DSC_SEL0		0x909bc
 #define DC9X00_BE_PANEL_H		0x909cc
 #define DC9X00_BE_PANEL_V		0x909d0
@@ -262,6 +269,9 @@ struct malibu_dc9x00 {
 	struct delayed_work flip_timeout;
 
 	u64 frame_irqs;
+	u64 fs_irqs;
+	u64 fd_irqs;
+	u64 ur_irqs;
 	u32 storm_count;
 	ktime_t storm_window;
 };
@@ -513,16 +523,62 @@ static int dc9x00_config_dsc0(struct malibu_dc9x00 *dc,
 	return 0;
 }
 
+static const u32 dc9x00_be_lut0[] = {
+	0x03d3ff32, 0x279af561, 0xf561279a, 0xff3203d3, 0xff420000,
+	0xf5c103ac, 0x2a2e24f9, 0x03f1f517, 0x0000ff22, 0x037eff54,
+	0x224bf637, 0xf4e62cac, 0xff150405, 0xff670000, 0xf6be0349,
+	0x2f121f95, 0x040ff4d1, 0x0000ff0b, 0x030fff79, 0x1cdbf756,
+	0xf4d9315d, 0xff03040e, 0xff8c0000, 0xf7fb02d0, 0x33881a21,
+	0x0401f500, 0x0000feff, 0x028eff9e, 0x176af8ab, 0xf5483592,
+	0xfefe03e7, 0xffaf0000, 0xf9640249, 0x377414bb, 0x03c0f5b3,
+	0x0000ff02, 0x0203ffbf, 0x1217fa23, 0xf641392d, 0xff0a038c,
+	0xffce0000, 0xfae601bc, 0x3aba0f81, 0x034af6f4, 0x0000ff17,
+	0x0176ffdb, 0x0cfefbab, 0xf7cd3c18, 0xff2802f9, 0xffe70000,
+	0xfc6f0130, 0x3d450a8f, 0x029bf8cc, 0x0000ff3f, 0x00edfff0,
+	0x0839fd31, 0xf9f13e3e, 0xff5b022f, 0xfff70000, 0xfdf000ac,
+	0x3f0105fc, 0x01b6fb3d, 0x0000ff7d, 0x006ffffc, 0x03ddfea8,
+	0xfcae3f8e, 0xffa40130, 0xffff0000, 0xff590035, 0x3fe301de,
+	0x009dfe45, 0x0000ffd0, 0x00000000, 0x00000000, 0x00004000,
+	0x00000000, 0x00000000,
+};
+
+static const u32 dc9x00_be_lut1[] = {
+	0x23fffc01, 0xfc0123ff, 0xfc600000, 0x26b72142, 0x0000fba7,
+	0x1e84fcc2, 0xfb542966, 0xfd240000, 0x2c061bca, 0x0000fb0c,
+	0x1917fd86, 0xfad12e92, 0xfde40000, 0x31061670, 0x0000faa6,
+	0x13d9fe3e, 0xfa8e335b, 0xfe910000, 0x358d1156, 0x0000fa8c,
+	0x0ee9fede, 0xfaa23797, 0xff230000, 0x39730c96, 0x0000fad4,
+	0x0a60ff5f, 0xfb253b1c, 0xff910000, 0x3c8f084a, 0x0000fb96,
+	0x0656ffba, 0xfc2b3dc5, 0xffda0000, 0x3ebb0486, 0x0000fce5,
+	0x02dcfff0, 0xfdc63f6e, 0xfffc0000, 0x3fdb015a, 0x0000fecf,
+	0x00000000, 0x00004000, 0x00000000,
+};
+
+static void dc9x00_be_hw_init(struct malibu_dc9x00 *dc)
+{
+	unsigned int i;
+
+	writel(0x8000U, dc->regs + DC9X00_BE_LUT_EN0);
+	writel(0x8000U, dc->regs + DC9X00_BE_LUT_EN1);
+	for (i = 0; i < ARRAY_SIZE(dc9x00_be_lut0); i++)
+		writel(dc9x00_be_lut0[i], dc->regs + DC9X00_BE_LUT0_BASE + i * 4);
+	for (i = 0; i < ARRAY_SIZE(dc9x00_be_lut1); i++)
+		writel(dc9x00_be_lut1[i], dc->regs + DC9X00_BE_LUT1_BASE + i * 4);
+}
+
 static void dc9x00_set_disp0_shadow(struct malibu_dc9x00 *dc, bool enable)
 {
 	u32 shadow = readl(dc->regs + DC9X00_DISP0_SHADOW_EN);
+	u32 shadow2 = readl(dc->regs + DC9X00_DISP0_SHADOW_EN2);
 	u32 ctrl2 = readl(dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
 
 	if (enable) {
 		writel(shadow | BIT(0), dc->regs + DC9X00_DISP0_SHADOW_EN);
+		writel(shadow2 | BIT(0), dc->regs + DC9X00_DISP0_SHADOW_EN2);
 		writel(ctrl2 | BIT(0), dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
 	} else {
 		writel(shadow & ~BIT(0), dc->regs + DC9X00_DISP0_SHADOW_EN);
+		writel(shadow2 & ~BIT(0), dc->regs + DC9X00_DISP0_SHADOW_EN2);
 		writel(ctrl2 & ~BIT(0), dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
 	}
 }
@@ -551,6 +607,7 @@ static void dc9x00_cold_enable_display(struct malibu_dc9x00 *dc,
 	 */
 	writel(1, dc->regs + DC9X00_DISP0_OUT_EN);
 	dc9x00_set_disp0_shadow(dc, false);
+	dc9x00_be_hw_init(dc);
 
 	writel(mode->hdisplay, dc->regs + DC9X00_BE_PANEL_H);
 	writel(mode->vdisplay, dc->regs + DC9X00_BE_PANEL_V);
@@ -628,7 +685,7 @@ static void dc9x00_flip_timeout(struct work_struct *work)
 	spin_lock_irqsave(&dc->lock, flags);
 	if (dc->flip_pending) {
 		dev_warn_ratelimited(dc->dev,
-				     "flip timed out waiting for vblank (sts0=0x%08x sts1=0x%08x fe0=0x%08x dsc=0x%08x/%08x/%08x/%08x dsc_c=%08x/%08x out=0x%08x en=0x%08x disp=%ux%u out_bld=%ux%u fmt=0x%x sh=%x/%x mux=0x%08x/%08x/lmux=%x bld=%08x/%ux%u fe=%08x/%08x/%08x irqs=%llu)\n",
+				     "flip timed out waiting for vblank (sts0=0x%08x sts1=0x%08x fe0=0x%08x dsc=0x%08x/%08x/%08x/%08x dsc_c=%08x/%08x out=0x%08x en=0x%08x disp=%ux%u out_bld=%ux%u fmt=0x%x sh=%x/%x/%x mux=0x%08x/%08x/lmux=%x/%x bld=%08x/%ux%u fe=%08x/%08x/%08x irqs=%llu fs=%llu fd=%llu ur=%llu)\n",
 				     readl(dc->regs + DC9X00_BE_INTR_STS0),
 				     readl(dc->regs + DC9X00_BE_INTR_STS1),
 				     readl(dc->regs + 0x0f0),
@@ -646,17 +703,20 @@ static void dc9x00_flip_timeout(struct work_struct *work)
 				     readl(dc->regs + DC9X00_DISP0_BLD_H2),
 				     readl(dc->regs + DC9X00_DISP0_OUT_FMT),
 				     readl(dc->regs + DC9X00_DISP0_SHADOW_EN),
+				     readl(dc->regs + DC9X00_DISP0_SHADOW_EN2),
 				     readl(dc->regs + DC9X00_DISP0_SHADOW_CTRL2),
 				     readl(dc->regs + DC9X00_BE_OUT_MUX),
 				     readl(dc->regs + DC9X00_BE_PANEL_OUT_MUX),
 				     readl(dc->regs + DC9X00_LAYER0_OUT_MUX),
+				     readl(dc->regs + DC9X00_BE_LAYER0_OUT_MUX),
 				     readl(dc->regs + DC9X00_BE_LAYER0_CFG0),
 				     readl(dc->regs + DC9X00_DISP0_BLD_W),
 				     readl(dc->regs + DC9X00_DISP0_BLD_H),
 				     readl(dc->regs + DC9X00_LAYER_SHADOW_EN0),
 				     readl(dc->regs + DC9X00_LAYER_Y_ADDR_LO),
 				     readl(dc->regs + DC9X00_LAYER_CTRL),
-				     dc->frame_irqs);
+				     dc->frame_irqs, dc->fs_irqs,
+				     dc->fd_irqs, dc->ur_irqs);
 		dc9x00_complete_flip_locked(dc);
 	}
 	spin_unlock_irqrestore(&dc->lock, flags);
@@ -704,10 +764,28 @@ static irqreturn_t malibu_dc9x00_frame_start(int irq, void *data)
 		return IRQ_NONE;
 
 	sts = readl(dc->regs + DC9X00_BE_INTR_STS0);
-	if (!sts)
+	if (!sts) {
+		if (irq == dc->irq_ur) {
+			spin_lock_irqsave(&dc->lock, flags);
+			dc->ur_irqs++;
+			spin_unlock_irqrestore(&dc->lock, flags);
+			writel(DC9X00_BE_STS0_DISP0_UR,
+			       dc->regs + DC9X00_BE_INTR_STS0);
+			return IRQ_HANDLED;
+		}
 		return IRQ_NONE;
+	}
 
 	writel(sts, dc->regs + DC9X00_BE_INTR_STS0);
+	spin_lock_irqsave(&dc->lock, flags);
+	if (sts & DC9X00_BE_STS0_DISP0_FS)
+		dc->fs_irqs++;
+	if (sts & DC9X00_BE_STS0_DISP0_FD)
+		dc->fd_irqs++;
+	if (sts & DC9X00_BE_STS0_DISP0_UR)
+		dc->ur_irqs++;
+	spin_unlock_irqrestore(&dc->lock, flags);
+
 	if (!(sts & (DC9X00_BE_STS0_DISP0_FS | DC9X00_BE_STS0_DISP0_FD |
 		     DC9X00_BE_STS0_DISP0_VB)))
 		return IRQ_HANDLED;
@@ -816,6 +894,7 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 		       dc->regs + DC9X00_LAYER_DST_SIZE);
 		writel(0x000000ffU, dc->regs + DC9X00_LAYER_STD_BLD);
 		writel(0, dc->regs + DC9X00_LAYER0_OUT_MUX);
+		writel(0, dc->regs + DC9X00_BE_LAYER0_OUT_MUX);
 
 		writel(0x3ffU, dc->regs + DC9X00_BE_LAYER0_ALPHA);
 		bld0 = readl(dc->regs + DC9X00_BE_LAYER0_CFG0) & 0xf0000000U;
