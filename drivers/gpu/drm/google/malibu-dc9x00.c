@@ -245,9 +245,10 @@ static bool test_pattern;
 module_param(test_pattern, bool, 0444);
 MODULE_PARM_DESC(test_pattern, "Enable BE0 solid color display test pattern on cold init");
 
-static bool link_node;
+static bool link_node = true;
 module_param(link_node, bool, 0444);
-MODULE_PARM_DESC(link_node, "Program DC9x00 Link-Node Group 0 registers (default: off)");
+MODULE_PARM_DESC(link_node,
+		 "Program DC9x00 Link-Node Group 0 registers when all PDs/clks ready (default: on)");
 
 static const struct drm_display_mode grizzly_panel_mode = {
 	.clock = (1280 + 80 + 24 + 42) * (2856 + 12 + 4 + 22) * 120 / 1000,
@@ -309,7 +310,6 @@ struct malibu_dc9x00 {
 	int irq;
 	int irq_fd;
 	int irq_ur;
-	bool pm_held;
 	bool irqs_on;
 	bool kms;
 	bool has_bridge;
@@ -1564,6 +1564,13 @@ static void malibu_dc9x00_select_default_mode(struct malibu_dc9x00 *dc)
 	}
 }
 
+static void malibu_dc9x00_pm_put(void *data)
+{
+	struct device *dev = data;
+
+	pm_runtime_put_sync(dev);
+}
+
 static int malibu_dc9x00_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -1629,34 +1636,28 @@ static int malibu_dc9x00_probe(struct platform_device *pdev)
 		ret = pm_runtime_resume_and_get(dev);
 		if (ret < 0)
 			return ret;
-		dc->pm_held = true;
+		ret = devm_add_action_or_reset(dev, malibu_dc9x00_pm_put, dev);
+		if (ret)
+			return ret;
 	}
 
 	clk = devm_clk_get_optional_enabled(dev, "be");
-	if (IS_ERR(clk)) {
-		ret = PTR_ERR(clk);
-		goto err_pm;
-	}
+	if (IS_ERR(clk))
+		return PTR_ERR(clk);
 
 	clk = devm_clk_get_optional_enabled(dev, "fe0");
-	if (IS_ERR(clk)) {
-		ret = PTR_ERR(clk);
-		goto err_pm;
-	}
+	if (IS_ERR(clk))
+		return PTR_ERR(clk);
 
 	clk_fe1 = devm_clk_get_optional_enabled(dev, "fe1");
-	if (IS_ERR(clk_fe1)) {
-		ret = PTR_ERR(clk_fe1);
-		goto err_pm;
-	}
+	if (IS_ERR(clk_fe1))
+		return PTR_ERR(clk_fe1);
 
 	clk_chnl = devm_clk_get_optional_enabled(dev, "chnl");
-	if (IS_ERR(clk_chnl)) {
-		ret = PTR_ERR(clk_chnl);
-		goto err_pm;
-	}
+	if (IS_ERR(clk_chnl))
+		return PTR_ERR(clk_chnl);
 
-	dc->link_node_ready = (dc->pd_list && dc->pd_list->num_pds >= 2) &&
+	dc->link_node_ready = (dc->pd_list && dc->pd_list->num_pds >= 4) &&
 			      clk_fe1 && clk_chnl;
 	be_iso = readl(dc->regs + DC9X00_BE_CLK_ISO);
 	if (be_iso)
@@ -1691,14 +1692,14 @@ static int malibu_dc9x00_probe(struct platform_device *pdev)
 	ret = devm_request_irq(dev, dc->irq, malibu_dc9x00_frame_start,
 			       0, dev_name(dev), dc);
 	if (ret)
-		goto err_pm;
+		return ret;
 
 	dc->irq_fd = platform_get_irq_byname_optional(pdev, "frame-done");
 	if (dc->irq_fd > 0) {
 		ret = devm_request_irq(dev, dc->irq_fd, malibu_dc9x00_frame_start,
 				       0, "dc9x00-fd", dc);
 		if (ret)
-			goto err_pm;
+			return ret;
 	}
 
 	dc->irq_ur = platform_get_irq_byname_optional(pdev, "underrun");
@@ -1706,7 +1707,7 @@ static int malibu_dc9x00_probe(struct platform_device *pdev)
 		ret = devm_request_irq(dev, dc->irq_ur, malibu_dc9x00_frame_start,
 				       0, "dc9x00-ur", dc);
 		if (ret)
-			goto err_pm;
+			return ret;
 	}
 
 	dc->storm_window = ktime_get();
@@ -1758,11 +1759,6 @@ static int malibu_dc9x00_probe(struct platform_device *pdev)
 
 err_irqs:
 	dc9x00_irqs_off(dc);
-err_pm:
-	if (dc->pm_held) {
-		pm_runtime_put_sync(dev);
-		dc->pm_held = false;
-	}
 	return ret;
 }
 
@@ -1780,8 +1776,6 @@ static void malibu_dc9x00_remove(struct platform_device *pdev)
 	}
 	dc9x00_irqs_off(dc);
 	if (stage == DC9X00_STAGE_SCAFFOLD && sample_be_csr)
-		pm_runtime_put_sync(&pdev->dev);
-	else if (dc->pm_held)
 		pm_runtime_put_sync(&pdev->dev);
 }
 
