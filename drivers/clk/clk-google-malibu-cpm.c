@@ -44,10 +44,13 @@
 #define MALIBU_CPM_CLOCK_TIMEOUT_MS	1000
 #define MALIBU_CPM_RESET_TIMEOUT_MS	3000
 #define MALIBU_CPM_DISPLAY_DOMAIN	0x23
+#define MALIBU_CPM_GPCM_DPU_DOMAIN	0x2a
 #define MALIBU_CPM_DSI0_PIXEL_CLOCK	0x01
 #define MALIBU_CPM_DSI_PHY_CLOCK	0x03
 #define MALIBU_CPM_DISPLAY_BE_CLOCK	0x04
 #define MALIBU_CPM_DISPLAY_FE0_CLOCK	0x05
+#define MALIBU_CPM_DISPLAY_FE1_CLOCK	0x06
+#define MALIBU_CPM_DPU_CHNL_CLOCK	0x00
 #define MALIBU_CPM_CLOCK_GET_STATUS	2
 
 #define MALIBU_MBFS_DESTINATION		0x14
@@ -62,11 +65,12 @@
 #define MALIBU_MBFS_READ			0x70000000
 #define MALIBU_MBFS_WRITE		0x80000000
 #define MALIBU_MBFS_NAME_SIZE		16
-#define MALIBU_MBFS_DOMAIN_COUNT	(MALIBU_CPM_PD_DPU_FE0 + 1)
+#define MALIBU_MBFS_DOMAIN_COUNT	(MALIBU_CPM_PD_DPU_FE1 + 1)
 #define MALIBU_MBFS_NO_PARENT		-1
 #define MALIBU_MBFS_DISPLAY_WRAPPER_ID	0x08
 #define MALIBU_MBFS_DISPLAY_BE_ID	0x200
 #define MALIBU_MBFS_DISPLAY_FE0_ID	0x201
+#define MALIBU_MBFS_DISPLAY_FE1_ID	0x202
 #define MALIBU_MBFS_DISPLAY_DSI0_ID	0x203
 
 struct malibu_cpm {
@@ -1215,6 +1219,10 @@ static int malibu_cpm_register_domains(struct malibu_cpm *cpm)
 			"DpuFe0.v", MALIBU_MBFS_DISPLAY_FE0_ID, MALIBU_CPM_PD_DPU_BE,
 			.lazy = true,
 		},
+		[MALIBU_CPM_PD_DPU_FE1] = {
+			"DpuFe1.v", MALIBU_MBFS_DISPLAY_FE1_ID, MALIBU_CPM_PD_DPU_FE0,
+			.lazy = true,
+		},
 	};
 	struct device *dev = cpm->dev;
 	struct malibu_cpm_domains *provider;
@@ -1335,6 +1343,14 @@ static int malibu_cpm_register_clocks(struct malibu_cpm *cpm)
 		},
 		[MALIBU_CPM_CLK_I2C4] = { "malibu-i2c4", MALIBU_CPM_LSIOE_DOMAIN, 0x8 },
 		[MALIBU_CPM_CLK_I2C4_APB] = { "malibu-i2c4-apb", MALIBU_CPM_LSIOE_DOMAIN, 0x16 },
+		[MALIBU_CPM_CLK_DISPLAY_FE1] = {
+			"malibu-display-fe1", MALIBU_CPM_DISPLAY_DOMAIN,
+			MALIBU_CPM_DISPLAY_FE1_CLOCK,
+		},
+		[MALIBU_CPM_CLK_DPU_CHNL] = {
+			"malibu-dpu-chnl", MALIBU_CPM_GPCM_DPU_DOMAIN,
+			MALIBU_CPM_DPU_CHNL_CLOCK,
+		},
 	};
 	struct clk_hw_onecell_data *clocks;
 	unsigned int id;
