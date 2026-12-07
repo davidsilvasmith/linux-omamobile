@@ -976,8 +976,7 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 		writel(0x3ffU, dc->regs + DC9X00_BE_LAYER0_CFG2);
 		bld0 = readl(dc->regs + DC9X00_BE_LAYER0_CFG0) &
 		       DC9X00_BE_LAYER0_CFG0_PRESERVE;
-		writel(bld0 | DC9X00_BE_LAYER0_CFG0_BLEND_EN |
-		       DC9X00_BE_LAYER0_CFG0_INIT,
+		writel(bld0 | DC9X00_BE_LAYER0_CFG0_INIT,
 		       dc->regs + DC9X00_BE_LAYER0_CFG0);
 		writel(0x3ffU, dc->regs + DC9X00_BE_LAYER0_CFG3);
 		writel(0x3ffU, dc->regs + DC9X00_BE_LAYER0_CFG4);
@@ -1138,14 +1137,18 @@ static void dc9x00_crtc_atomic_disable(struct drm_crtc *crtc,
 {
 	struct malibu_dc9x00 *dc = drm_to_dc9x00(crtc->dev);
 	unsigned long flags;
-	bool was_cold = false;
+	bool was_cold = false, wait_fd = false;
+	u64 start_fd = 0;
 
 	spin_lock_irqsave(&dc->lock, flags);
+	wait_fd = dc->flip_pending || dc->fs_irqs != dc->fd_irqs;
 	if (dc->flip_pending)
 		dc9x00_complete_flip_locked(dc);
 	dc9x00_restore_boot_fb(dc);
 	if (dc->cold_init) {
 		was_cold = true;
+		wait_fd |= dc->output_started;
+		start_fd = READ_ONCE(dc->fd_irqs);
 		writel(0, dc->regs + DC9X00_DISP0_PAT_EN);
 		if (dc->output_started) {
 			writel(0, dc->regs + DC9X00_DISP0_OUTPUT_START);
@@ -1158,8 +1161,16 @@ static void dc9x00_crtc_atomic_disable(struct drm_crtc *crtc,
 	cancel_delayed_work_sync(&dc->flip_timeout);
 
 	if (was_cold) {
+		unsigned long deadline = jiffies + msecs_to_jiffies(25);
 		u32 ctrl2;
 
+		while (wait_fd && time_before(jiffies, deadline)) {
+			if (READ_ONCE(dc->fd_irqs) != start_fd ||
+			    (readl(dc->regs + DC9X00_BE_INTR_STS0) &
+			     DC9X00_BE_STS0_DISP0_FD))
+				break;
+			usleep_range(500, 1000);
+		}
 		dc9x00_wait_idle(dc);
 		spin_lock_irqsave(&dc->lock, flags);
 		writel(0, dc->regs + DC9X00_LAYER0_OUT_MUX);
