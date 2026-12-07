@@ -630,7 +630,10 @@ static int max77759_charger_get_property(struct power_supply *psy,
 		ret = get_fast_charge_current(chg);
 		break;
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX:
+		/* get_float_voltage() is in mV, the class wants uV */
 		ret = get_float_voltage(chg);
+		if (ret > 0)
+			ret *= 1000;
 		break;
 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
 		ret = get_input_current_limit(chg);
