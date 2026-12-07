@@ -479,7 +479,8 @@ static int dc9x00_config_dsc0(struct malibu_dc9x00 *dc,
 	writel((ss_num << 7) | BIT(6) | BIT(1) | BIT(0) |
 	       (((init_bytes << 18) & 0xfff80000U) + 0xc0000U),
 	       dc->regs + DC9X00_DSC0_CTRL0);
-	writel(0x072c0000U | (ss_num << 9) | initial_delay_cnt,
+	/* Bit 9 encodes DSI video_mode (0 = command mode); do not shift ss_num here. */
+	writel(0x072c0000U | initial_delay_cnt,
 	       dc->regs + DC9X00_DSC0_CTRL1);
 
 	val = (dsc.bits_per_component & 0xf) |
