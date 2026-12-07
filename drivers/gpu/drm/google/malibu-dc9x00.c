@@ -88,6 +88,7 @@
 #define DC9X00_LAYER_DMA_SRAM_SIZE	0x1809c
 #define DC9X00_LAYER_ROI_X_INIT		0x18280
 #define DC9X00_LAYER_ROI_Y_INIT		0x18284
+#define DC9X00_LAYER_DMA_SRAM_SIZE_KB	0x18290
 #define DC9X00_LAYER_DST_POS		0x1829c
 #define DC9X00_LAYER_DST_SIZE		0x182a0
 #define DC9X00_LAYER_IDLE_STS0		0x18a54
@@ -945,12 +946,13 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 
 		dc9x00_set_disp0_shadow(dc, false);
 		writel(0, dc->regs + DC9X00_DISP0_PAT_EN);
-		writel(0x7fU, dc->regs + DC9X00_LAYER_AXI_BURST);
 		dma_sram_size = round_up(max_t(u32, fb->pitches[0] * 4U,
 					       0x10000U),
 					 0x10000U);
 		writel(1U, dc->regs + DC9X00_LAYER_DMA_SRAM_ID);
 		writel(dma_sram_size, dc->regs + DC9X00_LAYER_DMA_SRAM_SIZE);
+		writel(dma_sram_size >> 10,
+		       dc->regs + DC9X00_LAYER_DMA_SRAM_SIZE_KB);
 		writel(0U, dc->regs + DC9X00_LAYER_ROI_X_INIT);
 		writel(0U, dc->regs + DC9X00_LAYER_ROI_Y_INIT);
 		writel(0, dc->regs + DC9X00_LAYER_U_ADDR_LO);
@@ -993,7 +995,7 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 	writel(DC9X00_BE_STS0_DISP0_FS | DC9X00_BE_STS0_DISP0_FD,
 	       dc->regs + DC9X00_BE_INTR_STS0);
 	/* Arm DISP0/BE0 shadow registers before starting output or SOF trigger. */
-	if (dc->cold_init && !dc->output_started)
+	if (dc->cold_init)
 		dc9x00_set_disp0_shadow(dc, true);
 	dc9x00_start_disp0_locked(dc);
 	spin_unlock_irqrestore(&dc->lock, flags);
@@ -1140,7 +1142,11 @@ static void dc9x00_crtc_atomic_disable(struct drm_crtc *crtc,
 	dc9x00_restore_boot_fb(dc);
 	if (dc->cold_init) {
 		was_cold = true;
+		writel(0, dc->regs + DC9X00_LAYER0_OUT_MUX);
+		writel(0, dc->regs + DC9X00_BE_LAYER0_OUT_MUX);
 		writel(0, dc->regs + DC9X00_DISP0_PAT_EN);
+		writel(readl(dc->regs + DC9X00_BE_PANEL_OUT_MUX) & ~0x7U,
+		       dc->regs + DC9X00_BE_PANEL_OUT_MUX);
 		if (dc->output_started) {
 			writel(0, dc->regs + DC9X00_DISP0_OUTPUT_START);
 			writel(0, dc->regs + DC9X00_DISP0_SW_SOF_TRIGGER);
@@ -1159,16 +1165,15 @@ static void dc9x00_crtc_atomic_disable(struct drm_crtc *crtc,
 		writel(readl(dc->regs + DC9X00_DISP0_CMD_VFP) &
 		       ~DC9X00_DISP0_CMD_VFP_TE_EN,
 		       dc->regs + DC9X00_DISP0_CMD_VFP);
+		writel(0, dc->regs + DC9X00_DISP0_OUT_EN);
 		ctrl2 = readl(dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
 		writel(ctrl2 | DC9X00_DISP0_HARD_RESET,
 		       dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
-		writel(0, dc->regs + DC9X00_DISP0_OUT_EN);
-		writel(readl(dc->regs + DC9X00_BE_PANEL_OUT_MUX) & ~0x7U,
-		       dc->regs + DC9X00_BE_PANEL_OUT_MUX);
 		writel(dc->boot_intr_en, dc->regs + DC9X00_BE_INTR_EN0);
 		writel(DC9X00_BE_STS0_CLEAR_MASK,
 		       dc->regs + DC9X00_BE_INTR_STS0);
 		spin_unlock_irqrestore(&dc->lock, flags);
+		dc9x00_wait_be_idle(dc);
 	}
 
 	drm_crtc_vblank_off(crtc);

@@ -192,6 +192,7 @@ struct dw_mipi_dsi2h {
 	unsigned long mode_flags;
 	unsigned int channel;
 	bool phy_powered;
+	bool clks_pm_held;
 	bool host_enabled;
 	bool ulps_active;
 	bool handoff_active;
@@ -782,6 +783,18 @@ static void dw_mipi_dsi2h_program_timings(struct dw_mipi_dsi2h *dsi2h)
 	}
 }
 
+static void dw_mipi_dsi2h_release_clks_pm(struct dw_mipi_dsi2h *dsi2h)
+{
+	if (!dsi2h->clks_pm_held)
+		return;
+
+	dsi2h->clks_pm_held = false;
+	clk_disable_unprepare(dsi2h->pix_clk);
+	clk_disable_unprepare(dsi2h->sys_clk);
+	clk_disable_unprepare(dsi2h->pclk);
+	pm_runtime_put_sync(dsi2h->dev);
+}
+
 static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 {
 	u32 core_sts = 0, phy_sts = 0;
@@ -792,26 +805,29 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 	dw_dsi2h_import_device_config(dsi2h);
 	dsi2h->handoff_active = false;
 
-	ret = pm_runtime_resume_and_get(dsi2h->dev);
-	if (ret < 0) {
-		dev_err(dsi2h->dev, "runtime PM resume failed: %d\n", ret);
-		return;
-	}
+	if (!dsi2h->clks_pm_held) {
+		ret = pm_runtime_resume_and_get(dsi2h->dev);
+		if (ret < 0) {
+			dev_err(dsi2h->dev, "runtime PM resume failed: %d\n", ret);
+			return;
+		}
 
-	ret = clk_prepare_enable(dsi2h->pclk);
-	if (ret) {
-		dev_err(dsi2h->dev, "pclk enable failed: %d\n", ret);
-		goto err_pm;
-	}
-	ret = clk_prepare_enable(dsi2h->sys_clk);
-	if (ret) {
-		dev_err(dsi2h->dev, "sys_clk enable failed: %d\n", ret);
-		goto err_pclk;
-	}
-	ret = clk_prepare_enable(dsi2h->pix_clk);
-	if (ret) {
-		dev_err(dsi2h->dev, "pix_clk enable failed: %d\n", ret);
-		goto err_sys_clk;
+		ret = clk_prepare_enable(dsi2h->pclk);
+		if (ret) {
+			dev_err(dsi2h->dev, "pclk enable failed: %d\n", ret);
+			goto err_pm;
+		}
+		ret = clk_prepare_enable(dsi2h->sys_clk);
+		if (ret) {
+			dev_err(dsi2h->dev, "sys_clk enable failed: %d\n", ret);
+			goto err_pclk;
+		}
+		ret = clk_prepare_enable(dsi2h->pix_clk);
+		if (ret) {
+			dev_err(dsi2h->dev, "pix_clk enable failed: %d\n", ret);
+			goto err_sys_clk;
+		}
+		dsi2h->clks_pm_held = true;
 	}
 	dsi2h->host_enabled = true;
 	if (_dsi_has_power_during_handoff_dt(dsi2h)) {
@@ -819,6 +835,10 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 		return;
 	}
 
+	regmap_field_update_bits_base(dsi2h->fld_pwr_up, 1, 0,
+				      NULL, false, false);
+	regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET, 0);
+	usleep_range(10, 20);
 	regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET,
 		     DSI2H_SYS_RSTN | DSI2H_PHY_RSTN | DSI2H_IPI_RSTN);
 	dw_mipi_dsi2h_program_timings(dsi2h);
@@ -865,7 +885,8 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 
 err_clks:
 	dsi2h->host_enabled = false;
-	clk_disable_unprepare(dsi2h->pix_clk);
+	dw_mipi_dsi2h_release_clks_pm(dsi2h);
+	return;
 err_sys_clk:
 	clk_disable_unprepare(dsi2h->sys_clk);
 err_pclk:
@@ -903,7 +924,7 @@ static void dw_mipi_dsi2h_bridge_post_atomic_disable(struct drm_bridge *bridge,
 {
 	struct dw_mipi_dsi2h *dsi2h = bridge_to_dsi2h(bridge);
 	u32 sts = 0;
-	int ret;
+	int ret = 0;
 
 	guard(mutex)(&dsi2h->lock);
 
@@ -913,29 +934,45 @@ static void dw_mipi_dsi2h_bridge_post_atomic_disable(struct drm_bridge *bridge,
 					       !(sts & (DSI2H_CORE_BUSY |
 							DSI2H_IPI_BUSY |
 							DSI2H_CRI_BUSY)),
-					       DSI2H_CRI_POLL_US, 20000);
+					       DSI2H_CRI_POLL_US, 25000);
+		if (ret) {
+			regmap_field_update_bits_base(dsi2h->fld_pwr_up, 1, 0,
+						      NULL, false, false);
+			regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET, 0);
+			usleep_range(10, 20);
+			regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET,
+				     DSI2H_SYS_RSTN | DSI2H_PHY_RSTN |
+				     DSI2H_IPI_RSTN);
+			ret = regmap_read_poll_timeout(dsi2h->regmap,
+						       DSI2H_CORE_STATUS, sts,
+						       !(sts & (DSI2H_CORE_BUSY |
+								DSI2H_IPI_BUSY |
+								DSI2H_CRI_BUSY)),
+						       DSI2H_CRI_POLL_US, 5000);
+		}
 		if (ret)
 			dev_warn(dsi2h->dev,
 				 "DSI2H core still busy before power-down (sts=0x%08x)\n",
 				 sts);
-
-		regmap_field_update_bits_base(dsi2h->fld_pwr_up, 1, 0,
-					      NULL, false, false);
-		regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET, 0);
 	}
+
+	dsi2h->ulps_active = false;
+	dsi2h->host_enabled = false;
 
 	if (dsi2h->phy_powered) {
 		phy_power_off(dsi2h->phy);
 		phy_exit(dsi2h->phy);
 		dsi2h->phy_powered = false;
 	}
-	dsi2h->ulps_active = false;
-	dsi2h->host_enabled = false;
 
-	clk_disable_unprepare(dsi2h->pix_clk);
-	clk_disable_unprepare(dsi2h->sys_clk);
-	clk_disable_unprepare(dsi2h->pclk);
-	pm_runtime_put_sync(dsi2h->dev);
+	if (ret) {
+		dev_warn(dsi2h->dev,
+			 "Keeping DSI2H clocks/PM held while busy (sts=0x%08x) to avoid NOC hang\n",
+			 sts);
+		return;
+	}
+
+	dw_mipi_dsi2h_release_clks_pm(dsi2h);
 }
 
 static void dw_mipi_dsi2h_bridge_mode_set(struct drm_bridge *bridge,
@@ -1067,6 +1104,7 @@ static void dw_mipi_dsi2h_remove(struct platform_device *pdev)
 {
 	struct dw_mipi_dsi2h *dsi2h = platform_get_drvdata(pdev);
 
+	dw_mipi_dsi2h_release_clks_pm(dsi2h);
 	mipi_dsi_host_unregister(&dsi2h->dsi_host);
 }
 
