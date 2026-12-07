@@ -116,6 +116,7 @@
 #define CDPHY_LANE_TWAKEUP_REG		0x24
 #define CDPHY_LANE_TCLKZERO_REG		0x28
 #define CDPHY_LANE_TCLKTRAIL_REG	0x30
+#define CDPHY_CLANE_TLPX_DCO_REG	0x34
 
 /*
  * G301 APB wrapper register bank (0x0f7d8800 / 0x0f7f8800, size 0x800).
@@ -232,13 +233,21 @@ struct dw_cdphy_pll_cfg {
 
 struct dw_cdphy_lane_timing {
 	u16 tlpx;
-	u16 thsprpr;
-	u16 thszero;
-	u16 thstrail;
+	u16 thsprpr_dco;
+	u16 clane_thsprpr;
+	u16 dlane_thsprpr;
+	u16 clane_thszero;
+	u16 dlane_thszero;
+	u16 clane_thstrail;
+	u16 dlane_thstrail;
 	u16 thsexit;
 	u16 tclkpre;
 	u16 tclkpost;
-	u16 twakeup;
+	u16 clane_twakeup;
+	u16 dlane_twakeup;
+	u16 tclkzero;
+	u16 tclktrail;
+	u16 clane_tlpx_dco;
 };
 
 struct dw_mipi_cdphy {
@@ -280,22 +289,6 @@ static const struct regmap_config dw_cdphy_apb_regmap_cfg = {
 	.reg_stride = 4,
 	.max_register = 0x7fc,
 };
-
-static u16 dw_cdphy_ps_to_ui_div(unsigned int ps, u64 ui_ps, u16 min_val)
-{
-	u64 ticks;
-
-	if (!ui_ps)
-		return min_val;
-
-	ticks = DIV_ROUND_UP_ULL(ps, ui_ps * 8);
-	if (ticks < min_val)
-		ticks = min_val;
-	if (ticks > U16_MAX)
-		ticks = U16_MAX;
-
-	return (u16)ticks;
-}
 
 static const struct dw_cdphy_vco_band *dw_cdphy_find_band(u32 half_rate_khz)
 {
@@ -386,20 +379,50 @@ static int pll_calc_v2(unsigned long f_clkin_hz, unsigned long hs_clk_hz,
 static void dphy_regs_calc(const struct phy_configure_opts_mipi_dphy *cfg,
 			   struct dw_cdphy_lane_timing *t)
 {
-	u64 ui_ps;
+	u32 mbps, ui_ps, t8ui, t_clkp, t_dlp;
+	s32 t_s;
 
-	ui_ps = div64_u64(1000000000000ULL, cfg->hs_clk_rate);
-	if (!ui_ps)
-		ui_ps = 1;
+	/*
+	 * G301 D-PHY uses separate clock-lane and data-lane HS timing margins
+	 * derived from the link data rate in Mbps (rounded-closest integer UI).
+	 */
+	mbps = clamp_t(u32, DIV_ROUND_CLOSEST_ULL(cfg->hs_clk_rate, 1000000ULL),
+		       80, 4500);
+	ui_ps = DIV_ROUND_CLOSEST(1000000U, mbps);
+	t8ui = 8 * ui_ps;
 
-	t->tlpx = dw_cdphy_ps_to_ui_div(cfg->lpx, ui_ps, 2);
-	t->thsprpr = dw_cdphy_ps_to_ui_div(cfg->hs_prepare, ui_ps, 2);
-	t->thszero = dw_cdphy_ps_to_ui_div(cfg->hs_zero, ui_ps, 4);
-	t->thstrail = dw_cdphy_ps_to_ui_div(cfg->hs_trail, ui_ps, 2);
-	t->thsexit = dw_cdphy_ps_to_ui_div(cfg->hs_exit, ui_ps, 4);
-	t->tclkpre = clamp_t(u16, DIV_ROUND_UP(cfg->clk_pre, 8), 1, U8_MAX);
-	t->tclkpost = dw_cdphy_ps_to_ui_div(cfg->clk_post, ui_ps, 4);
-	t->twakeup = 0x10;
+	t_clkp = (12 * ui_ps + 165001U) / 2U;
+	t_dlp = (max_t(u32, t8ui, 4 * ui_ps + 60000U) +
+		 (12 * ui_ps + 105000U)) / 2U;
+	t_s = 16 * (s32)ui_ps - 16695;
+
+	t->tlpx = 11;
+	t->thsprpr_dco = 2;
+	t->clane_thsprpr = (u16)(((t8ui - 1U + t_clkp) / t8ui) + 2U);
+	t->dlane_thsprpr = (u16)(((t8ui - 1U + t_dlp) / t8ui) + 2U);
+	t->clane_thszero = (u16)max_t(s32,
+				      ((s32)(401534U - 16 * ui_ps) / (s32)t8ui) - 1,
+				      1);
+	t->dlane_thszero = (u16)max_t(s32,
+				      ((s32)(223849U - 6 * ui_ps) / (s32)t8ui) - 1,
+				      1);
+	t->clane_thstrail = (u16)max_t(s32,
+				       ((t_s + (s32)t_clkp) / 4770) - 1, 1);
+	t->dlane_thstrail = (u16)max_t(s32,
+				       ((t_s + (s32)t_dlp) / 4770) - 1, 1);
+	t->thsexit = 52;
+	t->tclkpre = 3;
+	t->tclkpost = (u16)max_t(s32,
+				 (s32)(((t8ui - 1U) +
+					((572U * ui_ps + 660005U) / 10U)) /
+				       t8ui) - 3,
+				 1);
+	t->clane_twakeup = 17;
+	t->dlane_twakeup = (u16)(((((110U * ui_ps + 1375010U) / 20U) + 17269U) /
+				  4770U) - 1U);
+	t->tclkzero = 52;
+	t->tclktrail = 23;
+	t->clane_tlpx_dco = 2;
 }
 
 static int dw_cdphy_set_ulps(struct dw_mipi_cdphy *cdphy, bool enter)
@@ -562,21 +585,29 @@ static void dw_cdphy_write_lane_timings(struct dw_mipi_cdphy *cdphy, u32 base,
 					bool is_clk,
 					const struct dw_cdphy_lane_timing *t)
 {
-	regmap_write(cdphy->tx_regmap, base + CDPHY_LANE_THSPRPR_REG, t->thsprpr);
-	regmap_write(cdphy->tx_regmap, base + CDPHY_LANE_THSZERO_REG, t->thszero);
+	regmap_write(cdphy->tx_regmap, base + CDPHY_LANE_THSPRPR_REG,
+		     is_clk ? t->clane_thsprpr : t->dlane_thsprpr);
+	regmap_write(cdphy->tx_regmap, base + CDPHY_LANE_THSZERO_REG,
+		     is_clk ? t->clane_thszero : t->dlane_thszero);
 	regmap_write(cdphy->tx_regmap, base + CDPHY_LANE_THSPRPR_DCO_REG,
-		     t->thsprpr);
+		     t->thsprpr_dco);
 	regmap_write(cdphy->tx_regmap, base + CDPHY_LANE_TLPX_REG, t->tlpx);
-	regmap_write(cdphy->tx_regmap, base + CDPHY_LANE_THSTRAIL_REG, t->thstrail);
+	regmap_write(cdphy->tx_regmap, base + CDPHY_LANE_THSTRAIL_REG,
+		     is_clk ? t->clane_thstrail : t->dlane_thstrail);
 	regmap_write(cdphy->tx_regmap, base + CDPHY_LANE_THSEXIT_REG, t->thsexit);
-	regmap_write(cdphy->tx_regmap, base + CDPHY_LANE_TWAKEUP_REG, t->twakeup);
-	regmap_write(cdphy->tx_regmap, base + CDPHY_LANE_TCLKZERO_REG, t->thszero);
-	regmap_write(cdphy->tx_regmap, base + CDPHY_LANE_TCLKTRAIL_REG, t->thstrail);
+	regmap_write(cdphy->tx_regmap, base + CDPHY_LANE_TWAKEUP_REG,
+		     is_clk ? t->clane_twakeup : t->dlane_twakeup);
+	regmap_write(cdphy->tx_regmap, base + CDPHY_LANE_TCLKZERO_REG,
+		     t->tclkzero);
+	regmap_write(cdphy->tx_regmap, base + CDPHY_LANE_TCLKTRAIL_REG,
+		     t->tclktrail);
 	if (is_clk) {
 		regmap_write(cdphy->tx_regmap, base + CDPHY_LANE_TCLKPRE_REG,
 			     t->tclkpre);
 		regmap_write(cdphy->tx_regmap, base + CDPHY_LANE_TCLKPOST_REG,
 			     t->tclkpost);
+		regmap_write(cdphy->tx_regmap, base + CDPHY_CLANE_TLPX_DCO_REG,
+			     t->clane_tlpx_dco);
 	}
 }
 
