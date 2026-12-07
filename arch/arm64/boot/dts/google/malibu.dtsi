@@ -557,6 +557,16 @@
 				output-disable;
 			};
 		};
+
+		gpio_keys_default: gpio-keys-default-pins {
+			keys-cfg {
+				pins = "PAD114", "PAD117", "PAD118";
+				function = "gpio";
+				bias-pull-up;
+				input-enable;
+				output-disable;
+			};
+		};
 	};
 
 	aoss_sgia4: interrupt-controller@e602020 {
