@@ -842,6 +842,8 @@ static int dw_dphy_configure_g301(struct phy *phy, union phy_configure_opts *opt
 	cdphy->timing = t;
 	cdphy->lanes = cfg->lanes;
 	cdphy->configured = true;
+	if (cdphy->powered)
+		dw_cdphy_set_forcetxstop(cdphy, false);
 	return 0;
 }
 
