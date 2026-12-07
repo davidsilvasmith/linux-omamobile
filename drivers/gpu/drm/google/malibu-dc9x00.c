@@ -67,6 +67,7 @@
 /* FE0 global interrupts & layer 0 (offsets from DC9x00 base 0x0f600000) */
 #define DC9X00_FE_INTR_EN0		0x000ec
 #define DC9X00_FE_INTR_EN_ALL		0x00ffffffU
+#define DC9X00_FE_BANK_SEL		0x00140
 #define DC9X00_LAYER_SHADOW_EN0		0x18000
 #define DC9X00_LAYER_AXI_BURST		0x18020
 #define DC9X00_LAYER_AXI_BURST_INIT	0x7fU
@@ -104,6 +105,7 @@
 #define DC9X00_FMT_XRGB8888		0x1U
 
 /* BE0 interrupts, commit triggers, output path 0 & DSC0 */
+#define DC9X00_BE_BANK_SEL		0x80000
 #define DC9X00_BE_INTR_EN0		0x80004
 #define DC9X00_BE_EN0_DISP0_FS		BIT(0)
 #define DC9X00_BE_EN0_DISP0_FD		BIT(1)
@@ -594,16 +596,13 @@ static void dc9x00_be_hw_init(struct malibu_dc9x00 *dc)
 static void dc9x00_set_disp0_shadow(struct malibu_dc9x00 *dc, bool enable)
 {
 	u32 shadow = readl(dc->regs + DC9X00_DISP0_SHADOW_EN);
-	u32 shadow2 = readl(dc->regs + DC9X00_DISP0_SHADOW_EN2);
 	u32 ctrl2 = readl(dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
 
 	if (enable) {
 		writel(shadow | BIT(0), dc->regs + DC9X00_DISP0_SHADOW_EN);
-		writel(shadow2 | BIT(0), dc->regs + DC9X00_DISP0_SHADOW_EN2);
 		writel(ctrl2 | BIT(0), dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
 	} else {
 		writel(shadow & ~BIT(0), dc->regs + DC9X00_DISP0_SHADOW_EN);
-		writel(shadow2 & ~BIT(0), dc->regs + DC9X00_DISP0_SHADOW_EN2);
 		writel(ctrl2 & ~BIT(0), dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
 	}
 }
@@ -625,6 +624,8 @@ static void dc9x00_cold_enable_display(struct malibu_dc9x00 *dc,
 		readl(dc->regs + DC9X00_BE_PANEL_OUT_MUX);
 
 	writel(0, dc->regs + DC9X00_BE_CLK_ISO);
+	writel(0, dc->regs + DC9X00_FE_BANK_SEL);
+	writel(0, dc->regs + DC9X00_BE_BANK_SEL);
 
 	/*
 	 * Enable DISP0 output block first (matches display_set_mode):
@@ -635,6 +636,8 @@ static void dc9x00_cold_enable_display(struct malibu_dc9x00 *dc,
 	writel(readl(dc->regs + DC9X00_DISP0_SHADOW_CTRL2) &
 	       ~DC9X00_DISP0_HARD_RESET,
 	       dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
+	/* Stock dc_hw_enable_shadow_register leaves SHADOW_EN2=0 unless LTM/GTM active. */
+	writel(0, dc->regs + DC9X00_DISP0_SHADOW_EN2);
 	dc9x00_set_disp0_shadow(dc, false);
 	dc9x00_be_hw_init(dc);
 
@@ -712,8 +715,18 @@ static void dc9x00_flip_timeout(struct work_struct *work)
 
 	spin_lock_irqsave(&dc->lock, flags);
 	if (dc->flip_pending) {
+		u32 b1_y, b1_ctrl, b1_bld, b1_ctrl2;
+
+		writel(1, dc->regs + DC9X00_FE_BANK_SEL);
+		writel(1, dc->regs + DC9X00_BE_BANK_SEL);
+		b1_y = readl(dc->regs + DC9X00_LAYER_Y_ADDR_LO);
+		b1_ctrl = readl(dc->regs + DC9X00_LAYER_CTRL);
+		b1_bld = readl(dc->regs + DC9X00_BE_LAYER0_CFG0);
+		b1_ctrl2 = readl(dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
+		writel(0, dc->regs + DC9X00_BE_BANK_SEL);
+		writel(0, dc->regs + DC9X00_FE_BANK_SEL);
 		dev_warn_ratelimited(dc->dev,
-				     "flip timed out waiting for vblank (sts0=0x%08x sts1=0x%08x fe0=0x%08x dsc=0x%08x/%08x/%08x/%08x dsc_c=%08x/%08x out=0x%08x en=0x%08x disp=%ux%u qos=%x/%x fmt=0x%x sh=%x/%x/%x be_qos=0x%08x mux=0x%08x lmux=%x/%x bld=%08x/%ux%u fe=%08x/%08x/%08x irqs=%llu fs=%llu fd=%llu ur=%llu)\n",
+				     "flip timed out waiting for vblank (sts0=0x%08x sts1=0x%08x fe0=0x%08x dsc=0x%08x/%08x/%08x/%08x dsc_c=%08x/%08x out=0x%08x en=0x%08x disp=%ux%u qos=%x/%x fmt=0x%x sh=%x/%x/%x be_qos=0x%08x mux=0x%08x lmux=%x/%x bld=%08x/%ux%u fe=%08x/%08x/%08x b1=%08x/%08x/%08x/%x irqs=%llu fs=%llu fd=%llu ur=%llu)\n",
 				     readl(dc->regs + DC9X00_BE_INTR_STS0),
 				     readl(dc->regs + DC9X00_BE_INTR_STS1),
 				     readl(dc->regs + 0x0f0),
@@ -743,6 +756,7 @@ static void dc9x00_flip_timeout(struct work_struct *work)
 				     readl(dc->regs + DC9X00_LAYER_SHADOW_EN0),
 				     readl(dc->regs + DC9X00_LAYER_Y_ADDR_LO),
 				     readl(dc->regs + DC9X00_LAYER_CTRL),
+				     b1_y, b1_ctrl, b1_bld, b1_ctrl2,
 				     dc->frame_irqs, dc->fs_irqs,
 				     dc->fd_irqs, dc->ur_irqs);
 		dc9x00_complete_flip_locked(dc);
@@ -975,7 +989,8 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 		writel(0x3ffU, dc->regs + DC9X00_BE_LAYER0_ALPHA);
 		writel(0x3ffU, dc->regs + DC9X00_BE_LAYER0_CFG2);
 		bld0 = readl(dc->regs + DC9X00_BE_LAYER0_CFG0) &
-		       DC9X00_BE_LAYER0_CFG0_PRESERVE;
+		       (DC9X00_BE_LAYER0_CFG0_PRESERVE &
+			~DC9X00_BE_LAYER0_CFG0_BLEND_EN);
 		writel(bld0 | DC9X00_BE_LAYER0_CFG0_INIT,
 		       dc->regs + DC9X00_BE_LAYER0_CFG0);
 		writel(0x3ffU, dc->regs + DC9X00_BE_LAYER0_CFG3);
@@ -1140,6 +1155,9 @@ static void dc9x00_crtc_atomic_disable(struct drm_crtc *crtc,
 	bool was_cold = false, wait_fd = false;
 	u64 start_fd = 0;
 
+	dev_info(dc->dev, "DC9x00 crtc_atomic_disable enter (cold=%d out=%d fs=%llu fd=%llu)\n",
+		 dc->cold_init, dc->output_started, dc->fs_irqs, dc->fd_irqs);
+
 	spin_lock_irqsave(&dc->lock, flags);
 	wait_fd = dc->flip_pending || dc->fs_irqs != dc->fd_irqs;
 	if (dc->flip_pending)
@@ -1161,7 +1179,7 @@ static void dc9x00_crtc_atomic_disable(struct drm_crtc *crtc,
 	cancel_delayed_work_sync(&dc->flip_timeout);
 
 	if (was_cold) {
-		unsigned long deadline = jiffies + msecs_to_jiffies(25);
+		unsigned long deadline = jiffies + msecs_to_jiffies(50);
 		u32 ctrl2;
 
 		while (wait_fd && time_before(jiffies, deadline)) {
@@ -1171,8 +1189,12 @@ static void dc9x00_crtc_atomic_disable(struct drm_crtc *crtc,
 				break;
 			usleep_range(500, 1000);
 		}
+		dev_info(dc->dev, "DC9x00 crtc_atomic_disable post-fd wait (fd=%llu sts0=0x%08x)\n",
+			 READ_ONCE(dc->fd_irqs),
+			 readl(dc->regs + DC9X00_BE_INTR_STS0));
 		dc9x00_wait_idle(dc);
 		spin_lock_irqsave(&dc->lock, flags);
+		dc9x00_set_disp0_shadow(dc, false);
 		writel(0, dc->regs + DC9X00_LAYER0_OUT_MUX);
 		writel(0, dc->regs + DC9X00_BE_LAYER0_OUT_MUX);
 		writel(readl(dc->regs + DC9X00_BE_PANEL_OUT_MUX) & ~0x7U,
@@ -1180,10 +1202,10 @@ static void dc9x00_crtc_atomic_disable(struct drm_crtc *crtc,
 		writel(readl(dc->regs + DC9X00_DISP0_CMD_VFP) &
 		       ~DC9X00_DISP0_CMD_VFP_TE_EN,
 		       dc->regs + DC9X00_DISP0_CMD_VFP);
+		/* Match vs_dc_disable: assert DISP0 hard reset without clearing DISP0_OUT_EN. */
 		ctrl2 = readl(dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
 		writel(ctrl2 | DC9X00_DISP0_HARD_RESET,
 		       dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
-		writel(0, dc->regs + DC9X00_DISP0_OUT_EN);
 		writel(dc->boot_intr_en, dc->regs + DC9X00_BE_INTR_EN0);
 		writel(DC9X00_BE_STS0_CLEAR_MASK,
 		       dc->regs + DC9X00_BE_INTR_STS0);
@@ -1191,6 +1213,7 @@ static void dc9x00_crtc_atomic_disable(struct drm_crtc *crtc,
 	}
 
 	drm_crtc_vblank_off(crtc);
+	dev_info(dc->dev, "DC9x00 crtc_atomic_disable exit\n");
 
 	spin_lock_irq(&crtc->dev->event_lock);
 	if (crtc->state->event && !crtc->state->active) {
