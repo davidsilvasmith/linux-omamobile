@@ -192,6 +192,7 @@ struct dw_mipi_dsi2h {
 	unsigned long mode_flags;
 	unsigned int channel;
 	bool phy_powered;
+	bool host_enabled;
 	bool ulps_active;
 	bool handoff_active;
 	int irq;
@@ -382,6 +383,9 @@ static ssize_t dw_mipi_dsi2h_host_transfer(struct mipi_dsi_host *host,
 		return ret;
 
 	guard(mutex)(&dsi2h->lock);
+
+	if (!dsi2h->host_enabled)
+		return -ESHUTDOWN;
 
 	ret = pm_runtime_resume_and_get(dsi2h->dev);
 	if (ret < 0)
@@ -809,6 +813,7 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 		dev_err(dsi2h->dev, "pix_clk enable failed: %d\n", ret);
 		goto err_sys_clk;
 	}
+	dsi2h->host_enabled = true;
 	if (_dsi_has_power_during_handoff_dt(dsi2h)) {
 		dsi2h->handoff_active = true;
 		return;
@@ -857,6 +862,7 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 	return;
 
 err_clks:
+	dsi2h->host_enabled = false;
 	clk_disable_unprepare(dsi2h->pix_clk);
 err_sys_clk:
 	clk_disable_unprepare(dsi2h->sys_clk);
@@ -916,12 +922,12 @@ static void dw_mipi_dsi2h_bridge_post_atomic_disable(struct drm_bridge *bridge,
 	}
 
 	if (dsi2h->phy_powered) {
-		phy_set_mode_ext(dsi2h->phy, PHY_MODE_MIPI_DPHY, 2);
-		dsi2h->ulps_active = true;
 		phy_power_off(dsi2h->phy);
 		phy_exit(dsi2h->phy);
 		dsi2h->phy_powered = false;
 	}
+	dsi2h->ulps_active = false;
+	dsi2h->host_enabled = false;
 
 	clk_disable_unprepare(dsi2h->pix_clk);
 	clk_disable_unprepare(dsi2h->sys_clk);
