@@ -17,6 +17,7 @@
 #include <linux/irqchip/chained_irq.h>
 #include <linux/irqdesc.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/pinctrl/pinconf-generic.h>
 #include <linux/pinctrl/pinconf.h>
@@ -65,6 +66,8 @@ struct malibu_pinctrl {
 	struct device *dev;
 	void __iomem *base;
 	raw_spinlock_t lock; /* Serializes pad RMW and interrupt state. */
+	struct mutex irq_bus_lock; /* Serializes runtime PM across irq_set_type. */
+	int irq_bus_pm_ret;
 	struct pinctrl_desc desc;
 	struct pinctrl_pin_desc *pins;
 	const char **groups;
@@ -471,7 +474,7 @@ static int malibu_pinctrl_irq_set_type(struct irq_data *data, unsigned int type)
 	}
 
 	raw_spin_lock_irqsave(&pctl->lock, flags);
-	if (!pctl->has_pm_domain) {
+	if (!pctl->has_gpio_ranges) {
 		malibu_pin_update(pctl, hwirq, MALIBU_PIN_DMUX,
 				  MALIBU_PIN_DMUX_FUNC, MALIBU_PIN_DMUX_GPIO);
 		malibu_pin_update(pctl, hwirq, MALIBU_PIN_TXDATA,
@@ -528,6 +531,19 @@ static void malibu_pinctrl_irq_disable(struct irq_data *data)
 	unsigned int hwirq = irqd_to_hwirq(data);
 	unsigned long flags;
 
+	if (pctl->num_irq_pads) {
+		unsigned int i;
+
+		for (i = 0; i < pctl->num_irq_pads; i++) {
+			if (pctl->irq_pads[i] == hwirq) {
+				struct irq_data *pdata = irq_get_irq_data(gc->irq.parents[i]);
+
+				if (pdata && pdata->chip && pdata->chip->irq_mask)
+					pdata->chip->irq_mask(pdata);
+				break;
+			}
+		}
+	}
 	raw_spin_lock_irqsave(&pctl->lock, flags);
 	writel(0, malibu_pin_reg(pctl, hwirq, MALIBU_PIN_IER));
 	writel(0, malibu_pin_reg(pctl, hwirq, MALIBU_PIN_IMR));
@@ -542,6 +558,19 @@ static void malibu_pinctrl_irq_mask(struct irq_data *data)
 	unsigned int hwirq = irqd_to_hwirq(data);
 	unsigned long flags;
 
+	if (pctl->num_irq_pads) {
+		unsigned int i;
+
+		for (i = 0; i < pctl->num_irq_pads; i++) {
+			if (pctl->irq_pads[i] == hwirq) {
+				struct irq_data *pdata = irq_get_irq_data(gc->irq.parents[i]);
+
+				if (pdata && pdata->chip && pdata->chip->irq_mask)
+					pdata->chip->irq_mask(pdata);
+				break;
+			}
+		}
+	}
 	raw_spin_lock_irqsave(&pctl->lock, flags);
 	writel(0, malibu_pin_reg(pctl, hwirq, MALIBU_PIN_IMR));
 	raw_spin_unlock_irqrestore(&pctl->lock, flags);
@@ -570,10 +599,42 @@ static void malibu_pinctrl_irq_ack(struct irq_data *data)
 	unsigned int hwirq = irqd_to_hwirq(data);
 	unsigned long flags;
 
+	if (pctl->num_irq_pads) {
+		unsigned int i;
+
+		for (i = 0; i < pctl->num_irq_pads; i++) {
+			if (pctl->irq_pads[i] == hwirq) {
+				struct irq_data *pdata = irq_get_irq_data(gc->irq.parents[i]);
+
+				if (pdata && pdata->chip && pdata->chip->irq_mask)
+					pdata->chip->irq_mask(pdata);
+				break;
+			}
+		}
+	}
 	raw_spin_lock_irqsave(&pctl->lock, flags);
 	writel(1, malibu_pin_reg(pctl, hwirq, MALIBU_PIN_ISR));
 	writel(1, malibu_pin_reg(pctl, hwirq, MALIBU_PIN_ISROVF));
 	raw_spin_unlock_irqrestore(&pctl->lock, flags);
+}
+
+static void malibu_pinctrl_irq_bus_lock(struct irq_data *data)
+{
+	struct gpio_chip *gc = irq_data_get_irq_chip_data(data);
+	struct malibu_pinctrl *pctl = gpiochip_get_data(gc);
+
+	mutex_lock(&pctl->irq_bus_lock);
+	pctl->irq_bus_pm_ret = malibu_pinctrl_pm_get(pctl);
+}
+
+static void malibu_pinctrl_irq_bus_sync_unlock(struct irq_data *data)
+{
+	struct gpio_chip *gc = irq_data_get_irq_chip_data(data);
+	struct malibu_pinctrl *pctl = gpiochip_get_data(gc);
+
+	if (pctl->irq_bus_pm_ret >= 0)
+		malibu_pinctrl_pm_put(pctl);
+	mutex_unlock(&pctl->irq_bus_lock);
 }
 
 static int malibu_pinctrl_irq_reqres(struct irq_data *data)
@@ -610,6 +671,8 @@ static const struct irq_chip malibu_pinctrl_irqchip = {
 	.irq_mask = malibu_pinctrl_irq_mask,
 	.irq_unmask = malibu_pinctrl_irq_unmask,
 	.irq_set_type = malibu_pinctrl_irq_set_type,
+	.irq_bus_lock = malibu_pinctrl_irq_bus_lock,
+	.irq_bus_sync_unlock = malibu_pinctrl_irq_bus_sync_unlock,
 	.irq_request_resources = malibu_pinctrl_irq_reqres,
 	.irq_release_resources = malibu_pinctrl_irq_relres,
 	.flags = IRQCHIP_IMMUTABLE | IRQCHIP_MASK_ON_SUSPEND |
@@ -651,8 +714,18 @@ static void malibu_pinctrl_irq_handler(struct irq_desc *desc)
 	struct irq_chip *parent = irq_desc_get_chip(desc);
 	unsigned int irq = irq_desc_get_irq(desc);
 	unsigned int i;
+	int pm_active = 0;
 
 	chained_irq_enter(parent, desc);
+	if (pctl->has_pm_domain) {
+		pm_active = pm_runtime_get_if_active(pctl->dev);
+		if (pm_active <= 0) {
+			if (parent && parent->irq_mask)
+				parent->irq_mask(&desc->irq_data);
+			chained_irq_exit(parent, desc);
+			return;
+		}
+	}
 	if (pctl->num_irq_pads) {
 		for (i = 0; i < pctl->num_irq_pads; i++) {
 			if (gc->irq.parents[i] == irq) {
@@ -663,9 +736,14 @@ static void malibu_pinctrl_irq_handler(struct irq_desc *desc)
 			}
 		}
 	} else {
-		for (i = 0; i < pctl->npins; i++)
+		for (i = 0; i < pctl->npins; i++) {
+			if (!gpiochip_line_is_valid(gc, i))
+				continue;
 			malibu_pinctrl_dispatch_pin(pctl, gc, i, NULL);
+		}
 	}
+	if (pm_active > 0)
+		pm_runtime_put_autosuspend(pctl->dev);
 	chained_irq_exit(parent, desc);
 }
 
@@ -804,6 +882,7 @@ static int malibu_pinctrl_probe(struct platform_device *pdev)
 
 	pctl->dev = dev;
 	raw_spin_lock_init(&pctl->lock);
+	mutex_init(&pctl->irq_bus_lock);
 	pctl->has_pm_domain = !!dev->pm_domain;
 	pctl->has_gpio_ranges = of_property_present(dev->of_node, "gpio-ranges");
 
