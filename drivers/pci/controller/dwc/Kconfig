@@ -444,7 +444,9 @@ config PCIE_GOOGLE_MALIBU
 	tristate "Google Malibu PCIe controller (host mode)"
 	depends on OF && (ARM64 || COMPILE_TEST)
 	depends on PCI_MSI
+	select MFD_SYSCON
 	select PCIE_DW_HOST
+	select PCI_PWRCTRL_GENERIC
 	select PHY_GOOGLE_MALIBU_PCIE
 	help
 	  Say Y here to enable support for the DesignWare PCIe host

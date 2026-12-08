@@ -16,13 +16,17 @@
 #include <linux/err.h>
 #include <linux/gpio/consumer.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
+#include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/pci.h>
+#include <linux/pci-pwrctrl.h>
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
 #include <linux/pm.h>
 #include <linux/pm_runtime.h>
+#include <linux/regmap.h>
 
 #include "pcie-designware.h"
 
@@ -31,6 +35,8 @@ struct malibu_pcie {
 	void __iomem *top;
 	void __iomem *sii;
 	void __iomem *psm_state;
+	struct regmap *top_psm_map;
+	struct regmap *subsys_gen_map;
 	struct phy *phy;
 	struct gpio_desc *reset_gpio;
 	int link_down_irq;
@@ -43,13 +49,49 @@ struct malibu_pcie {
 
 #define MALIBU_PCIE_PSM_STATE_MASK	GENMASK(4, 0)
 #define MALIBU_PCIE_PSM_STATE_ON	0x10
+#define MALIBU_PCIE_PSM_POLL_US		100
+#define MALIBU_PCIE_PSM_TIMEOUT_US	100000
+
+static int malibu_pcie_verify_psm_on(struct malibu_pcie *pcie)
+{
+	struct device *dev = pcie->pci.dev;
+	u32 psm = 0;
+	int ret;
+
+	if (pcie->top_psm_map) {
+		ret = regmap_read_poll_timeout(pcie->top_psm_map, 0, psm,
+					       (psm & MALIBU_PCIE_PSM_STATE_MASK) ==
+					       MALIBU_PCIE_PSM_STATE_ON,
+					       MALIBU_PCIE_PSM_POLL_US,
+					       MALIBU_PCIE_PSM_TIMEOUT_US);
+		if (ret)
+			return dev_err_probe(dev, -EIO,
+					     "PCIe top PSM not ON (top_psm_state=%#x)\n",
+					     psm);
+	}
+
+	ret = readl_poll_timeout(pcie->psm_state, psm,
+				 (psm & MALIBU_PCIE_PSM_STATE_MASK) ==
+				 MALIBU_PCIE_PSM_STATE_ON,
+				 MALIBU_PCIE_PSM_POLL_US,
+				 MALIBU_PCIE_PSM_TIMEOUT_US);
+	if (ret)
+		return dev_err_probe(dev, -EIO,
+				     "PCIe ctrl PSM not ON (psm_state=%#x)\n",
+				     psm);
+
+	return 0;
+}
 
 static int malibu_pcie_host_init(struct dw_pcie_rp *pp)
 {
 	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
 	struct malibu_pcie *pcie = to_malibu_pcie(pci);
-	u32 psm;
+	struct device *dev = pci->dev;
 	int ret;
+
+	/* Keep PERST# asserted (physical LOW) while powering PHY and endpoint. */
+	gpiod_set_value_cansleep(pcie->reset_gpio, 1);
 
 	ret = phy_set_mode(pcie->phy, PHY_MODE_PCIE);
 	if (ret)
@@ -63,22 +105,36 @@ static int malibu_pcie_host_init(struct dw_pcie_rp *pp)
 	if (ret)
 		goto err_phy_exit;
 
-	/* Guard DBI/SII access against unpowered PCIe controller hardware. */
-	psm = readl(pcie->psm_state);
-	if ((psm & MALIBU_PCIE_PSM_STATE_MASK) != MALIBU_PCIE_PSM_STATE_ON) {
-		dev_err(pci->dev,
-			"PCIe controller power domain not ON (psm_state=%#x)\n",
-			psm);
-		ret = -EIO;
+	/* Verify both top (0x0480a03c) and ctrl (0x0480a034/038) PSMs are ON. */
+	ret = malibu_pcie_verify_psm_on(pcie);
+	if (ret)
 		goto err_phy_power_off;
+
+	/*
+	 * Create and power child pwrctrl devices (e.g. wlan_reg_on +
+	 * 20 ms startup-delay-us) BEFORE releasing PERST#.
+	 */
+	if (!pci->suspended) {
+		ret = pci_pwrctrl_create_devices(dev);
+		if (ret)
+			goto err_phy_power_off;
 	}
 
-	gpiod_set_value_cansleep(pcie->reset_gpio, 1);
+	if (!pp->skip_pwrctrl_off) {
+		ret = pci_pwrctrl_power_on_devices(dev);
+		if (ret)
+			goto err_pwrctrl_destroy;
+	}
+
 	msleep(PCIE_T_PVPERL_MS);
 	gpiod_set_value_cansleep(pcie->reset_gpio, 0);
+	usleep_range(1000, 1500);
 
 	return 0;
 
+err_pwrctrl_destroy:
+	if (ret != -EPROBE_DEFER && !pci->suspended)
+		pci_pwrctrl_destroy_devices(dev);
 err_phy_power_off:
 	phy_power_off(pcie->phy);
 err_phy_exit:
@@ -94,6 +150,10 @@ static void malibu_pcie_host_deinit(struct dw_pcie_rp *pp)
 	gpiod_set_value_cansleep(pcie->reset_gpio, 1);
 	phy_power_off(pcie->phy);
 	phy_exit(pcie->phy);
+	if (!pp->skip_pwrctrl_off)
+		pci_pwrctrl_power_off_devices(pci->dev);
+	if (!pci->suspended)
+		pci_pwrctrl_destroy_devices(pci->dev);
 }
 
 static const struct dw_pcie_host_ops malibu_pcie_host_ops = {
@@ -175,6 +235,18 @@ static int malibu_pcie_probe(struct platform_device *pdev)
 	if (IS_ERR(pcie->psm_state))
 		return dev_err_probe(dev, PTR_ERR(pcie->psm_state),
 				     "failed to map psm_state register\n");
+
+	pcie->top_psm_map = syscon_regmap_lookup_by_phandle_optional(dev->of_node,
+								     "google,top-psm-state");
+	if (IS_ERR(pcie->top_psm_map))
+		return dev_err_probe(dev, PTR_ERR(pcie->top_psm_map),
+				     "failed to get top-psm-state syscon\n");
+
+	pcie->subsys_gen_map = syscon_regmap_lookup_by_phandle_optional(dev->of_node,
+									"google,pcie-subsystem-general");
+	if (IS_ERR(pcie->subsys_gen_map))
+		return dev_err_probe(dev, PTR_ERR(pcie->subsys_gen_map),
+				     "failed to get pcie-subsystem-general syscon\n");
 
 	pcie->phy = devm_phy_get(dev, "pcie");
 	if (IS_ERR(pcie->phy))
