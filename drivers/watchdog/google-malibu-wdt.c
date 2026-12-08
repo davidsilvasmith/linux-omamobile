@@ -6,6 +6,7 @@
 #include <linux/limits.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/property.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
@@ -127,6 +128,7 @@ static int malibu_wdt_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, ret, "could not service the running watchdog\n");
 
 	set_bit(WDOG_HW_RUNNING, &wdt->wdd.status);
+	platform_set_drvdata(pdev, wdt);
 	ret = devm_watchdog_register_device(dev, &wdt->wdd);
 	if (ret)
 		return dev_err_probe(dev, ret, "could not register the running watchdog\n");
@@ -134,6 +136,23 @@ static int malibu_wdt_probe(struct platform_device *pdev)
 	dev_info(dev, "servicing firmware-started watchdog (%u s)\n", timeout);
 	return 0;
 }
+
+static int malibu_wdt_pm_ping(struct device *dev)
+{
+	struct malibu_wdt *wdt = dev_get_drvdata(dev);
+
+	/*
+	 * Refresh the full firmware-started timeout on s2idle entry and wake
+	 * without stopping the watchdog so Priority #0 recovery stays armed.
+	 */
+	if (wdt && test_bit(WDOG_HW_RUNNING, &wdt->wdd.status))
+		malibu_wdt_ping(&wdt->wdd);
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(malibu_wdt_pm_ops, malibu_wdt_pm_ping,
+				malibu_wdt_pm_ping);
 
 static const struct of_device_id malibu_wdt_of_match[] = {
 	{ .compatible = "google,malibu-wdt" },
@@ -145,6 +164,7 @@ static struct platform_driver malibu_wdt_driver = {
 	.driver = {
 		.name = "google-malibu-wdt",
 		.of_match_table = malibu_wdt_of_match,
+		.pm = pm_sleep_ptr(&malibu_wdt_pm_ops),
 		.suppress_bind_attrs = true,
 	},
 };
