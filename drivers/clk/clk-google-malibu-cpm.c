@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include <linux/bitfield.h>
+#include <linux/bitmap.h>
 #include <linux/bits.h>
 #include <linux/cleanup.h>
 #include <linux/clk-provider.h>
 #include <linux/completion.h>
 #include <linux/errno.h>
+#include <linux/irq.h>
+#include <linux/irqdomain.h>
 #include <linux/jiffies.h>
+#include <linux/lockdep.h>
 #include <linux/mailbox_client.h>
 #include <linux/malibu-cpm.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/of_irq.h>
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
 #include <linux/regulator/driver.h>
@@ -37,6 +42,8 @@
 #define MALIBU_CPM_CLOCK_SERVICE	2
 #define MALIBU_CPM_RESET_SERVICE	4
 #define MALIBU_CPM_LPCM_DESTINATION	8
+#define MALIBU_CPM_IRQ_DESTINATION	0x6e
+#define MALIBU_CPM_NUM_IRQS		64
 #define MALIBU_CPM_HSION_DOMAIN		7
 #define MALIBU_CPM_HSIOS_DOMAIN		8
 #define MALIBU_CPM_LSIOE_DOMAIN		5
@@ -76,6 +83,12 @@ struct malibu_cpm {
 	struct completion rx_done;
 	struct completion transition_done;
 	struct reset_controller_dev reset;
+	struct irq_domain *irq_domain;
+	/* Serialize CPM IRQ mask/type updates across bus_lock/sync_unlock. */
+	struct mutex irq_bus_lock;
+	DECLARE_BITMAP(irq_pending_mask, MALIBU_CPM_NUM_IRQS);
+	DECLARE_BITMAP(irq_hw_masked, MALIBU_CPM_NUM_IRQS);
+	int rx_irq;
 	/* Serialize callers and keep the TX buffer alive until completion. */
 	struct mutex request_lock;
 	/* Serialize tokenless power transitions across all domains. */
@@ -152,31 +165,43 @@ static void malibu_cpm_rx(struct mbox_client *client, void *msg)
 	const u32 *words = msg;
 	u32 header = words[0];
 	u32 type = FIELD_GET(MALIBU_CPM_MSG_TYPE, header);
+	bool dispatch_irq = false;
+	u32 notif_hwirq = 0;
 
-	guard(spinlock_irqsave)(&cpm->response_lock);
-	if (header == MALIBU_CPM_RESET_FRAME && cpm->running) {
-		WRITE_ONCE(cpm->remote_reset, true);
-		cpm->awaiting_reply = false;
-		cpm->awaiting_transition = false;
-		complete(&cpm->rx_done);
-		complete(&cpm->transition_done);
-		return;
+	scoped_guard(spinlock_irqsave, &cpm->response_lock) {
+		if (header == MALIBU_CPM_RESET_FRAME && cpm->running) {
+			WRITE_ONCE(cpm->remote_reset, true);
+			cpm->awaiting_reply = false;
+			cpm->awaiting_transition = false;
+			complete(&cpm->rx_done);
+			complete(&cpm->transition_done);
+			return;
+		}
+		if ((type == MALIBU_CPM_NOTIFICATION || type == MALIBU_CPM_NOTIFICATION_ALT) &&
+		    FIELD_GET(MALIBU_CPM_DESTINATION, header) == MALIBU_CPM_GENPD_CLIENT &&
+		    cpm->awaiting_transition && words[1] == cpm->transition_id) {
+			cpm->awaiting_transition = false;
+			complete(&cpm->transition_done);
+			return;
+		}
+		if ((type == MALIBU_CPM_NOTIFICATION || type == MALIBU_CPM_NOTIFICATION_ALT) &&
+		    FIELD_GET(MALIBU_CPM_DESTINATION, header) == MALIBU_CPM_IRQ_DESTINATION) {
+			notif_hwirq = words[1];
+			if (notif_hwirq < MALIBU_CPM_NUM_IRQS &&
+			    !test_bit(notif_hwirq, cpm->irq_hw_masked))
+				dispatch_irq = true;
+		} else if (type == MALIBU_CPM_REPLY &&
+			   cpm->awaiting_reply &&
+			   FIELD_GET(MALIBU_CPM_TOKEN, header) == cpm->pending_token) {
+			memcpy(cpm->response, words + 1, sizeof(cpm->response));
+			cpm->awaiting_reply = false;
+			complete(&cpm->rx_done);
+		}
 	}
-	if ((type == MALIBU_CPM_NOTIFICATION || type == MALIBU_CPM_NOTIFICATION_ALT) &&
-	    FIELD_GET(MALIBU_CPM_DESTINATION, header) == MALIBU_CPM_GENPD_CLIENT &&
-	    cpm->awaiting_transition && words[1] == cpm->transition_id) {
-		cpm->awaiting_transition = false;
-		complete(&cpm->transition_done);
-		return;
-	}
-	if (type != MALIBU_CPM_REPLY)
-		return;
 
-	if (!cpm->awaiting_reply || FIELD_GET(MALIBU_CPM_TOKEN, header) != cpm->pending_token)
-		return;
-	memcpy(cpm->response, words + 1, sizeof(cpm->response));
-	cpm->awaiting_reply = false;
-	complete(&cpm->rx_done);
+	/* Dispatch after releasing response_lock to avoid lock inversion. */
+	if (dispatch_irq && cpm->irq_domain)
+		generic_handle_domain_irq(cpm->irq_domain, notif_hwirq);
 }
 
 static int malibu_cpm_transmit(struct malibu_cpm *cpm, unsigned long *remaining,
@@ -1265,6 +1290,137 @@ static int malibu_cpm_get_channel(struct mbox_client *client, const char *name,
 	return ret;
 }
 
+static struct lock_class_key malibu_cpm_irq_lock_class;
+static struct lock_class_key malibu_cpm_irq_request_class;
+
+static void malibu_cpm_irq_bus_lock(struct irq_data *data)
+{
+	struct malibu_cpm *cpm = irq_data_get_irq_chip_data(data);
+
+	mutex_lock(&cpm->irq_bus_lock);
+}
+
+static void malibu_cpm_irq_bus_sync_unlock(struct irq_data *data)
+{
+	struct malibu_cpm *cpm = irq_data_get_irq_chip_data(data);
+	unsigned int hwirq;
+
+	for (hwirq = 0; hwirq < MALIBU_CPM_NUM_IRQS; hwirq++) {
+		bool masked = test_bit(hwirq, cpm->irq_pending_mask);
+
+		assign_bit(hwirq, cpm->irq_hw_masked, masked);
+	}
+
+	mutex_unlock(&cpm->irq_bus_lock);
+}
+
+static void malibu_cpm_irq_mask(struct irq_data *data)
+{
+	struct malibu_cpm *cpm = irq_data_get_irq_chip_data(data);
+	irq_hw_number_t hwirq = irqd_to_hwirq(data);
+
+	if (hwirq < MALIBU_CPM_NUM_IRQS)
+		set_bit(hwirq, cpm->irq_pending_mask);
+}
+
+static void malibu_cpm_irq_unmask(struct irq_data *data)
+{
+	struct malibu_cpm *cpm = irq_data_get_irq_chip_data(data);
+	irq_hw_number_t hwirq = irqd_to_hwirq(data);
+
+	if (hwirq < MALIBU_CPM_NUM_IRQS)
+		clear_bit(hwirq, cpm->irq_pending_mask);
+}
+
+static int malibu_cpm_irq_set_type(struct irq_data *data, unsigned int type)
+{
+	irq_hw_number_t hwirq = irqd_to_hwirq(data);
+	unsigned int sense = type & IRQ_TYPE_SENSE_MASK;
+
+	if (hwirq >= MALIBU_CPM_NUM_IRQS)
+		return -EINVAL;
+
+	switch (sense) {
+	case IRQ_TYPE_NONE:
+	case IRQ_TYPE_EDGE_RISING:
+	case IRQ_TYPE_EDGE_FALLING:
+	case IRQ_TYPE_EDGE_BOTH:
+	case IRQ_TYPE_LEVEL_HIGH:
+	case IRQ_TYPE_LEVEL_LOW:
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static int malibu_cpm_irq_set_wake(struct irq_data *data, unsigned int on)
+{
+	struct malibu_cpm *cpm = irq_data_get_irq_chip_data(data);
+
+	if (cpm->rx_irq <= 0)
+		return -ENXIO;
+
+	/* Propagate wake to the CPM RX mailbox GIC line so s2idle can wake. */
+	return irq_set_irq_wake(cpm->rx_irq, on);
+}
+
+static const struct irq_chip malibu_cpm_irq_chip = {
+	.name = "malibu-cpm-irq",
+	.irq_bus_lock = malibu_cpm_irq_bus_lock,
+	.irq_bus_sync_unlock = malibu_cpm_irq_bus_sync_unlock,
+	.irq_mask = malibu_cpm_irq_mask,
+	.irq_unmask = malibu_cpm_irq_unmask,
+	.irq_set_type = malibu_cpm_irq_set_type,
+	.irq_set_wake = malibu_cpm_irq_set_wake,
+};
+
+static int malibu_cpm_irq_map(struct irq_domain *d, unsigned int irq,
+			      irq_hw_number_t hwirq)
+{
+	irq_set_lockdep_class(irq, &malibu_cpm_irq_lock_class,
+			      &malibu_cpm_irq_request_class);
+	irq_set_chip_data(irq, d->host_data);
+	irq_set_chip_and_handler(irq, &malibu_cpm_irq_chip, handle_simple_irq);
+	return 0;
+}
+
+static const struct irq_domain_ops malibu_cpm_irq_domain_ops = {
+	.map = malibu_cpm_irq_map,
+	.xlate = irq_domain_xlate_twocell,
+};
+
+static void malibu_cpm_irq_domain_remove(void *data)
+{
+	irq_domain_remove(data);
+}
+
+static int malibu_cpm_register_irq(struct malibu_cpm *cpm)
+{
+	struct of_phandle_args mbox_spec;
+
+	bitmap_fill(cpm->irq_pending_mask, MALIBU_CPM_NUM_IRQS);
+	bitmap_fill(cpm->irq_hw_masked, MALIBU_CPM_NUM_IRQS);
+
+	if (!of_parse_phandle_with_args(cpm->dev->of_node, "mboxes",
+					"#mbox-cells", 1, &mbox_spec)) {
+		int rx_irq = of_irq_get(mbox_spec.np, 0);
+
+		of_node_put(mbox_spec.np);
+		if (rx_irq > 0)
+			cpm->rx_irq = rx_irq;
+	}
+
+	cpm->irq_domain = irq_domain_create_linear(dev_fwnode(cpm->dev),
+						   MALIBU_CPM_NUM_IRQS,
+						   &malibu_cpm_irq_domain_ops,
+						   cpm);
+	if (!cpm->irq_domain)
+		return -ENOMEM;
+
+	return devm_add_action_or_reset(cpm->dev, malibu_cpm_irq_domain_remove,
+					cpm->irq_domain);
+}
+
 static int malibu_cpm_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -1280,6 +1436,7 @@ static int malibu_cpm_probe(struct platform_device *pdev)
 	cpm->sequence = 1;
 	mutex_init(&cpm->request_lock);
 	mutex_init(&cpm->transition_lock);
+	mutex_init(&cpm->irq_bus_lock);
 	spin_lock_init(&cpm->response_lock);
 	init_completion(&cpm->tx_done);
 	init_completion(&cpm->rx_done);
@@ -1327,6 +1484,9 @@ static int malibu_cpm_probe(struct platform_device *pdev)
 	ret = malibu_cpm_register_ufs_rails(cpm);
 	if (ret)
 		dev_warn(dev, "UFS regulator service unavailable: %pe\n", ERR_PTR(ret));
+	ret = malibu_cpm_register_irq(cpm);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to register CPM IRQ domain\n");
 	platform_set_drvdata(pdev, cpm);
 	return 0;
 }
