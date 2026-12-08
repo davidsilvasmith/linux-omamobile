@@ -813,20 +813,17 @@
 		status = "disabled";
 	};
 
-	aoss_pg_i3c0_clk: clock-aoss-pg-i3c0 {
-		compatible = "fixed-clock";
-		#clock-cells = <0>;
-		clock-frequency = <192000000>;
-	};
-
 	aoss_pg_i3c0: i3c@da21000 {
 		compatible = "snps,dw-i3c-master-1.00a";
 		reg = <0x0 0x0da21000 0x0 0x2a0>;
 		#address-cells = <3>;
 		#size-cells = <0>;
 		interrupts-extended = <&aoss_pg_sgia 0x0c>;
-		clocks = <&aoss_pg_i3c0_clk>;
-		clock-names = "core";
+		clocks = <&cpm MALIBU_CPM_CLK_AOSS_I3C0>,
+			 <&cpm MALIBU_CPM_CLK_AOSS_I3C0_APB>;
+		clock-names = "core", "apb";
+		resets = <&cpm MALIBU_CPM_RST_AOSS_I3C0>;
+		power-domains = <&cpm MALIBU_CPM_PD_AOSS_PG>;
 		i2c-scl-hz = <400000>;
 		status = "disabled";
 	};
@@ -837,6 +834,11 @@
 		reg-shift = <2>;
 		reg-io-width = <4>;
 		interrupts-extended = <&aoss_pg_sgia 0x07>;
+		clocks = <&cpm MALIBU_CPM_CLK_AOSS_UART0>,
+			 <&cpm MALIBU_CPM_CLK_AOSS_UART0_APB>;
+		clock-names = "baudclk", "apb_pclk";
+		resets = <&cpm MALIBU_CPM_RST_AOSS_UART0>;
+		power-domains = <&cpm MALIBU_CPM_PD_AOSS_PG>;
 		uart-has-rtscts;
 		status = "disabled";
 	};
