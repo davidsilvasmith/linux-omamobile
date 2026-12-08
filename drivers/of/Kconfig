@@ -113,6 +113,15 @@ config OF_OVERLAY
 	  While this option is selected automatically when needed, you can
 	  enable it manually to improve device tree unit test coverage.
 
+config OF_CONFIGFS
+	tristate "Device Tree Overlay ConfigFS interface"
+	depends on OF_OVERLAY && CONFIGFS_FS
+	help
+	  Enable a configfs interface at /sys/kernel/config/device-tree/overlays
+	  for loading and unloading Device Tree overlays at runtime. Userspace
+	  creates an overlay directory, writes a flattened overlay blob to its
+	  dtbo attribute, and removes the directory to unload the changeset.
+
 config OF_OVERLAY_KUNIT_TEST
 	tristate "Device Tree overlay KUnit tests" if !KUNIT_ALL_TESTS
 	depends on KUNIT
