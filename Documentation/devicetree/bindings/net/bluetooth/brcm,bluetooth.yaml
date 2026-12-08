@@ -64,6 +64,12 @@ properties:
       BT_REG_ON on boards that latch it (the BCM4383 on the Google Pixel
       9a and the BCM4398 on the Pixel 8 Pro). BT_REG_ON only reaches the chip on a rising edge of this line.
 
+  brcm,regon-ff-gpios:
+    maxItems: 1
+    description: GPIO specifier for the secondary REG_ON flip-flop clock line
+      used alongside brcm,ble-dbo-gpios on boards that gate BT_REG_ON through
+      a two-stage latch (such as BCM4390 on Google Tensor G6).
+
   host-wakeup-gpios:
     maxItems: 1
     deprecated: true
