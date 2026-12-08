@@ -1584,7 +1584,7 @@ static int malibu_cpm_register_domains(struct malibu_cpm *cpm)
 	};
 	struct device *dev = cpm->dev;
 	struct malibu_cpm_domains *provider;
-	bool initially_on[MALIBU_MBFS_DOMAIN_COUNT];
+	bool initially_on[MALIBU_MBFS_DOMAIN_COUNT] = {};
 	unsigned int i;
 	int ret;
 
@@ -1601,13 +1601,11 @@ static int malibu_cpm_register_domains(struct malibu_cpm *cpm)
 		return ret;
 	for (i = 0; i < ARRAY_SIZE(domains); i++) {
 		struct malibu_cpm_domain *domain = &provider->domain[i];
-		int parent = domains[i].parent;
 
 		domain->cpm = cpm;
 		domain->id = domains[i].id;
 		domain->lazy = domains[i].lazy;
 		/* Optional domains perform their first lookup at power-on. */
-		initially_on[i] = false;
 		if (!domain->lazy) {
 			ret = malibu_mbfs_lookup(cpm, cpm->mbfs_root, domains[i].name,
 						 &domain->handle);
@@ -1617,8 +1615,6 @@ static int malibu_cpm_register_domains(struct malibu_cpm *cpm)
 			if (ret)
 				return ret;
 		}
-		if (parent != MALIBU_MBFS_NO_PARENT && initially_on[i] && !initially_on[parent])
-			return -EPROTO;
 
 		domain->genpd.name = domains[i].name;
 		domain->genpd.power_on = malibu_mbfs_power_on;
@@ -1632,8 +1628,23 @@ static int malibu_cpm_register_domains(struct malibu_cpm *cpm)
 		if (ret)
 			return ret;
 		provider->genpds[i] = &domain->genpd;
+	}
+	/*
+	 * Link subdomains in a second pass so parent genpds are always
+	 * initialized even when a child domain uses a lower index (e.g.
+	 * MALIBU_CPM_PD_PCIE_CTRL1 < MALIBU_CPM_PD_PCIE_TOP).
+	 */
+	for (i = 0; i < ARRAY_SIZE(domains); i++) {
+		struct malibu_cpm_domain *domain = &provider->domain[i];
+		int parent = domains[i].parent;
+
 		if (parent == MALIBU_MBFS_NO_PARENT)
 			continue;
+		if (parent < 0 || parent >= ARRAY_SIZE(domains))
+			return -EINVAL;
+		if (initially_on[i] && !initially_on[parent])
+			return -EPROTO;
+
 		domain->parent = &provider->domain[parent];
 		ret = pm_genpd_add_subdomain(&domain->parent->genpd, &domain->genpd);
 		if (ret)
