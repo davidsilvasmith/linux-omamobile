@@ -67,6 +67,14 @@ properties:
   power-domains:
     maxItems: 1
 
+  google,top-psm-state:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Phandle to the shared PCIe top PSM state syscon.
+
+  google,pcie-subsystem-general:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Phandle to the shared PCIe subsystem general syscon.
+
   legacy-interrupt-controller:
     type: object
     additionalProperties: false
