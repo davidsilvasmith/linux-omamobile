@@ -5,8 +5,10 @@
 #include <linux/err.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/irqflags.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/panic.h>
 #include <linux/platform_device.h>
 #include <linux/spmi.h>
 
@@ -81,28 +83,29 @@ static void malibu_spmi_read_data(struct malibu_spmi *spmi, u8 *buf, size_t len)
 	}
 }
 
-static int malibu_spmi_transfer(struct spmi_controller *ctrl, u8 opcode, u8 sid,
-				u16 addr, const u8 *tx, u8 *rx, size_t len)
+static int malibu_spmi_transfer_locked(struct malibu_spmi *spmi, u32 cmd,
+				       const u8 *tx, u8 *rx, size_t len,
+				       bool atomic_ctx)
 {
-	struct malibu_spmi *spmi = spmi_controller_get_drvdata(ctrl);
-	u32 cmd, status;
+	u32 status = 0;
 	unsigned int i;
-	int op, ret;
+	int ret;
 
-	if (sid >= SPMI_MAX_SLAVE_ID || !len)
-		return -EINVAL;
-	op = malibu_spmi_opcode(opcode, addr, len, tx);
-	if (op < 0)
-		return op;
-
-	cmd = MALIBU_SPMI_CMD_START | FIELD_PREP(MALIBU_SPMI_CMD_OP, op) |
-	      FIELD_PREP(MALIBU_SPMI_CMD_SLAVE, sid) |
-	      FIELD_PREP(MALIBU_SPMI_CMD_LENGTH, len - 1) |
-	      FIELD_PREP(MALIBU_SPMI_CMD_ADDR, addr);
-
-	guard(mutex)(&spmi->lock);
-	if (spmi->stalled)
+	if (!atomic_ctx && spmi->stalled)
 		return -ETIMEDOUT;
+
+	if (atomic_ctx) {
+		/* Drain any interrupted transfer before issuing a panic write. */
+		readl_poll_timeout_atomic(spmi->base + MALIBU_SPMI_STATUS, status,
+					  (status & MALIBU_SPMI_STATUS_DONE) ||
+					  !(readl(spmi->base + MALIBU_SPMI_CONFIG) &
+					    MALIBU_SPMI_CONFIG_ENABLE),
+					  MALIBU_SPMI_POLL_US, 1000);
+		if (status)
+			writel(status, spmi->base + MALIBU_SPMI_STATUS);
+		writel(MALIBU_SPMI_CONFIG_IDLE, spmi->base + MALIBU_SPMI_CONFIG);
+		status = 0;
+	}
 
 	if (tx)
 		malibu_spmi_write_data(spmi, tx, len);
@@ -113,9 +116,17 @@ static int malibu_spmi_transfer(struct spmi_controller *ctrl, u8 opcode, u8 sid,
 	writel(MALIBU_SPMI_CONFIG_IDLE | MALIBU_SPMI_CONFIG_ENABLE,
 	       spmi->base + MALIBU_SPMI_CONFIG);
 	writel(cmd, spmi->base + MALIBU_SPMI_COMMAND);
-	ret = readl_poll_timeout(spmi->base + MALIBU_SPMI_STATUS, status,
-				 status & MALIBU_SPMI_STATUS_DONE,
-				 MALIBU_SPMI_POLL_US, MALIBU_SPMI_TIMEOUT_US);
+	if (atomic_ctx)
+		ret = readl_poll_timeout_atomic(spmi->base + MALIBU_SPMI_STATUS,
+						status,
+						status & MALIBU_SPMI_STATUS_DONE,
+						MALIBU_SPMI_POLL_US,
+						MALIBU_SPMI_TIMEOUT_US);
+	else
+		ret = readl_poll_timeout(spmi->base + MALIBU_SPMI_STATUS, status,
+					 status & MALIBU_SPMI_STATUS_DONE,
+					 MALIBU_SPMI_POLL_US,
+					 MALIBU_SPMI_TIMEOUT_US);
 	if (status)
 		writel(status, spmi->base + MALIBU_SPMI_STATUS);
 	writel(MALIBU_SPMI_CONFIG_IDLE, spmi->base + MALIBU_SPMI_CONFIG);
@@ -129,6 +140,41 @@ static int malibu_spmi_transfer(struct spmi_controller *ctrl, u8 opcode, u8 sid,
 	if (rx)
 		malibu_spmi_read_data(spmi, rx, len);
 	return 0;
+}
+
+static int malibu_spmi_transfer(struct spmi_controller *ctrl, u8 opcode, u8 sid,
+				u16 addr, const u8 *tx, u8 *rx, size_t len)
+{
+	struct malibu_spmi *spmi = spmi_controller_get_drvdata(ctrl);
+	bool atomic_ctx, locked;
+	u32 cmd;
+	int op, ret;
+
+	if (sid >= SPMI_MAX_SLAVE_ID || !len)
+		return -EINVAL;
+	op = malibu_spmi_opcode(opcode, addr, len, tx);
+	if (op < 0)
+		return op;
+
+	cmd = MALIBU_SPMI_CMD_START | FIELD_PREP(MALIBU_SPMI_CMD_OP, op) |
+	      FIELD_PREP(MALIBU_SPMI_CMD_SLAVE, sid) |
+	      FIELD_PREP(MALIBU_SPMI_CMD_LENGTH, len - 1) |
+	      FIELD_PREP(MALIBU_SPMI_CMD_ADDR, addr);
+
+	atomic_ctx = panic_in_progress() || oops_in_progress || irqs_disabled();
+	if (!atomic_ctx) {
+		guard(mutex)(&spmi->lock);
+		return malibu_spmi_transfer_locked(spmi, cmd, tx, rx, len, false);
+	}
+
+	locked = mutex_trylock(&spmi->lock);
+	if (!locked && !panic_in_progress())
+		return -EBUSY;
+
+	ret = malibu_spmi_transfer_locked(spmi, cmd, tx, rx, len, true);
+	if (locked)
+		mutex_unlock(&spmi->lock);
+	return ret;
 }
 
 static int malibu_spmi_read_cmd(struct spmi_controller *ctrl, u8 opcode, u8 sid,
