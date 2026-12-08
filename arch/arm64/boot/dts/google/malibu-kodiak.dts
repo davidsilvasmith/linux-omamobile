@@ -168,6 +168,10 @@
 		reg = <0x08>;
 		interrupts-extended = <&gdmc_pinctrl 1 IRQ_TYPE_EDGE_RISING>;
 		reset-gpios = <&lsioe_pinctrl 0x13 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&aoss2nfc_clk_19p2mhz_1v2
+			     &nfc2aoss_clk_req_1v2
+			     &nfc2ap_host_irq_1v2>;
 		status = "disabled";
 	};
 

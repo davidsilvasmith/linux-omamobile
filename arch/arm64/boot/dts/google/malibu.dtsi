@@ -406,6 +406,8 @@
 		#clock-cells = <1>;
 		#reset-cells = <1>;
 		#power-domain-cells = <1>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
 		mboxes = <&cpm_tx 0>, <&cpm_rx 0>;
 		mbox-names = "tx", "rx";
 		status = "disabled";
@@ -428,6 +430,8 @@
 
 		da9188_rtc: rtc {
 			compatible = "google,da9188-rtc";
+			interrupt-parent = <&cpm>;
+			interrupts = <0 IRQ_TYPE_NONE>;
 			wakeup-source;
 			status = "disabled";
 		};
@@ -672,6 +676,16 @@
 				output-disable;
 			};
 		};
+
+		nfc2aoss_clk_req_1v2: nfc2aoss-clk-req-pins {
+			clk-req-cfg {
+				pins = "PAD82";
+				function = "func1";
+				bias-pull-down;
+				input-enable;
+				output-disable;
+			};
+		};
 	};
 
 	aoss_sgia4: interrupt-controller@e602020 {
@@ -722,6 +736,28 @@
 		#address-cells = <0>;
 		interrupts = <GIC_SPI 0x17 IRQ_TYPE_LEVEL_HIGH 0>;
 		status = "disabled";
+	};
+
+	aoss_audio_pinctrl: pinctrl@e680000 {
+		compatible = "google,malibu-aoss-audio-pinctrl";
+		reg = <0x0 0x0e680000 0x0 0x20000>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		gpio-reserved-ranges = <1 1 3 1 5 1 7 1 10 1 14 1 18 1 27 1>;
+		power-domains = <&cpm MALIBU_CPM_PD_AOSS_PG>;
+		power-domain-names = "csr_access_pd";
+		status = "disabled";
+
+		aoss2nfc_clk_19p2mhz_1v2: aoss2nfc-clk-pins {
+			clk-cfg {
+				pins = "PAD28";
+				function = "func1";
+				bias-disable;
+				drive-strength = <0>;
+				input-enable;
+				output-enable;
+			};
+		};
 	};
 
 	watchdog_cl0: wdt0: watchdog@200c4000 {
@@ -953,6 +989,16 @@
 				      <&aoss_sgia4 0>;
 		google,irq-pad-mapping = <0 1 2 5 6 17 20>;
 		status = "disabled";
+
+		nfc2ap_host_irq_1v2: nfc2ap-host-irq-pins {
+			host-irq-cfg {
+				pins = "PAD1";
+				function = "gpio";
+				bias-pull-down;
+				input-enable;
+				output-disable;
+			};
+		};
 	};
 
 	aoss_pg_sgia: interrupt-controller@d105000 {
