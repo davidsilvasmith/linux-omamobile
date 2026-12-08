@@ -127,6 +127,8 @@ static const struct {
 	[MALIBU_CPM_RST_AOSS_SPI0] = { MALIBU_CPM_AOSS_PG_AMB_DOMAIN, 0x2e },
 	[MALIBU_CPM_RST_AOSS_SPI2] = { MALIBU_CPM_AOSS_PG_AMB_DOMAIN, 0x31 },
 	[MALIBU_CPM_RST_I2C4] = { MALIBU_CPM_LSIOE_DOMAIN, 0x25 },
+	[MALIBU_CPM_RST_AOSS_I3C0] = { MALIBU_CPM_AOSS_PG_AMB_DOMAIN, 0x25 },
+	[MALIBU_CPM_RST_AOSS_UART0] = { MALIBU_CPM_AOSS_PG_AMB_DOMAIN, 0x28 },
 };
 
 struct malibu_cpm_domain {
@@ -1451,6 +1453,18 @@ static int malibu_cpm_register_clocks(struct malibu_cpm *cpm)
 		},
 		[MALIBU_CPM_CLK_I2C4] = { "malibu-i2c4", MALIBU_CPM_LSIOE_DOMAIN, 0x8 },
 		[MALIBU_CPM_CLK_I2C4_APB] = { "malibu-i2c4-apb", MALIBU_CPM_LSIOE_DOMAIN, 0x16 },
+		[MALIBU_CPM_CLK_AOSS_I3C0] = {
+			"malibu-aoss-i3c0", MALIBU_CPM_AOSS_PG_AMB_DOMAIN, 0x13,
+		},
+		[MALIBU_CPM_CLK_AOSS_I3C0_APB] = {
+			"malibu-aoss-i3c0-apb", MALIBU_CPM_AOSS_PG_AMB_DOMAIN, 0x01,
+		},
+		[MALIBU_CPM_CLK_AOSS_UART0] = {
+			"malibu-aoss-uart0", MALIBU_CPM_AOSS_PG_AMB_DOMAIN, 0x16,
+		},
+		[MALIBU_CPM_CLK_AOSS_UART0_APB] = {
+			"malibu-aoss-uart0-apb", MALIBU_CPM_AOSS_PG_AMB_DOMAIN, 0x04,
+		},
 	};
 	struct clk_hw_onecell_data *clocks;
 	unsigned int id;
