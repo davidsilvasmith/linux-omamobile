@@ -265,6 +265,8 @@
 	bluetooth {
 		compatible = "brcm,bcm4390-bt", "brcm,bcm4389-bt";
 		max-speed = <3000000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&bt_hci_default>;
 		shutdown-gpios = <&da9188_vgpio 0x13 GPIO_ACTIVE_HIGH>;
 		brcm,ble-dbo-gpios = <&da9188_vgpio 0x14 GPIO_ACTIVE_HIGH>;
 		brcm,regon-ff-gpios = <&aoss_alert_gpio 0x1b GPIO_ACTIVE_HIGH>;
@@ -315,7 +317,7 @@
 		status = "disabled";
 
 		wifi@0,0 {
-			compatible = "pci14e4,4438";
+			compatible = "pci14e4,4390", "pci14e4,4383", "pci14e4,4438";
 			reg = <0x10000 0x0 0x0 0x0 0x0>;
 			brcm,board-type = "google,malibu-kodiak";
 			interrupts-extended = <&aoss_alert_gpio 0x5a IRQ_TYPE_LEVEL_HIGH>;

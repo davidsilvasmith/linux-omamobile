@@ -644,6 +644,34 @@
 				output-disable;
 			};
 		};
+
+		bt_hci_default: bt-hci-default-pins {
+			regon-ff-cfg {
+				pins = "PAD27";
+				function = "gpio";
+				bias-disable;
+				drive-strength = <0>;
+				input-enable;
+				output-enable;
+			};
+
+			dev-wake-cfg {
+				pins = "PAD41";
+				function = "gpio";
+				bias-disable;
+				drive-strength = <0>;
+				input-enable;
+				output-enable;
+			};
+
+			host-wake-cfg {
+				pins = "PAD42";
+				function = "gpio";
+				bias-pull-down;
+				input-enable;
+				output-disable;
+			};
+		};
 	};
 
 	aoss_sgia4: interrupt-controller@e602020 {
@@ -751,22 +779,41 @@
 		compatible = "google,malibu-pcie-pinctrl";
 		reg = <0x0 0x049be000 0x0 0x5000>;
 		gpio-controller;
+		gpio-ranges = <&pcie_pinctrl 0 0 5>;
 		#gpio-cells = <2>;
 		gpio-reserved-ranges = <4 1>;
 		interrupt-controller;
 		#interrupt-cells = <2>;
 		power-domains = <&cpm MALIBU_CPM_PD_PCIE>;
 		status = "disabled";
+
+		pcie1_default: pcie1-default-pins {
+			clkreq-cfg {
+				pins = "PAD2";
+				function = "func1";
+				bias-pull-up;
+				input-enable;
+			};
+
+			perstn-cfg {
+				pins = "PAD3";
+				function = "gpio";
+				bias-disable;
+				output-enable;
+			};
+		};
 	};
 
 	pcie_top_psm_state: syscon@480a03c {
 		compatible = "google,malibu-pcie-top-psm-state", "syscon";
 		reg = <0x0 0x0480a03c 0x0 0x4>;
+		status = "disabled";
 	};
 
 	pcie_subsystem_general: syscon@4b46000 {
 		compatible = "google,malibu-pcie-subsystem-general", "syscon";
 		reg = <0x0 0x04b46000 0x0 0x1000>;
+		status = "disabled";
 	};
 
 	pcie_phy: phy@49de000 {
@@ -870,6 +917,8 @@
 		google,top-psm-state = <&pcie_top_psm_state>;
 		google,pcie-subsystem-general = <&pcie_subsystem_general>;
 		power-domains = <&cpm MALIBU_CPM_PD_PCIE_CTRL1>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pcie1_default>;
 		reset-gpios = <&pcie_pinctrl 3 GPIO_ACTIVE_LOW>;
 		iommu-map = <0x100 &amb_smmu 0x8308 1>;
 		dma-coherent;
