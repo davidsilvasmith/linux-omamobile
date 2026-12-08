@@ -1682,7 +1682,6 @@ static struct bcm_device_data bcm4389_device_data = {
 
 static struct bcm_device_data bcm4390_device_data = {
 	.no_early_set_baudrate = true,
-	.drive_rts_on_open = true,
 	.power_on_delay_ms = 30,
 };
 
