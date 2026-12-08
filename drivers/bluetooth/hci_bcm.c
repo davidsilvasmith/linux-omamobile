@@ -81,6 +81,7 @@ struct bcm_device_data {
  * @shutdown: BT_REG_ON pin,
  *	power up or power down Bluetooth device internal regulators
  * @ble_dbo: optional enable of the flip-flop that latches BT_REG_ON
+ * @regon_ff: optional secondary flip-flop clock for BT_REG_ON
  * @reset: BT_RST_N pin,
  *	active low resets the Bluetooth logic core
  * @set_device_wakeup: callback to toggle BT_WAKE pin
@@ -127,6 +128,7 @@ struct bcm_device {
 	struct gpio_desc	*device_wakeup;
 	struct gpio_desc	*shutdown;
 	struct gpio_desc	*ble_dbo;
+	struct gpio_desc	*regon_ff;
 	struct gpio_desc	*reset;
 	int			(*set_device_wakeup)(struct bcm_device *, bool);
 	int			(*set_shutdown)(struct bcm_device *, bool);
@@ -324,6 +326,9 @@ static int bcm_gpio_set_power(struct bcm_device *dev, bool powered)
 	err = dev->set_device_wakeup(dev, powered);
 	if (err)
 		goto err_revert_shutdown;
+
+	if (powered && dev->regon_ff)
+		usleep_range(20000, 30000);
 
 	if (!powered && dev->res_enabled) {
 		clk_disable_unprepare(dev->txco_clk);
@@ -1084,24 +1089,42 @@ static int bcm_gpio_set_device_wakeup(struct bcm_device *dev, bool awake)
 	return 0;
 }
 
-/* Clock BT_REG_ON into the BCM4383's flip-flop. */
+/* Clock BT_REG_ON into the flip-flop latch(es) when present. */
+static void bcm_gpio_pulse_latch(struct gpio_desc *gpio, bool slow_latch)
+{
+	gpiod_set_value_cansleep(gpio, 0);
+	if (slow_latch)
+		usleep_range(4300, 5000);
+	else
+		udelay(1);
+	gpiod_set_value_cansleep(gpio, 1);
+	if (slow_latch)
+		usleep_range(4300, 5000);
+	else
+		udelay(1);
+	gpiod_set_value_cansleep(gpio, 0);
+}
+
 static void bcm_gpio_latch_ble_dbo(struct bcm_device *dev)
 {
-	gpiod_set_value_cansleep(dev->ble_dbo, 0);
-	udelay(1);
-	gpiod_set_value_cansleep(dev->ble_dbo, 1);
-	udelay(1);
-	gpiod_set_value_cansleep(dev->ble_dbo, 0);
+	bool slow_latch = !!dev->regon_ff;
+
+	if (dev->ble_dbo)
+		bcm_gpio_pulse_latch(dev->ble_dbo, slow_latch);
+	if (dev->regon_ff) {
+		usleep_range(8600, 9500);
+		bcm_gpio_pulse_latch(dev->regon_ff, true);
+	}
 }
 
 static int bcm_gpio_set_shutdown(struct bcm_device *dev, bool powered)
 {
 	/* With a latch, DEV_WAKE must fall before REG_ON is latched low. */
-	if (dev->ble_dbo && !powered)
+	if ((dev->ble_dbo || dev->regon_ff) && !powered)
 		gpiod_set_value_cansleep(dev->device_wakeup, 0);
 
 	gpiod_set_value_cansleep(dev->shutdown, powered);
-	if (dev->ble_dbo)
+	if (dev->ble_dbo || dev->regon_ff)
 		bcm_gpio_latch_ble_dbo(dev);
 	if (dev->reset)
 		/*
@@ -1187,10 +1210,16 @@ static int bcm_get_resources(struct bcm_device *dev)
 					       GPIOD_OUT_HIGH);
 	if (IS_ERR(dev->ble_dbo))
 		return PTR_ERR(dev->ble_dbo);
-	if (dev->ble_dbo) {
+
+	dev->regon_ff = devm_gpiod_get_optional(dev->dev, "brcm,regon-ff",
+						GPIOD_OUT_HIGH);
+	if (IS_ERR(dev->regon_ff))
+		return PTR_ERR(dev->regon_ff);
+
+	if (dev->ble_dbo || dev->regon_ff) {
 		if (!dev->shutdown || !dev->device_wakeup)
 			return dev_err_probe(dev->dev, -EINVAL,
-					     "BLE DBO needs the REG_ON and DEV_WAKE GPIOs\n");
+					     "REG_ON latch needs the REG_ON and DEV_WAKE GPIOs\n");
 		/* Leave the latch holding REG_ON low when the driver goes. */
 		err = devm_add_action_or_reset(dev->dev,
 					       bcm_gpio_latch_power_off, dev);
@@ -1679,6 +1708,7 @@ static const struct of_device_id bcm_bluetooth_of_match[] = {
 	{ .compatible = "brcm,bcm4349-bt", .data = &bcm43438_device_data },
 	{ .compatible = "brcm,bcm4383-bt", .data = &bcm4383_device_data },
 	{ .compatible = "brcm,bcm4389-bt", .data = &bcm4389_device_data },
+	{ .compatible = "brcm,bcm4390-bt", .data = &bcm4389_device_data },
 	{ .compatible = "brcm,bcm43540-bt", .data = &bcm4354_device_data },
 	{ .compatible = "brcm,bcm4335a0" },
 	{ .compatible = "cypress,cyw4373a0-bt", .data = &cyw4373a0_device_data },
