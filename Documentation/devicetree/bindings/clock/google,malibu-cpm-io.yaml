@@ -36,6 +36,11 @@ properties:
   '#reset-cells':
     const: 1
 
+  interrupt-controller: true
+
+  '#interrupt-cells':
+    const: 2
+
   '#power-domain-cells':
     const: 1
     description: |
