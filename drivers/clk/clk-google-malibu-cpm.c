@@ -49,10 +49,13 @@
 #define MALIBU_CPM_CLOCK_TIMEOUT_MS	1000
 #define MALIBU_CPM_RESET_TIMEOUT_MS	3000
 #define MALIBU_CPM_DISPLAY_DOMAIN	0x23
+#define MALIBU_CPM_GPCM_DPU_DOMAIN	0x2a
 #define MALIBU_CPM_DSI0_PIXEL_CLOCK	0x01
 #define MALIBU_CPM_DSI_PHY_CLOCK	0x03
 #define MALIBU_CPM_DISPLAY_BE_CLOCK	0x04
 #define MALIBU_CPM_DISPLAY_FE0_CLOCK	0x05
+#define MALIBU_CPM_DISPLAY_FE1_CLOCK	0x06
+#define MALIBU_CPM_DPU_CHNL_CLOCK	0x00
 #define MALIBU_CPM_CLOCK_GET_STATUS	2
 
 #define MALIBU_MBFS_DESTINATION		0x14
@@ -67,12 +70,14 @@
 #define MALIBU_MBFS_READ			0x70000000
 #define MALIBU_MBFS_WRITE		0x80000000
 #define MALIBU_MBFS_NAME_SIZE		16
-#define MALIBU_MBFS_DOMAIN_COUNT	(MALIBU_CPM_PD_DPU_FE0 + 1)
+#define MALIBU_MBFS_DOMAIN_COUNT	(MALIBU_CPM_PD_DSI1 + 1)
 #define MALIBU_MBFS_NO_PARENT		-1
 #define MALIBU_MBFS_DISPLAY_WRAPPER_ID	0x08
 #define MALIBU_MBFS_DISPLAY_BE_ID	0x200
 #define MALIBU_MBFS_DISPLAY_FE0_ID	0x201
+#define MALIBU_MBFS_DISPLAY_FE1_ID	0x202
 #define MALIBU_MBFS_DISPLAY_DSI0_ID	0x203
+#define MALIBU_MBFS_DISPLAY_DSI1_ID	0x204
 
 struct malibu_cpm {
 	struct device *dev;
@@ -923,10 +928,30 @@ static unsigned long malibu_cpm_clock_rate(struct clk_hw *hw, unsigned long pare
 	return 0;
 }
 
+static unsigned long malibu_cpm_display_clock_rate(struct clk_hw *hw,
+						   unsigned long parent_rate)
+{
+	struct malibu_cpm_clock *clock = container_of(hw, struct malibu_cpm_clock, hw);
+	u32 command = malibu_cpm_command(MALIBU_CPM_CLOCK_SERVICE, clock->domain,
+					clock->resource, 3);
+	s32 reply;
+	int ret;
+
+	ret = malibu_cpm_lpcm_request(clock->cpm, command, 0, MALIBU_CPM_CLOCK_TIMEOUT_MS, &reply);
+	if (!ret && reply >= 0)
+		return reply;
+	return 0;
+}
+
 static const struct clk_ops malibu_cpm_clock_ops = {
 	.prepare = malibu_cpm_clock_prepare,
 	.unprepare = malibu_cpm_clock_unprepare,
 	.recalc_rate = malibu_cpm_clock_rate,
+};
+
+/* CPM sequences DPU LPCM/GPCM clock gating internally with MBFS power_req. */
+static const struct clk_ops malibu_cpm_display_clock_ops = {
+	.recalc_rate = malibu_cpm_display_clock_rate,
 };
 
 static unsigned long malibu_cpm_ufs_mphy_rate(struct clk_hw *hw, unsigned long parent_rate)
@@ -1321,6 +1346,14 @@ static int malibu_cpm_register_domains(struct malibu_cpm *cpm)
 			"DpuFe0.v", MALIBU_MBFS_DISPLAY_FE0_ID, MALIBU_CPM_PD_DPU_BE,
 			.lazy = true,
 		},
+		[MALIBU_CPM_PD_DPU_FE1] = {
+			"DpuFe1.v", MALIBU_MBFS_DISPLAY_FE1_ID, MALIBU_CPM_PD_DPU_FE0,
+			.lazy = true,
+		},
+		[MALIBU_CPM_PD_DSI1] = {
+			"DpuDsi1.v", MALIBU_MBFS_DISPLAY_DSI1_ID, MALIBU_CPM_PD_DPU_BE,
+			.lazy = true,
+		},
 	};
 	struct device *dev = cpm->dev;
 	struct malibu_cpm_domains *provider;
@@ -1426,18 +1459,22 @@ static int malibu_cpm_register_clocks(struct malibu_cpm *cpm)
 		[MALIBU_CPM_CLK_DSI0_PIXEL] = {
 			"malibu-dsi0-pixel", MALIBU_CPM_DISPLAY_DOMAIN,
 			MALIBU_CPM_DSI0_PIXEL_CLOCK,
+			&malibu_cpm_display_clock_ops,
 		},
 		[MALIBU_CPM_CLK_DSI_PHY] = {
 			"malibu-dsi-phy", MALIBU_CPM_DISPLAY_DOMAIN,
 			MALIBU_CPM_DSI_PHY_CLOCK,
+			&malibu_cpm_display_clock_ops,
 		},
 		[MALIBU_CPM_CLK_DISPLAY_BE] = {
 			"malibu-display-be", MALIBU_CPM_DISPLAY_DOMAIN,
 			MALIBU_CPM_DISPLAY_BE_CLOCK,
+			&malibu_cpm_display_clock_ops,
 		},
 		[MALIBU_CPM_CLK_DISPLAY_FE0] = {
 			"malibu-display-fe0", MALIBU_CPM_DISPLAY_DOMAIN,
 			MALIBU_CPM_DISPLAY_FE0_CLOCK,
+			&malibu_cpm_display_clock_ops,
 		},
 		[MALIBU_CPM_CLK_AOSS_SPI0] = {
 			"malibu-aoss-spi0", MALIBU_CPM_AOSS_PG_AMB_DOMAIN, 0x1c,
@@ -1465,6 +1502,16 @@ static int malibu_cpm_register_clocks(struct malibu_cpm *cpm)
 		[MALIBU_CPM_CLK_AOSS_UART0_APB] = {
 			"malibu-aoss-uart0-apb", MALIBU_CPM_AOSS_PG_AMB_DOMAIN, 0x04,
 		},
+		[MALIBU_CPM_CLK_DISPLAY_FE1] = {
+			"malibu-display-fe1", MALIBU_CPM_DISPLAY_DOMAIN,
+			MALIBU_CPM_DISPLAY_FE1_CLOCK,
+			&malibu_cpm_display_clock_ops,
+		},
+		[MALIBU_CPM_CLK_DPU_CHNL] = {
+			"malibu-dpu-chnl", MALIBU_CPM_GPCM_DPU_DOMAIN,
+			MALIBU_CPM_DPU_CHNL_CLOCK,
+			&malibu_cpm_display_clock_ops,
+		},
 	};
 	struct clk_hw_onecell_data *clocks;
 	unsigned int id;
@@ -1479,7 +1526,9 @@ static int malibu_cpm_register_clocks(struct malibu_cpm *cpm)
 		struct clk_init_data init = {
 			.name = gates[id].name,
 			.ops = gates[id].ops ?: &malibu_cpm_clock_ops,
-			.flags = gates[id].ops ? 0 : CLK_GET_RATE_NOCACHE,
+			.flags = (!gates[id].ops ||
+				  gates[id].ops == &malibu_cpm_display_clock_ops) ?
+				 CLK_GET_RATE_NOCACHE : 0,
 		};
 		struct malibu_cpm_clock *clock;
 		int ret;
