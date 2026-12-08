@@ -253,6 +253,7 @@
 		max-speed = <3000000>;
 		shutdown-gpios = <&da9188_vgpio 0x13 GPIO_ACTIVE_HIGH>;
 		brcm,ble-dbo-gpios = <&da9188_vgpio 0x14 GPIO_ACTIVE_HIGH>;
+		brcm,regon-ff-gpios = <&aoss_alert_gpio 0x1b GPIO_ACTIVE_HIGH>;
 		device-wakeup-gpios = <&aoss_alert_gpio 0x29 GPIO_ACTIVE_HIGH>;
 		interrupts-extended = <&aoss_alert_gpio 0x2a IRQ_TYPE_EDGE_RISING>;
 		interrupt-names = "host-wakeup";
