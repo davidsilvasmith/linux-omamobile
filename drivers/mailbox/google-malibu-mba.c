@@ -10,7 +10,6 @@
 #include <linux/malibu-cpm.h>
 #include <linux/module.h>
 #include <linux/of.h>
-#include <linux/panic.h>
 #include <linux/platform_device.h>
 #include <linux/reboot.h>
 #include <linux/spinlock.h>
@@ -32,6 +31,7 @@ struct malibu_mba {
 	void __iomem *base;
 	struct mbox_controller controller;
 	struct mbox_chan channel;
+	struct notifier_block restart_nb;
 	spinlock_t lock; /* Serialize queue cursors and IRQ control. */
 	unsigned int slots;
 	unsigned int tx_slot;
@@ -89,7 +89,8 @@ static void malibu_mba_tx_irq(struct malibu_mba *mba)
 	scoped_guard(spinlock_irqsave, &mba->lock) {
 		if (!mba->started)
 			return;
-		writel(MALIBU_MBA_TX_IRQ, mba->base + MALIBU_MBA_IRQ_STATUS);
+		if (readl(mba->base + MALIBU_MBA_IRQ_STATUS) & MALIBU_MBA_TX_IRQ)
+			writel(MALIBU_MBA_TX_IRQ, mba->base + MALIBU_MBA_IRQ_STATUS);
 		if (!mba->tx_pending || readl(mba->base + MALIBU_MBA_OUTSTANDING))
 			return;
 		malibu_mba_complete_tx(mba);
@@ -287,7 +288,7 @@ static void malibu_mba_quiesce_hw(struct malibu_mba *mba, bool atomic_ctx)
 	unsigned long flags = 0;
 	u32 config;
 
-	if (atomic_ctx && (panic_in_progress() || oops_in_progress))
+	if (atomic_ctx)
 		locked = spin_trylock_irqsave(&mba->lock, flags);
 	else
 		spin_lock_irqsave(&mba->lock, flags);
@@ -307,7 +308,7 @@ static void malibu_mba_quiesce_hw(struct malibu_mba *mba, bool atomic_ctx)
 	if (need_disable)
 		disable_irq(mba->irq);
 
-	if (atomic_ctx && (panic_in_progress() || oops_in_progress)) {
+	if (atomic_ctx) {
 		locked = spin_trylock_irqsave(&mba->lock, flags);
 	} else {
 		spin_lock_irqsave(&mba->lock, flags);
@@ -319,12 +320,18 @@ static void malibu_mba_quiesce_hw(struct malibu_mba *mba, bool atomic_ctx)
 		spin_unlock_irqrestore(&mba->lock, flags);
 }
 
-static int malibu_mba_restart_handler(struct sys_off_data *data)
+static int malibu_mba_restart_notify(struct notifier_block *nb,
+				     unsigned long action, void *data)
 {
-	struct malibu_mba *mba = data->cb_data;
+	struct malibu_mba *mba = container_of(nb, struct malibu_mba, restart_nb);
 
 	malibu_mba_quiesce_hw(mba, true);
 	return NOTIFY_DONE;
+}
+
+static void malibu_mba_unregister_restart(void *data)
+{
+	unregister_restart_handler(data);
 }
 
 static void malibu_mba_platform_shutdown(struct platform_device *pdev)
@@ -377,11 +384,15 @@ static int malibu_mba_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, ret, "failed to request mailbox IRQ\n");
 
 	platform_set_drvdata(pdev, mba);
-	ret = devm_register_sys_off_handler(dev, SYS_OFF_MODE_RESTART,
-					    SYS_OFF_PRIO_FIRMWARE,
-					    malibu_mba_restart_handler, mba);
+	mba->restart_nb.notifier_call = malibu_mba_restart_notify;
+	mba->restart_nb.priority = SYS_OFF_PRIO_FIRMWARE;
+	ret = register_restart_handler(&mba->restart_nb);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to register MBA restart handler\n");
+	ret = devm_add_action_or_reset(dev, malibu_mba_unregister_restart,
+				       &mba->restart_nb);
+	if (ret)
+		return ret;
 
 	mba->channel.con_priv = mba;
 	mba->controller.dev = dev;
