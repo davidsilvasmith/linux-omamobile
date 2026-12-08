@@ -946,19 +946,10 @@ static void dw_mipi_dsi2h_bridge_post_atomic_disable(struct drm_bridge *bridge,
 							DSI2H_IPI_BUSY |
 							DSI2H_CRI_BUSY)),
 					       DSI2H_CRI_POLL_US, 25000);
-		if (ret) {
-			/*
-			 * Never pulse DSI2H_PWR_UP=0 or DSI2H_SOFT_RESET=0 while
-			 * CORE/IPI is still busy, and never gate PHY/clks/PM while
-			 * busy, matching stock mipi-dsi2h disable safety.
-			 */
+		if (ret)
 			dev_warn(dsi2h->dev,
-				 "Keeping DSI2H PHY/clocks/PM held while busy (sts=0x%08x)\n",
+				 "DSI2H busy before disable (sts=0x%08x); continuing stock teardown\n",
 				 sts);
-			dsi2h->ulps_active = false;
-			dsi2h->host_enabled = false;
-			return;
-		}
 		dw_mipi_dsi2h_set_mode(dsi2h, 0);
 	}
 
@@ -968,7 +959,7 @@ static void dw_mipi_dsi2h_bridge_post_atomic_disable(struct drm_bridge *bridge,
 	if (dsi2h->phy_powered) {
 		if (dsi2h->phy)
 			phy_set_mode_ext(dsi2h->phy, PHY_MODE_MIPI_DPHY, 2);
-		if (!dsi2h->handoff_active) {
+		if (!dsi2h->handoff_active && !ret) {
 			regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET, 0);
 			regmap_field_update_bits_base(dsi2h->fld_pwr_up, 1, 0,
 						      NULL, false, false);
@@ -978,7 +969,7 @@ static void dw_mipi_dsi2h_bridge_post_atomic_disable(struct drm_bridge *bridge,
 		dev_info(dsi2h->dev, "DSI2H phy_exit\n");
 		phy_exit(dsi2h->phy);
 		dsi2h->phy_powered = false;
-	} else if (!dsi2h->handoff_active) {
+	} else if (!dsi2h->handoff_active && !ret) {
 		regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET, 0);
 		regmap_field_update_bits_base(dsi2h->fld_pwr_up, 1, 0,
 					      NULL, false, false);

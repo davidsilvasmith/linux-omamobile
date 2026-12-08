@@ -74,6 +74,7 @@
 #define DC9X00_FE_QOS_CFG		0x00104
 #define DC9X00_FE_BANK_SEL		0x00140
 #define DC9X00_LAYER_SHADOW_EN0		0x18000
+#define DC9X00_LAYER_RDMA_SID		0x18020
 #define DC9X00_LAYER_Y_ADDR_LO		0x1802c
 #define DC9X00_LAYER_Y_ADDR_HI		0x18030
 #define DC9X00_LAYER_U_ADDR_LO		0x18034
@@ -277,6 +278,7 @@ struct malibu_dc9x00 {
 	struct drm_device drm;
 	struct device *dev;
 	struct dev_pm_domain_list *pd_list;
+	unsigned int num_pds_active;
 	void __iomem *regs;
 	void __iomem *gpcsr;
 
@@ -940,10 +942,10 @@ static void dc9x00_start_disp0_locked(struct malibu_dc9x00 *dc)
 		for (i = 1; i < 4; i++) {
 			u32 shift = i * 4;
 
-			if (((mux >> shift) & 0x7U) == 1U)
-				mux &= ~(0x7U << shift);
+			if (((mux >> shift) & 0x7U) == 0U)
+				mux = (mux & ~(0x7U << shift)) | ((i + 1U) << shift);
 		}
-		mux = (mux & ~0x7U) | 1U;
+		mux &= ~0x7U;
 		writel(mux, dc->regs + DC9X00_BE_PANEL_OUT_MUX);
 		writel(DC9X00_BE_STS0_DISP0_FS,
 		       dc->regs + DC9X00_BE_INTR_STS0);
@@ -1049,6 +1051,7 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 		dc9x00_set_disp0_shadow(dc, false);
 	}
 
+	writel(1U, dc->regs + DC9X00_LAYER_RDMA_SID);
 	writel(lower_32_bits(addr), dc->regs + DC9X00_LAYER_Y_ADDR_LO);
 	writel(upper_32_bits(addr), dc->regs + DC9X00_LAYER_Y_ADDR_HI);
 	writel(fb->pitches[0], dc->regs + DC9X00_LAYER_Y_STRIDE);
@@ -1093,9 +1096,13 @@ static void dc9x00_wait_be_idle(struct malibu_dc9x00 *dc)
 	ret = readl_poll_timeout(dc->gpcsr + DC9X00_GPCSR_BE_IDLE_STS, val,
 				 !(val & DC9X00_GPCSR_BE_BUSY_BIT),
 				 50, 100000);
-	if (ret)
-		dev_warn(dc->dev, "DC9x00 BE idle timeout (gpcsr_1084=0x%08x)\n",
+	if (ret) {
+		dev_warn(dc->dev, "DC9x00 BE idle timeout (gpcsr_1084=0x%08x), pulsing BE_SW_RST\n",
 			 val);
+		writel(1, dc->regs + DC9X00_BE_SW_RST);
+		readl_poll_timeout(dc->regs + DC9X00_BE_INTR_STS1, val,
+				   val & DC9X00_BE_SW_RST_DONE, 50, 20000);
+	}
 }
 
 static void dc9x00_wait_idle(struct malibu_dc9x00 *dc)
@@ -1107,9 +1114,13 @@ static void dc9x00_wait_idle(struct malibu_dc9x00 *dc)
 				 (val | readl(dc->regs + DC9X00_LAYER_IDLE_STS1)) == 0 ||
 				 (val & DC9X00_LAYER_IDLE_MASK) == DC9X00_LAYER_IDLE_DONE,
 				 100, 50000);
-	if (ret)
-		dev_warn(dc->dev, "DC9x00 FE0 layer0 idle timeout (sts0=0x%08x)\n",
+	if (ret) {
+		dev_warn(dc->dev, "DC9x00 FE0 layer0 idle timeout (sts0=0x%08x), pulsing FE_SW_RST\n",
 			 val);
+		writel(1, dc->regs + DC9X00_FE_SW_RST);
+		readl_poll_timeout(dc->regs + DC9X00_FE_INTR_STS0, val,
+				   val & DC9X00_FE_SW_RST_DONE, 50, 20000);
+	}
 }
 
 static void dc9x00_plane_atomic_disable(struct drm_plane *plane,
@@ -1549,11 +1560,10 @@ static int malibu_dc9x00_runtime_suspend(struct device *dev)
 		return 0;
 
 	dc9x00_irqs_off(dc);
-	if (!dc->cold_init)
-		return 0;
-
-	dc9x00_wait_be_idle(dc);
-	dc9x00_wait_idle(dc);
+	if (dc->cold_init) {
+		dc9x00_wait_be_idle(dc);
+		dc9x00_wait_idle(dc);
+	}
 
 	writel(0, dc->regs + DC9X00_BE_INTR_EN0);
 	writel(0, dc->regs + DC9X00_BE_INTR_EN1);
@@ -1572,16 +1582,28 @@ static DEFINE_RUNTIME_DEV_PM_OPS(malibu_dc9x00_pm_ops,
 				 malibu_dc9x00_runtime_suspend,
 				 malibu_dc9x00_runtime_resume, NULL);
 
-static void malibu_dc9x00_pm_put(void *data)
+static void malibu_dc9x00_pd_put(void *data)
 {
 	struct malibu_dc9x00 *dc = data;
 	int i;
 
-	pm_runtime_put_sync(dc->dev);
 	if (!dc->pd_list)
 		return;
+	for (i = (int)dc->num_pds_active - 1; i >= 0; i--)
+		pm_runtime_put_sync_suspend(dc->pd_list->pd_devs[i]);
 	for (i = dc->pd_list->num_pds - 1; i >= 0; i--)
-		pm_runtime_suspend(dc->pd_list->pd_devs[i]);
+		dev_pm_domain_detach(dc->pd_list->pd_devs[i], true);
+	kfree(dc->pd_list->pd_devs);
+	kfree(dc->pd_list);
+	dc->pd_list = NULL;
+	dc->num_pds_active = 0;
+}
+
+static void malibu_dc9x00_pm_put(void *data)
+{
+	struct malibu_dc9x00 *dc = data;
+
+	pm_runtime_put_sync_suspend(dc->dev);
 }
 
 static int malibu_dc9x00_probe(struct platform_device *pdev)
@@ -1637,12 +1659,29 @@ static int malibu_dc9x00_probe(struct platform_device *pdev)
 	}
 
 	if (!dev->pm_domain) {
-		ret = devm_pm_domain_attach_list(dev, NULL, &dc->pd_list);
+		static const struct dev_pm_domain_attach_data pd_data = {
+			.pd_flags = PD_FLAG_NO_DEV_LINK,
+		};
+
+		ret = dev_pm_domain_attach_list(dev, &pd_data, &dc->pd_list);
 		if (ret < 0)
 			return ret;
 	}
 
 	if (dev->pm_domain || (dc->pd_list && dc->pd_list->num_pds)) {
+		if (dc->pd_list) {
+			unsigned int i;
+
+			ret = devm_add_action_or_reset(dev, malibu_dc9x00_pd_put, dc);
+			if (ret)
+				return ret;
+			for (i = 0; i < dc->pd_list->num_pds; i++) {
+				ret = pm_runtime_resume_and_get(dc->pd_list->pd_devs[i]);
+				if (ret < 0)
+					return ret;
+				dc->num_pds_active = i + 1;
+			}
+		}
 		ret = devm_pm_runtime_enable(dev);
 		if (ret)
 			return ret;
