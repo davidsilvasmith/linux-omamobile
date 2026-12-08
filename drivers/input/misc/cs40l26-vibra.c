@@ -77,6 +77,7 @@
 #define CS40L26_REVID_A1		0xa1
 #define CS40L26_REVID_B0		0xb0
 #define CS40L26_REVID_B1		0xb1
+#define CS40L26_REVID_B2		0xb2
 
 /* Bits and values */
 #define CS40L26_GLOBAL_EN		BIT(0)
@@ -789,11 +790,12 @@ static int cs40l26_get_model(struct cs40l26 *cs40l26)
 				     "Unsupported device %#x\n", cs40l26->devid);
 	}
 
-	/* The ROM addresses above are those of revisions A1, B0 and B1 */
+	/* The ROM addresses above are those of revisions A1, B0, B1 and B2 */
 	switch (cs40l26->revid) {
 	case CS40L26_REVID_A1:
 	case CS40L26_REVID_B0:
 	case CS40L26_REVID_B1:
+	case CS40L26_REVID_B2:
 		break;
 	default:
 		return dev_err_probe(cs40l26->dev, -ENODEV,
