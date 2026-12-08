@@ -166,7 +166,7 @@
 	nfc@8 {
 		compatible = "st,st21nfc", "st,st54j-i2c", "st,st21nfcc-i2c";
 		reg = <0x08>;
-		interrupts-extended = <&gdmc_pinctrl 1 IRQ_TYPE_LEVEL_HIGH>;
+		interrupts-extended = <&gdmc_pinctrl 1 IRQ_TYPE_EDGE_RISING>;
 		reset-gpios = <&lsioe_pinctrl 0x13 GPIO_ACTIVE_HIGH>;
 		status = "disabled";
 	};
