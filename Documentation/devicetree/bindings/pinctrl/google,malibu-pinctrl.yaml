@@ -18,6 +18,7 @@ properties:
   compatible:
     enum:
       - google,malibu-aoss-pinctrl
+      - google,malibu-aoss-audio-pinctrl
       - google,malibu-gdmc-pinctrl
       - google,malibu-lsios-pinctrl
       - google,malibu-pcie-pinctrl
