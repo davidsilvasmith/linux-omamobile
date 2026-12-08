@@ -56,12 +56,23 @@ struct malibu_hsios {
 
 static const struct pinctrl_pin_desc malibu_hsios_main_pins[] = {
 	PINCTRL_PIN(MALIBU_HSIOS_RESETB, "XHSIOS_UFS_RESETB"),
+	PINCTRL_PIN(1, "XHSIOS_GPIO1"),
+	PINCTRL_PIN(2, "XHSIOS_GPIO2"),
+	PINCTRL_PIN(3, "XHSIOS_GPIO3"),
+	PINCTRL_PIN(4, "XHSIOS_GPIO4"),
+	PINCTRL_PIN(5, "XHSIOS_GPIO5"),
+	PINCTRL_PIN(6, "XHSIOS_GPIO6"),
+	PINCTRL_PIN(7, "XHSIOS_GPIO7"),
 	PINCTRL_PIN(MALIBU_HSIOS_POWER, "XHSIOS_UFS_PWR_EN"),
+	PINCTRL_PIN(9, "XHSIOS_GPIO9"),
+	PINCTRL_PIN(10, "XHSIOS_GPIO10"),
 	PINCTRL_PIN(MALIBU_HSIOS_LSS, "XHSIOS_UFS_LSS"),
 };
 
 static const char * const malibu_hsios_main_groups[] = {
-	"XHSIOS_UFS_RESETB", "XHSIOS_UFS_PWR_EN", "XHSIOS_UFS_LSS",
+	"XHSIOS_UFS_RESETB", "XHSIOS_GPIO1", "XHSIOS_GPIO2", "XHSIOS_GPIO3",
+	"XHSIOS_GPIO4", "XHSIOS_GPIO5", "XHSIOS_GPIO6", "XHSIOS_GPIO7",
+	"XHSIOS_UFS_PWR_EN", "XHSIOS_GPIO9", "XHSIOS_GPIO10", "XHSIOS_UFS_LSS",
 };
 
 static const struct malibu_hsios_variant malibu_hsios_main = {
@@ -376,9 +387,7 @@ static int malibu_hsios_gpio_init_valid_mask(struct gpio_chip *gc,
 					     unsigned long *valid_mask, unsigned int ngpios)
 {
 	bitmap_zero(valid_mask, ngpios);
-	__set_bit(MALIBU_HSIOS_RESETB, valid_mask);
-	__set_bit(MALIBU_HSIOS_POWER, valid_mask);
-	__set_bit(MALIBU_HSIOS_LSS, valid_mask);
+	bitmap_set(valid_mask, 0, min(ngpios, 12U));
 	return 0;
 }
 
@@ -413,7 +422,7 @@ static int malibu_hsios_probe(struct platform_device *pdev)
 				 MALIBU_HSIOS_RXDATA + sizeof(u32))
 		return dev_err_probe(dev, -EINVAL, "HSIO-S pad range is too small\n");
 
-	ret = devm_pm_runtime_set_active_enabled(dev);
+	ret = devm_pm_runtime_enable(dev);
 	if (ret)
 		return ret;
 	pm_runtime_set_autosuspend_delay(dev, 200);
