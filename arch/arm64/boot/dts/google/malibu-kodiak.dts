@@ -384,6 +384,7 @@
 		reg = <0x6 0>;
 		interrupt-parent = <&max77779_pmic>;
 		interrupts = <1 IRQ_TYPE_LEVEL_LOW>;
+		shunt-resistor-micro-ohms = <2000>;
 		power-supplies = <&max77779_charger>;
 		status = "disabled";
 	};
