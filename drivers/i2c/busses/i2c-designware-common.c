@@ -1007,6 +1007,9 @@ static int i2c_dw_suspend(struct device *device)
 
 	i2c_mark_adapter_suspended(&dev->adapter);
 
+	if (pm_runtime_status_suspended(device))
+		return 0;
+
 	return i2c_dw_runtime_suspend(device);
 }
 
@@ -1026,7 +1029,8 @@ static int i2c_dw_resume(struct device *device)
 {
 	struct dw_i2c_dev *dev = dev_get_drvdata(device);
 
-	i2c_dw_runtime_resume(device);
+	if (!pm_runtime_status_suspended(device))
+		i2c_dw_runtime_resume(device);
 	i2c_mark_adapter_resumed(&dev->adapter);
 
 	return 0;
