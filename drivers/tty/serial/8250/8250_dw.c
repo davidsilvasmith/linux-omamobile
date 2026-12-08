@@ -77,6 +77,7 @@ struct dw8250_data {
 	unsigned int		skip_autocfg:1;
 	unsigned int		uart_16550_compatible:1;
 	unsigned int		in_idle:1;
+	unsigned int		sys_suspended:1;
 
 	u8			no_int_count;
 };
@@ -478,14 +479,20 @@ static void dw8250_set_termios(struct uart_port *p, struct ktermios *termios,
 	long rate;
 	int ret;
 
-	clk_disable_unprepare(d->clk);
 	rate = clk_round_rate(d->clk, newrate);
-	if (rate > 0) {
+	if (rate > 0 && rate != p->uartclk) {
+		clk_disable_unprepare(d->clk);
 		ret = clk_set_rate(d->clk, newrate);
 		if (!ret)
 			p->uartclk = rate;
+		ret = clk_prepare_enable(d->clk);
+		if (ret) {
+			dev_err_ratelimited(p->dev,
+					    "failed to re-enable UART clock: %d\n",
+					    ret);
+			return;
+		}
 	}
-	clk_prepare_enable(d->clk);
 
 	dw8250_do_set_termios(p, termios, old);
 }
@@ -790,24 +797,6 @@ static void dw8250_remove(struct platform_device *pdev)
 	pm_runtime_put_noidle(dev);
 }
 
-static int dw8250_suspend(struct device *dev)
-{
-	struct dw8250_data *data = dev_get_drvdata(dev);
-
-	serial8250_suspend_port(data->data.line);
-
-	return 0;
-}
-
-static int dw8250_resume(struct device *dev)
-{
-	struct dw8250_data *data = dev_get_drvdata(dev);
-
-	serial8250_resume_port(data->data.line);
-
-	return 0;
-}
-
 static int dw8250_runtime_suspend(struct device *dev)
 {
 	struct dw8250_data *data = dev_get_drvdata(dev);
@@ -840,6 +829,43 @@ static int dw8250_runtime_resume(struct device *dev)
 		clk_disable_unprepare(data->pclk);
 		return ret;
 	}
+
+	return 0;
+}
+
+static int dw8250_suspend(struct device *dev)
+{
+	struct dw8250_data *data = dev_get_drvdata(dev);
+	struct uart_8250_port *up = serial8250_get_port(data->data.line);
+
+	serial8250_suspend_port(data->data.line);
+	if (!pm_runtime_status_suspended(dev) && up && up->port.suspended) {
+		dw8250_runtime_suspend(dev);
+		data->sys_suspended = 1;
+	} else {
+		data->sys_suspended = 0;
+	}
+
+	return 0;
+}
+
+static int dw8250_resume(struct device *dev)
+{
+	struct dw8250_data *data = dev_get_drvdata(dev);
+	int ret;
+
+	if (data->sys_suspended) {
+		data->sys_suspended = 0;
+		ret = dw8250_runtime_resume(dev);
+		if (ret) {
+			pm_runtime_disable(dev);
+			pm_runtime_set_suspended(dev);
+			pm_runtime_enable(dev);
+			return ret;
+		}
+	}
+
+	serial8250_resume_port(data->data.line);
 
 	return 0;
 }
