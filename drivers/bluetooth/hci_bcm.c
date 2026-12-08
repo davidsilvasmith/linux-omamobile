@@ -327,6 +327,9 @@ static int bcm_gpio_set_power(struct bcm_device *dev, bool powered)
 	if (err)
 		goto err_revert_shutdown;
 
+	if (powered && (dev->ble_dbo || dev->regon_ff))
+		usleep_range(20000, 30000);
+
 	if (!powered && dev->res_enabled) {
 		clk_disable_unprepare(dev->txco_clk);
 		clk_disable_unprepare(dev->lpo_clk);
@@ -1090,9 +1093,9 @@ static int bcm_gpio_set_device_wakeup(struct bcm_device *dev, bool awake)
 static void bcm_gpio_pulse_latch(struct gpio_desc *gpio)
 {
 	gpiod_set_value_cansleep(gpio, 0);
-	udelay(1);
+	usleep_range(4300, 5000);
 	gpiod_set_value_cansleep(gpio, 1);
-	udelay(1);
+	usleep_range(4300, 5000);
 	gpiod_set_value_cansleep(gpio, 0);
 }
 
@@ -1101,7 +1104,7 @@ static void bcm_gpio_latch_ble_dbo(struct bcm_device *dev)
 	if (dev->ble_dbo)
 		bcm_gpio_pulse_latch(dev->ble_dbo);
 	if (dev->regon_ff) {
-		usleep_range(50, 100);
+		usleep_range(8600, 9500);
 		bcm_gpio_pulse_latch(dev->regon_ff);
 	}
 }
