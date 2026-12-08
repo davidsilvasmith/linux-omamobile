@@ -97,6 +97,23 @@
 		power-domain-names = "csr_access_pd";
 		status = "disabled";
 
+		i2c0_default: i2c0-default-pins {
+			pins = "XLSIOE_I23C5_SCL", "XLSIOE_I23C5_SDA";
+			function = "lsioe_i2c";
+			input-enable;
+			output-enable;
+			output-high;
+			bias-disable;
+		};
+
+		i2c0_sleep: i2c0-sleep-pins {
+			pins = "XLSIOE_I23C5_SCL", "XLSIOE_I23C5_SDA";
+			function = "lsioe_gpio";
+			input-enable;
+			output-disable;
+			bias-pull-up;
+		};
+
 		i2c3_default: i2c3-default-pins {
 			pins = "XLSIOE_I23C8_SCL", "XLSIOE_I23C8_SDA";
 			function = "lsioe_i2c";
