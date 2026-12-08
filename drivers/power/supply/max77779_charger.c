@@ -205,6 +205,22 @@ static int max77779_charger_get_property(struct power_supply *psy,
 			return ret;
 		val->intval = !!(v & MAX77779_INPUT_OK);
 		return 0;
+	case POWER_SUPPLY_PROP_USB_TYPE:
+		if (READ_ONCE(chg->otg)) {
+			val->intval = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+			return 0;
+		}
+		ret = regmap_read(chg->map, MAX77779_CHG_INT_OK, &v);
+		if (ret)
+			return ret;
+		/*
+		 * This minimal driver does not classify cable types; report
+		 * any wired CHGIN input as a Standard Downstream Port.
+		 */
+		val->intval = (v & MAX77779_CHGIN_OK) ?
+			      POWER_SUPPLY_USB_TYPE_SDP :
+			      POWER_SUPPLY_USB_TYPE_UNKNOWN;
+		return 0;
 	case POWER_SUPPLY_PROP_STATUS:
 		if (READ_ONCE(chg->otg)) {
 			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
@@ -287,6 +303,7 @@ static int max77779_charger_property_is_writeable(struct power_supply *psy,
 
 static const enum power_supply_property max77779_charger_props[] = {
 	POWER_SUPPLY_PROP_ONLINE,
+	POWER_SUPPLY_PROP_USB_TYPE,
 	POWER_SUPPLY_PROP_STATUS,
 	POWER_SUPPLY_PROP_CHARGE_TYPE,
 	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
@@ -297,6 +314,8 @@ static const enum power_supply_property max77779_charger_props[] = {
 static const struct power_supply_desc max77779_charger_desc = {
 	.name = "max77779-charger",
 	.type = POWER_SUPPLY_TYPE_USB,
+	.usb_types = BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN) |
+		     BIT(POWER_SUPPLY_USB_TYPE_SDP),
 	.properties = max77779_charger_props,
 	.num_properties = ARRAY_SIZE(max77779_charger_props),
 	.get_property = max77779_charger_get_property,
