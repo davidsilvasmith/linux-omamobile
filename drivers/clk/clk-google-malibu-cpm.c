@@ -301,6 +301,7 @@ static int malibu_cpm_request(struct malibu_cpm *cpm, u8 destination, const u32 
 			      unsigned int timeout_ms, u32 transition_id, u32 *reply)
 {
 	unsigned long remaining = msecs_to_jiffies(timeout_ms);
+	bool tx_sent;
 	int ret;
 
 	guard(mutex)(&cpm->request_lock);
@@ -321,14 +322,15 @@ static int malibu_cpm_request(struct malibu_cpm *cpm, u8 destination, const u32 
 	cpm->sequence = cpm->sequence % MALIBU_CPM_SEQ_LAST + 1;
 
 	ret = malibu_cpm_transmit(cpm, &remaining, transition_id);
-	if (!ret && !wait_for_completion_timeout(&cpm->rx_done, remaining)) {
+	tx_sent = (ret == 0);
+	if (tx_sent && !wait_for_completion_timeout(&cpm->rx_done, remaining)) {
 		malibu_mba_poll_and_outstanding(cpm->tx);
 		malibu_mba_poll_and_outstanding(cpm->rx);
 		if (!try_wait_for_completion(&cpm->rx_done))
 			ret = -ETIMEDOUT;
 	}
 	scoped_guard(spinlock_irqsave, &cpm->response_lock) {
-		if (ret == -ETIMEDOUT && !cpm->awaiting_reply)
+		if (ret == -ETIMEDOUT && tx_sent && !cpm->awaiting_reply)
 			ret = 0;
 		cpm->awaiting_reply = false;
 		if (!ret && cpm->remote_reset)
