@@ -568,6 +568,63 @@
 			};
 		};
 
+		aoss_pg_uart0_default: aoss-pg-uart0-default-pins {
+			rx-cfg {
+				pins = "PAD0", "PAD3";
+				function = "func1";
+				bias-pull-up;
+				input-enable;
+				output-disable;
+			};
+
+			tx-cfg {
+				pins = "PAD1", "PAD2";
+				function = "func1";
+				bias-disable;
+				drive-strength = <2>;
+				input-enable;
+				output-enable;
+			};
+		};
+
+		aoss_pg_uart0_sleep: aoss-pg-uart0-sleep-pins {
+			rx-cfg {
+				pins = "PAD0", "PAD3";
+				function = "gpio";
+				bias-pull-up;
+				input-enable;
+				output-disable;
+			};
+
+			tx-cfg {
+				pins = "PAD1", "PAD2";
+				function = "gpio";
+				input-enable;
+				output-high;
+			};
+		};
+
+		aoss_pg_i3c0_default: aoss-pg-i3c0-default-pins {
+			i3c-cfg {
+				pins = "PAD24", "PAD25";
+				function = "func1";
+				bias-disable;
+				drive-strength = <3>;
+				input-enable;
+				output-enable;
+			};
+		};
+
+		aoss_pg_i3c0_sleep: aoss-pg-i3c0-sleep-pins {
+			i3c-cfg {
+				pins = "PAD24", "PAD25";
+				function = "gpio";
+				bias-pull-up;
+				input-enable;
+				output-disable;
+			};
+		};
+
 		ifpmic_int_default: ifpmic-int-default-pins {
 			int-cfg {
 				pins = "PAD96";
@@ -662,6 +719,7 @@
 		#interrupt-cells = <1>;
 		#address-cells = <0>;
 		interrupts = <GIC_SPI 0x1dc IRQ_TYPE_LEVEL_HIGH 0>;
+		power-domains = <&cpm MALIBU_CPM_PD_PCIE>;
 		status = "disabled";
 	};
 
@@ -673,6 +731,7 @@
 		#address-cells = <0>;
 		interrupt-parent = <&pcie_level_sgia>;
 		interrupts = <0>;
+		power-domains = <&cpm MALIBU_CPM_PD_PCIE>;
 		status = "disabled";
 	};
 
@@ -684,6 +743,7 @@
 		#address-cells = <0>;
 		interrupt-parent = <&pcie_level_sgia>;
 		interrupts = <4>;
+		power-domains = <&cpm MALIBU_CPM_PD_PCIE>;
 		status = "disabled";
 	};
 
@@ -694,6 +754,7 @@
 		#gpio-cells = <2>;
 		interrupt-controller;
 		#interrupt-cells = <2>;
+		power-domains = <&cpm MALIBU_CPM_PD_PCIE>;
 		status = "disabled";
 	};
 
@@ -704,6 +765,7 @@
 		      <0x0 0x04b47000 0x0 0x1000>;
 		reg-names = "top", "phy_sram", "phy";
 		#phy-cells = <0>;
+		power-domains = <&cpm MALIBU_CPM_PD_PCIE>;
 		status = "disabled";
 	};
 
@@ -793,6 +855,7 @@
 				  "ltssm_int", "aggr_err";
 		phys = <&pcie_phy>;
 		phy-names = "pcie";
+		power-domains = <&cpm MALIBU_CPM_PD_PCIE_CTRL1>;
 		reset-gpios = <&pcie_pinctrl 3 GPIO_ACTIVE_LOW>;
 		iommu-map = <0x100 &amb_smmu 0x8308 1>;
 		dma-coherent;
@@ -844,6 +907,9 @@
 		clock-names = "core", "apb";
 		resets = <&cpm MALIBU_CPM_RST_AOSS_I3C0>;
 		power-domains = <&cpm MALIBU_CPM_PD_AOSS_PG>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&aoss_pg_i3c0_default>;
+		pinctrl-1 = <&aoss_pg_i3c0_sleep>;
 		i2c-scl-hz = <400000>;
 		status = "disabled";
 	};
@@ -859,6 +925,9 @@
 		clock-names = "baudclk", "apb_pclk";
 		resets = <&cpm MALIBU_CPM_RST_AOSS_UART0>;
 		power-domains = <&cpm MALIBU_CPM_PD_AOSS_PG>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&aoss_pg_uart0_default>;
+		pinctrl-1 = <&aoss_pg_uart0_sleep>;
 		uart-has-rtscts;
 		status = "disabled";
 	};
