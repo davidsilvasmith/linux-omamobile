@@ -7,8 +7,8 @@
  * DWC dbi/atu/config regions, shared google,malibu-pcie-phy, PERST# GPIO,
  * split MSI0..MSI7 IRQs, and optional runtime PM / CPM power domains.
  *
- * Wrapper-specific LTSSM/link-up register sequences remain gated until
- * live Slot-B bring-up verification.
+ * Implements wrapper reset release, SII/DBI/syscon initialization, and
+ * app_ltssm_en link training for Malibu PCIe controllers.
  */
 
 #include <linux/delay.h>
@@ -52,6 +52,23 @@ struct malibu_pcie {
 #define MALIBU_PCIE_PSM_POLL_US		100
 #define MALIBU_PCIE_PSM_TIMEOUT_US	100000
 
+#define MALIBU_PCIE_TOP_SW_RESET_N		0x60
+#define MALIBU_PCIE_SII_LINK_CTRL		0x08
+#define MALIBU_PCIE_SII_APP_LTSSM_EN		BIT(0)
+#define MALIBU_PCIE_SII_INTR_ENABLE		0x0c
+#define MALIBU_PCIE_SII_INTR_INIT_MASK		0xf800
+#define MALIBU_PCIE_SII_LINK_CFG		0x94
+#define MALIBU_PCIE_SII_LINK_CFG_MASK		0x0e000000
+#define MALIBU_PCIE_SII_LTSSM_PREP		0x380
+#define MALIBU_PCIE_SII_LTSSM_PREP_VAL		0x80
+#define MALIBU_PCIE_SUBSYS_GEN_CTRL		0x40
+#define MALIBU_PCIE_SUBSYS_GEN_KEEP_MASK	0x70007U
+#define MALIBU_PCIE_DBI_MISC_CTRL		0xb44
+#define MALIBU_PCIE_DBI_MISC_CTRL_BIT		BIT(8)
+#define MALIBU_PCIE_DBI_LTR_CTRL		0xc80
+#define MALIBU_PCIE_DBI_LTR_CTRL_VAL		2
+#define MALIBU_PCIE_LINK_TRAINING_BIT		BIT(29)
+
 static int malibu_pcie_verify_psm_on(struct malibu_pcie *pcie)
 {
 	struct device *dev = pcie->pci.dev;
@@ -83,6 +100,44 @@ static int malibu_pcie_verify_psm_on(struct malibu_pcie *pcie)
 	return 0;
 }
 
+static void malibu_pcie_hw_init(struct malibu_pcie *pcie)
+{
+	struct dw_pcie *pci = &pcie->pci;
+	struct device *dev = pci->dev;
+	u16 exp_cap;
+	u32 val;
+
+	dw_pcie_dbi_ro_wr_en(pci);
+	dw_pcie_writel_dbi(pci, MALIBU_PCIE_DBI_LTR_CTRL,
+			   MALIBU_PCIE_DBI_LTR_CTRL_VAL);
+	val = dw_pcie_readl_dbi(pci, MALIBU_PCIE_DBI_MISC_CTRL);
+	dw_pcie_writel_dbi(pci, MALIBU_PCIE_DBI_MISC_CTRL,
+			   val | MALIBU_PCIE_DBI_MISC_CTRL_BIT);
+
+	if (device_property_present(dev, "google,disable-completion-timeout")) {
+		exp_cap = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
+		if (exp_cap) {
+			val = dw_pcie_readl_dbi(pci, exp_cap + PCI_EXP_DEVCTL2);
+			dw_pcie_writel_dbi(pci, exp_cap + PCI_EXP_DEVCTL2,
+					   val | PCI_EXP_DEVCTL2_COMP_TMOUT_DIS);
+		}
+	}
+	dw_pcie_dbi_ro_wr_dis(pci);
+
+	writel(readl(pcie->sii + MALIBU_PCIE_SII_INTR_ENABLE) |
+	       MALIBU_PCIE_SII_INTR_INIT_MASK,
+	       pcie->sii + MALIBU_PCIE_SII_INTR_ENABLE);
+
+	if (pcie->subsys_gen_map)
+		regmap_update_bits(pcie->subsys_gen_map,
+				   MALIBU_PCIE_SUBSYS_GEN_CTRL,
+				   ~MALIBU_PCIE_SUBSYS_GEN_KEEP_MASK, 0);
+
+	writel(readl(pcie->sii + MALIBU_PCIE_SII_LINK_CFG) |
+	       MALIBU_PCIE_SII_LINK_CFG_MASK,
+	       pcie->sii + MALIBU_PCIE_SII_LINK_CFG);
+}
+
 static int malibu_pcie_host_init(struct dw_pcie_rp *pp)
 {
 	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
@@ -92,6 +147,12 @@ static int malibu_pcie_host_init(struct dw_pcie_rp *pp)
 
 	/* Keep PERST# asserted (physical LOW) while powering PHY and endpoint. */
 	gpiod_set_value_cansleep(pcie->reset_gpio, 1);
+
+	/* Release controller top wrapper reset and verify PSMs before PHY init. */
+	writel(1, pcie->top + MALIBU_PCIE_TOP_SW_RESET_N);
+	ret = malibu_pcie_verify_psm_on(pcie);
+	if (ret)
+		return ret;
 
 	ret = phy_set_mode(pcie->phy, PHY_MODE_PCIE);
 	if (ret)
@@ -105,10 +166,7 @@ static int malibu_pcie_host_init(struct dw_pcie_rp *pp)
 	if (ret)
 		goto err_phy_exit;
 
-	/* Verify both top (0x0480a03c) and ctrl (0x0480a034/038) PSMs are ON. */
-	ret = malibu_pcie_verify_psm_on(pcie);
-	if (ret)
-		goto err_phy_power_off;
+	malibu_pcie_hw_init(pcie);
 
 	/*
 	 * Create and power child pwrctrl devices (e.g. wlan_reg_on +
@@ -164,22 +222,38 @@ static const struct dw_pcie_host_ops malibu_pcie_host_ops = {
 static bool malibu_pcie_link_up(struct dw_pcie *pci)
 {
 	u16 offset = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
+	u32 dbg;
 	u16 val;
 
 	if (!offset)
 		return false;
 
 	val = dw_pcie_readw_dbi(pci, offset + PCI_EXP_LNKSTA);
-	return !!(val & PCI_EXP_LNKSTA_DLLLA);
+	dbg = dw_pcie_readl_dbi(pci, PCIE_PORT_DEBUG0);
+	return (val & PCI_EXP_LNKSTA_DLLLA) &&
+	       !(dbg & MALIBU_PCIE_LINK_TRAINING_BIT);
 }
 
 static int malibu_pcie_start_link(struct dw_pcie *pci)
 {
+	struct malibu_pcie *pcie = to_malibu_pcie(pci);
+
+	writel(0, pcie->sii + MALIBU_PCIE_SII_LTSSM_PREP);
+	writel(MALIBU_PCIE_SII_LTSSM_PREP_VAL,
+	       pcie->sii + MALIBU_PCIE_SII_LTSSM_PREP);
+	writel(readl(pcie->sii + MALIBU_PCIE_SII_LINK_CTRL) |
+	       MALIBU_PCIE_SII_APP_LTSSM_EN,
+	       pcie->sii + MALIBU_PCIE_SII_LINK_CTRL);
 	return 0;
 }
 
 static void malibu_pcie_stop_link(struct dw_pcie *pci)
 {
+	struct malibu_pcie *pcie = to_malibu_pcie(pci);
+
+	writel(readl(pcie->sii + MALIBU_PCIE_SII_LINK_CTRL) &
+	       ~MALIBU_PCIE_SII_APP_LTSSM_EN,
+	       pcie->sii + MALIBU_PCIE_SII_LINK_CTRL);
 }
 
 static const struct dw_pcie_ops malibu_pcie_ops = {
