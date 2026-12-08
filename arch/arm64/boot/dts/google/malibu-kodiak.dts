@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 /dts-v1/;
 
+#include <dt-bindings/gpio/gpio.h>
+
 #include "malibu.dtsi"
 
 / {
@@ -56,6 +58,9 @@
 };
 
 &cpm {
+	gpio-controller;
+	#gpio-cells = <2>;
+
 	usb2_rails: regulators {
 		status = "disabled";
 
@@ -78,6 +83,12 @@
 			regulator-max-microvolt = <1200000>;
 			regulator-always-on;
 		};
+
+		ldo_18s: ldo-18s {
+			regulator-name = "ldo_18s";
+			regulator-min-microvolt = <3100000>;
+			regulator-max-microvolt = <3100000>;
+		};
 	};
 };
 
@@ -87,6 +98,17 @@
 		reg = <0x3e>;
 		vdd3v3-supply = <&ldo_19m>;
 		#phy-cells = <0>;
+		status = "disabled";
+	};
+};
+
+&lsioe_i2c4 {
+	disp_vddd: regulator@60 {
+		compatible = "samsung,s2dos07x02";
+		reg = <0x60>;
+		regulator-name = "s2dos07x02-pmic";
+		regulator-min-microvolt = <862500>;
+		regulator-max-microvolt = <887500>;
 		status = "disabled";
 	};
 };
@@ -120,6 +142,10 @@
 	panel@0 {
 		compatible = "google,gs-pkkda";
 		reg = <0>;
+		vci-supply = <&ldo_18s>;
+		vddi-supply = <&buck_12s>;
+		vddd-supply = <&disp_vddd>;
+		reset-gpios = <&cpm 11 GPIO_ACTIVE_LOW>;
 		status = "disabled";
 
 		port {
