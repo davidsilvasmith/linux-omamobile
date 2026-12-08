@@ -327,7 +327,7 @@ static int bcm_gpio_set_power(struct bcm_device *dev, bool powered)
 	if (err)
 		goto err_revert_shutdown;
 
-	if (powered && (dev->ble_dbo || dev->regon_ff))
+	if (powered && dev->regon_ff)
 		usleep_range(20000, 30000);
 
 	if (!powered && dev->res_enabled) {
@@ -1090,22 +1090,30 @@ static int bcm_gpio_set_device_wakeup(struct bcm_device *dev, bool awake)
 }
 
 /* Clock BT_REG_ON into the flip-flop latch(es) when present. */
-static void bcm_gpio_pulse_latch(struct gpio_desc *gpio)
+static void bcm_gpio_pulse_latch(struct gpio_desc *gpio, bool slow_latch)
 {
 	gpiod_set_value_cansleep(gpio, 0);
-	usleep_range(4300, 5000);
+	if (slow_latch)
+		usleep_range(4300, 5000);
+	else
+		udelay(1);
 	gpiod_set_value_cansleep(gpio, 1);
-	usleep_range(4300, 5000);
+	if (slow_latch)
+		usleep_range(4300, 5000);
+	else
+		udelay(1);
 	gpiod_set_value_cansleep(gpio, 0);
 }
 
 static void bcm_gpio_latch_ble_dbo(struct bcm_device *dev)
 {
+	bool slow_latch = !!dev->regon_ff;
+
 	if (dev->ble_dbo)
-		bcm_gpio_pulse_latch(dev->ble_dbo);
+		bcm_gpio_pulse_latch(dev->ble_dbo, slow_latch);
 	if (dev->regon_ff) {
 		usleep_range(8600, 9500);
-		bcm_gpio_pulse_latch(dev->regon_ff);
+		bcm_gpio_pulse_latch(dev->regon_ff, true);
 	}
 }
 
