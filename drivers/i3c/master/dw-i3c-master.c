@@ -702,6 +702,7 @@ static int dw_i3c_master_bus_init(struct i3c_master_controller *m)
 	switch (bus->mode) {
 	case I3C_BUS_MODE_MIXED_FAST:
 	case I3C_BUS_MODE_MIXED_LIMITED:
+	case I3C_BUS_MODE_MIXED_SLOW:
 		ret = dw_i2c_clk_cfg(master);
 		if (ret)
 			goto rpm_out;
