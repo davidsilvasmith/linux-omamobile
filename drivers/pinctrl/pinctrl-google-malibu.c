@@ -506,6 +506,19 @@ static void malibu_pinctrl_irq_enable(struct irq_data *data)
 	writel(1, malibu_pin_reg(pctl, hwirq, MALIBU_PIN_IER));
 	writel(1, malibu_pin_reg(pctl, hwirq, MALIBU_PIN_IMR));
 	raw_spin_unlock_irqrestore(&pctl->lock, flags);
+	if (pctl->num_irq_pads) {
+		unsigned int i;
+
+		for (i = 0; i < pctl->num_irq_pads; i++) {
+			if (pctl->irq_pads[i] == hwirq) {
+				struct irq_data *pdata = irq_get_irq_data(gc->irq.parents[i]);
+
+				if (pdata && pdata->chip && pdata->chip->irq_unmask)
+					pdata->chip->irq_unmask(pdata);
+				break;
+			}
+		}
+	}
 }
 
 static void malibu_pinctrl_irq_disable(struct irq_data *data)
@@ -577,23 +590,31 @@ static const struct irq_chip malibu_pinctrl_irqchip = {
 };
 
 static void malibu_pinctrl_dispatch_pin(struct malibu_pinctrl *pctl,
-					struct gpio_chip *gc, unsigned int pin)
+					struct gpio_chip *gc, unsigned int pin,
+					struct irq_desc *desc)
 {
-	u32 status = readl(malibu_pin_reg(pctl, pin, MALIBU_PIN_ISR));
-	u32 imr = readl(malibu_pin_reg(pctl, pin, MALIBU_PIN_IMR));
+	struct irq_chip *parent = desc ? irq_desc_get_chip(desc) : NULL;
 
-	if (!(status & imr))
-		return;
+	if (!pctl->num_irq_pads) {
+		u32 status = readl(malibu_pin_reg(pctl, pin, MALIBU_PIN_ISR));
+		u32 imr = readl(malibu_pin_reg(pctl, pin, MALIBU_PIN_IMR));
+
+		if (!(status & imr))
+			return;
+	}
+
 	if (generic_handle_domain_irq(gc->irq.domain, pin) < 0) {
 		unsigned long flags;
 
 		raw_spin_lock_irqsave(&pctl->lock, flags);
 		writel(0, malibu_pin_reg(pctl, pin, MALIBU_PIN_IMR));
 		writel(0, malibu_pin_reg(pctl, pin, MALIBU_PIN_IER));
+		writel(1, malibu_pin_reg(pctl, pin, MALIBU_PIN_ISR));
+		writel(1, malibu_pin_reg(pctl, pin, MALIBU_PIN_ISROVF));
 		raw_spin_unlock_irqrestore(&pctl->lock, flags);
+		if (pctl->num_irq_pads && parent && parent->irq_mask)
+			parent->irq_mask(&desc->irq_data);
 	}
-	writel(status, malibu_pin_reg(pctl, pin, MALIBU_PIN_ISR));
-	writel(status, malibu_pin_reg(pctl, pin, MALIBU_PIN_ISROVF));
 }
 
 static void malibu_pinctrl_irq_handler(struct irq_desc *desc)
@@ -609,13 +630,14 @@ static void malibu_pinctrl_irq_handler(struct irq_desc *desc)
 		for (i = 0; i < pctl->num_irq_pads; i++) {
 			if (gc->irq.parents[i] == irq) {
 				malibu_pinctrl_dispatch_pin(pctl, gc,
-							    pctl->irq_pads[i]);
+							    pctl->irq_pads[i],
+							    desc);
 				break;
 			}
 		}
 	} else {
 		for (i = 0; i < pctl->npins; i++)
-			malibu_pinctrl_dispatch_pin(pctl, gc, i);
+			malibu_pinctrl_dispatch_pin(pctl, gc, i, NULL);
 	}
 	chained_irq_exit(parent, desc);
 }
