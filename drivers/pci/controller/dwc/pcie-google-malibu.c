@@ -41,10 +41,14 @@ struct malibu_pcie {
 #define to_malibu_pcie(dw_pcie) \
 	container_of((dw_pcie), struct malibu_pcie, pci)
 
+#define MALIBU_PCIE_PSM_STATE_MASK	GENMASK(4, 0)
+#define MALIBU_PCIE_PSM_STATE_ON	0x10
+
 static int malibu_pcie_host_init(struct dw_pcie_rp *pp)
 {
 	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
 	struct malibu_pcie *pcie = to_malibu_pcie(pci);
+	u32 psm;
 	int ret;
 
 	ret = phy_set_mode(pcie->phy, PHY_MODE_PCIE);
@@ -59,12 +63,24 @@ static int malibu_pcie_host_init(struct dw_pcie_rp *pp)
 	if (ret)
 		goto err_phy_exit;
 
+	/* Guard DBI/SII access against unpowered PCIe controller hardware. */
+	psm = readl(pcie->psm_state);
+	if ((psm & MALIBU_PCIE_PSM_STATE_MASK) != MALIBU_PCIE_PSM_STATE_ON) {
+		dev_err(pci->dev,
+			"PCIe controller power domain not ON (psm_state=%#x)\n",
+			psm);
+		ret = -EIO;
+		goto err_phy_power_off;
+	}
+
 	gpiod_set_value_cansleep(pcie->reset_gpio, 1);
 	msleep(PCIE_T_PVPERL_MS);
 	gpiod_set_value_cansleep(pcie->reset_gpio, 0);
 
 	return 0;
 
+err_phy_power_off:
+	phy_power_off(pcie->phy);
 err_phy_exit:
 	phy_exit(pcie->phy);
 	return ret;
