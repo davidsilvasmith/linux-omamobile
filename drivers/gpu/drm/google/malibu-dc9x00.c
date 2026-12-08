@@ -53,6 +53,7 @@
 #include <drm/drm_gem_dma_helper.h>
 #include <drm/drm_gem_framebuffer_helper.h>
 #include <drm/drm_managed.h>
+#include <drm/drm_modeset_helper.h>
 #include <drm/drm_modeset_helper_vtables.h>
 #include <drm/drm_of.h>
 #include <drm/drm_plane.h>
@@ -1578,9 +1579,55 @@ static int malibu_dc9x00_runtime_suspend(struct device *dev)
 	return 0;
 }
 
-static DEFINE_RUNTIME_DEV_PM_OPS(malibu_dc9x00_pm_ops,
-				 malibu_dc9x00_runtime_suspend,
-				 malibu_dc9x00_runtime_resume, NULL);
+static int malibu_dc9x00_suspend(struct device *dev)
+{
+	struct malibu_dc9x00 *dc = dev_get_drvdata(dev);
+	int ret;
+
+	if (!dc || !dc->regs || stage == DC9X00_STAGE_SCAFFOLD)
+		return 0;
+
+	if (dc->kms) {
+		if (!dc->cold_init) {
+			dc->cold_init = true;
+			dc->display_enabled = true;
+			dc->output_started = true;
+		}
+		ret = drm_mode_config_helper_suspend(&dc->drm);
+		if (ret)
+			return ret;
+	}
+
+	return malibu_dc9x00_runtime_suspend(dev);
+}
+
+static int malibu_dc9x00_resume(struct device *dev)
+{
+	struct malibu_dc9x00 *dc = dev_get_drvdata(dev);
+	int ret;
+
+	if (!dc || !dc->regs || stage == DC9X00_STAGE_SCAFFOLD)
+		return 0;
+
+	ret = malibu_dc9x00_runtime_resume(dev);
+	if (ret)
+		return ret;
+
+	if (dc->kms)
+		return drm_mode_config_helper_resume(&dc->drm);
+
+	writel(DC9X00_BE_STS0_CLEAR_MASK, dc->regs + DC9X00_BE_INTR_STS0);
+	writel(dc->boot_intr_en | DC9X00_BE_EN0_DISP0_VBLANK,
+	       dc->regs + DC9X00_BE_INTR_EN0);
+	dc->irqs_on = true;
+	return 0;
+}
+
+static const struct dev_pm_ops malibu_dc9x00_pm_ops = {
+	SYSTEM_SLEEP_PM_OPS(malibu_dc9x00_suspend, malibu_dc9x00_resume)
+	RUNTIME_PM_OPS(malibu_dc9x00_runtime_suspend,
+		       malibu_dc9x00_runtime_resume, NULL)
+};
 
 static void malibu_dc9x00_pd_put(void *data)
 {
