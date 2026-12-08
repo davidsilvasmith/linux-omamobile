@@ -267,6 +267,7 @@
 		max-speed = <3000000>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&bt_hci_default>;
+		vbat-supply = <&wlan_reg_on>;
 		shutdown-gpios = <&da9188_vgpio 0x13 GPIO_ACTIVE_HIGH>;
 		brcm,ble-dbo-gpios = <&da9188_vgpio 0x14 GPIO_ACTIVE_HIGH>;
 		brcm,regon-ff-gpios = <&aoss_alert_gpio 0x1b GPIO_ACTIVE_HIGH>;
