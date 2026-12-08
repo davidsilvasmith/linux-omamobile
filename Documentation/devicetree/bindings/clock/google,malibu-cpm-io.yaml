@@ -47,8 +47,9 @@ properties:
       HSIOS and UFS core is a child of UFS preparation. On Grizzly, domain
       8 is the DPU wrapper, domain 9 is its back end, and domain 10 is
       DSI0. The back end is a child of the wrapper and DSI0 is a child of
-      the back end. Domain 11 is AOSS_PG for always-on subsystem peripherals
-      and domain 12 is the DPU front end (DpuFe0.v).
+      the back end. Domain 11 is AOSS_PG for always-on subsystem peripherals,
+      domain 12 is DPU FE0 (child of the back end), domain 13 is DPU FE1
+      (child of DPU FE0), and domain 14 is DSI1 (child of the back end).
 
   regulators:
     type: object
