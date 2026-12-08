@@ -56,6 +56,10 @@ properties:
       - items:
           - const: pci14e4,4441
           - const: brcm,bcm4329-fmac
+      - items:
+          - const: pci14e4,4390
+          - const: pci14e4,4383
+          - const: pci14e4,4438
       - enum:
           - brcm,bcm4329-fmac
           - pci14e4,43dc  # BCM4355
