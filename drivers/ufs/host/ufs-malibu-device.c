@@ -98,7 +98,7 @@ int ufs_malibu_device_off(struct ufs_malibu_device *device)
 		return -EIO;
 
 	if (stage >= MALIBU_DEVICE_CLOCK) {
-		clk_disable_unprepare(device->refclk);
+		/* Defer refclk unprepare until HsioSUfs.v powers off, matching core_clk. */
 		usleep_range(10, 12);
 	}
 	if (device->lss_active)
@@ -158,9 +158,12 @@ int ufs_malibu_device_on(struct ufs_malibu_device *device, bool hs_lss)
 			goto fail;
 		usleep_range(100, 110);
 	}
-	ret = clk_prepare_enable(device->refclk);
-	if (ret)
-		goto fail;
+	if (!device->refclk_enabled) {
+		ret = clk_prepare_enable(device->refclk);
+		if (ret)
+			goto fail;
+		device->refclk_enabled = true;
+	}
 	device->stage = MALIBU_DEVICE_CLOCK;
 	usleep_range(300, 310);
 	ret = gpiod_set_value_cansleep(device->reset, 0);
