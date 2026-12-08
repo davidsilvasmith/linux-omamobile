@@ -8,11 +8,14 @@
  * mailbox channel or the parent CPM I/O provider on channel 0x0c.
  */
 
+#include <linux/bitfield.h>
+#include <linux/bits.h>
 #include <linux/completion.h>
 #include <linux/err.h>
 #include <linux/jiffies.h>
 #include <linux/mailbox_client.h>
 #include <linux/malibu-cpm.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
@@ -25,7 +28,15 @@
 #define MALIBU_CPM_NTC_MAX_ID		8
 #define MALIBU_CPM_MBOX_TIMEOUT_MS	1000
 #define MALIBU_CPM_MBOX_REQ		0xa000000cU
+#define MALIBU_CPM_MBOX_OP_TMU_GET_TEMP	0x01
+#define MALIBU_CPM_MBOX_OP_NTC_ENABLE	0x08
+#define MALIBU_CPM_MBOX_OP_NTC_READ_TEMP	0x09
+#define MALIBU_CPM_MBOX_OP_NTC_CLEAR	0x16
+#define MALIBU_CPM_MBOX_HW_ID		GENMASK(23, 16)
 #define MALIBU_CPM_MBOX_STATUS_MASK	GENMASK(31, 24)
+#define MALIBU_CPM_MBOX_TMU_TEMP	GENMASK(7, 0)
+#define MALIBU_CPM_MBOX_NTC_RAW		GENMASK(15, 0)
+#define MALIBU_CPM_MBOX_NTC_OPEN_RAW	0xffffU
 
 struct malibu_cpm_thermal_data {
 	u8 service;
@@ -48,6 +59,7 @@ struct malibu_cpm_thermal {
 	struct mutex lock; /* Serializes mailbox transactions. */
 	u32 reply[4];
 	bool has_mbox;
+	bool ntc_enabled;
 	struct malibu_cpm_thermal_sensor sensors[];
 };
 
@@ -65,18 +77,79 @@ static void malibu_cpm_thermal_free_mbox(void *data)
 	mbox_free_channel(data);
 }
 
-static int malibu_cpm_thermal_mbox_read(struct malibu_cpm_thermal *priv,
-					u8 sensor_id, int *temp_mc)
+static const s8 malibu_cpm_tmu_hw_tzid[] = {
+	[0] = 0,	/* BIG */
+	[1] = -1,
+	[2] = 1,	/* MID */
+	[3] = -1,
+	[4] = 5,	/* GPU */
+	[5] = 6,	/* TPU */
+	[6] = 7,	/* AUR */
+	[7] = -1,
+	[8] = 11,	/* MEMSS */
+	[9] = -1,
+	[10] = 2,	/* MIDLL */
+	[11] = 3,	/* CME */
+	[12] = 4,	/* DSU */
+	[13] = 8,	/* ISPFE */
+	[14] = 9,	/* ISPBE */
+	[15] = 10,	/* C3P */
+	[16] = 12,	/* AOSS */
+};
+
+static const struct {
+	u16 adc;
+	s32 temp_mc;
+} malibu_cpm_ntc_lut[] = {
+	{ 63500, -23000 },
+	{ 61000, -10000 },
+	{ 58000, -1000 },
+	{ 57000, 2000 },
+	{ 52000, 12000 },
+	{ 47000, 20000 },
+	{ 33000, 40000 },
+	{ 26000, 50000 },
+	{ 20000, 61000 },
+	{ 18000, 64000 },
+	{ 15000, 71000 },
+	{ 10000, 86000 },
+	{ 2900, 132000 },
+};
+
+static int malibu_cpm_ntc_adc_to_mc(u16 adc)
+{
+	unsigned int i;
+
+	if (adc >= malibu_cpm_ntc_lut[0].adc)
+		return malibu_cpm_ntc_lut[0].temp_mc;
+
+	for (i = 0; i < ARRAY_SIZE(malibu_cpm_ntc_lut) - 1; i++) {
+		u16 hi_adc = malibu_cpm_ntc_lut[i].adc;
+		u16 lo_adc = malibu_cpm_ntc_lut[i + 1].adc;
+		s32 lo_mc = malibu_cpm_ntc_lut[i].temp_mc;
+		s32 hi_mc = malibu_cpm_ntc_lut[i + 1].temp_mc;
+
+		if (adc >= lo_adc) {
+			s64 num = (s64)(adc - lo_adc) * (lo_mc - hi_mc);
+
+			return hi_mc + (int)div_s64(num, hi_adc - lo_adc);
+		}
+	}
+
+	return malibu_cpm_ntc_lut[ARRAY_SIZE(malibu_cpm_ntc_lut) - 1].temp_mc;
+}
+
+static int malibu_cpm_thermal_mbox_xfer(struct malibu_cpm_thermal *priv, u8 op,
+					u8 hw_id, u32 *word)
 {
 	u32 frame[4] = {
 		MALIBU_CPM_MBOX_REQ,
-		((u32)priv->data->service << 24) | sensor_id,
+		FIELD_PREP(MALIBU_CPM_MBOX_HW_ID, hw_id) | op,
 		0,
 		0,
 	};
 	int ret;
 
-	guard(mutex)(&priv->lock);
 	reinit_completion(&priv->rx_done);
 	ret = mbox_send_message(priv->mbox_chan, frame);
 	if (ret < 0)
@@ -86,10 +159,65 @@ static int malibu_cpm_thermal_mbox_read(struct malibu_cpm_thermal *priv,
 					 msecs_to_jiffies(MALIBU_CPM_MBOX_TIMEOUT_MS)))
 		return -ETIMEDOUT;
 
-	if (FIELD_GET(MALIBU_CPM_MBOX_STATUS_MASK, priv->reply[1]))
-		return -EPIPE;
+	if ((s8)FIELD_GET(MALIBU_CPM_MBOX_STATUS_MASK, priv->reply[1]))
+		return -ENODATA;
 
-	*temp_mc = (s32)priv->reply[2];
+	if (word)
+		*word = priv->reply[2];
+	return 0;
+}
+
+static int malibu_cpm_thermal_mbox_read(struct malibu_cpm_thermal *priv,
+					u8 sensor_id, int *temp_mc)
+{
+	u32 word;
+	u8 hw_id;
+	u8 op;
+	int ret;
+
+	if (priv->data->service == MALIBU_CPM_THERMAL_SVC_TMU) {
+		if (sensor_id >= ARRAY_SIZE(malibu_cpm_tmu_hw_tzid) ||
+		    malibu_cpm_tmu_hw_tzid[sensor_id] < 0)
+			return -EINVAL;
+		hw_id = malibu_cpm_tmu_hw_tzid[sensor_id];
+		op = MALIBU_CPM_MBOX_OP_TMU_GET_TEMP;
+	} else {
+		if (sensor_id >= MALIBU_CPM_NTC_MAX_ID)
+			return -EINVAL;
+		hw_id = sensor_id;
+		op = MALIBU_CPM_MBOX_OP_NTC_READ_TEMP;
+	}
+
+	guard(mutex)(&priv->lock);
+	if (priv->data->service == MALIBU_CPM_THERMAL_SVC_NTC &&
+	    !priv->ntc_enabled) {
+		ret = malibu_cpm_thermal_mbox_xfer(priv,
+						   MALIBU_CPM_MBOX_OP_NTC_ENABLE,
+						   0, NULL);
+		if (ret)
+			return ret;
+		ret = malibu_cpm_thermal_mbox_xfer(priv,
+						   MALIBU_CPM_MBOX_OP_NTC_CLEAR,
+						   0, NULL);
+		if (ret)
+			return ret;
+		priv->ntc_enabled = true;
+	}
+
+	ret = malibu_cpm_thermal_mbox_xfer(priv, op, hw_id, &word);
+	if (ret)
+		return ret;
+
+	if (priv->data->service == MALIBU_CPM_THERMAL_SVC_TMU) {
+		*temp_mc = (int)FIELD_GET(MALIBU_CPM_MBOX_TMU_TEMP, word) * 1000;
+	} else {
+		u16 raw = FIELD_GET(MALIBU_CPM_MBOX_NTC_RAW, word);
+
+		if (raw == MALIBU_CPM_MBOX_NTC_OPEN_RAW)
+			return -ENODATA;
+		*temp_mc = malibu_cpm_ntc_adc_to_mc(raw);
+	}
+
 	return 0;
 }
 
@@ -97,15 +225,25 @@ static int malibu_cpm_thermal_get_temp(struct thermal_zone_device *tz, int *temp
 {
 	struct malibu_cpm_thermal_sensor *sensor = thermal_zone_device_priv(tz);
 	struct malibu_cpm_thermal *priv = sensor->priv;
+	int ret;
 
-	if (priv->has_mbox)
-		return malibu_cpm_thermal_mbox_read(priv, sensor->id, temp);
+	if (priv->has_mbox) {
+		ret = malibu_cpm_thermal_mbox_read(priv, sensor->id, temp);
+	} else {
+		if (!priv->dev->parent)
+			return -ENODEV;
 
-	if (!priv->dev->parent)
-		return -ENODEV;
+		ret = malibu_cpm_read_thermal(priv->dev->parent,
+					      priv->data->service,
+					      sensor->id, temp);
+	}
 
-	return malibu_cpm_read_thermal(priv->dev->parent, priv->data->service,
-				       sensor->id, temp);
+	/*
+	 * Gated TMU power domains and unready NTC channels return -ENODATA;
+	 * report -EAGAIN so thermal core skips marking the zone broken while
+	 * sysfs still exposes -ENODATA.
+	 */
+	return ret == -ENODATA ? -EAGAIN : ret;
 }
 
 static const struct thermal_zone_device_ops malibu_cpm_thermal_ops = {
