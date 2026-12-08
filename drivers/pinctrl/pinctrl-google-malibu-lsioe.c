@@ -446,7 +446,7 @@ static int malibu_lsioe_probe(struct platform_device *pdev)
 			      resource_size(res) / MALIBU_LSIOE_PAD_STRIDE,
 			      MALIBU_LSIOE_MAX_GPIOS);
 
-	ret = devm_pm_runtime_set_active_enabled(dev);
+	ret = devm_pm_runtime_enable(dev);
 	if (ret)
 		return ret;
 	pm_runtime_set_autosuspend_delay(dev, MALIBU_LSIOE_CSR_AUTOSUSPEND_MS);

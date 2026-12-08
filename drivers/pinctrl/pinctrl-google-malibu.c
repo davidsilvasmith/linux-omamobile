@@ -718,6 +718,10 @@ static int malibu_pinctrl_init_irq(struct platform_device *pdev,
 		 * Mask and clear any bootloader-leftover pad latches before
 		 * gpiochip_add_data() unmasks the chained parent SGIA IRQs.
 		 */
+		ret = malibu_pinctrl_pm_get(pctl);
+		if (ret < 0)
+			return ret;
+
 		for (i = 0; i < count; i++) {
 			unsigned int pad = pctl->irq_pads[i];
 
@@ -726,6 +730,8 @@ static int malibu_pinctrl_init_irq(struct platform_device *pdev,
 			writel(1, malibu_pin_reg(pctl, pad, MALIBU_PIN_ISR));
 			writel(1, malibu_pin_reg(pctl, pad, MALIBU_PIN_ISROVF));
 		}
+
+		malibu_pinctrl_pm_put(pctl);
 
 		pctl->num_irq_pads = count;
 		girq->num_parents = count;
@@ -791,7 +797,7 @@ static int malibu_pinctrl_probe(struct platform_device *pdev)
 		return ret;
 
 	if (pctl->has_pm_domain) {
-		ret = devm_pm_runtime_set_active_enabled(dev);
+		ret = devm_pm_runtime_enable(dev);
 		if (ret)
 			return ret;
 		pm_runtime_set_autosuspend_delay(dev, MALIBU_PIN_AUTOSUSPEND_MS);
