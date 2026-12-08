@@ -388,6 +388,8 @@
 		#clock-cells = <1>;
 		#reset-cells = <1>;
 		#power-domain-cells = <1>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
 		mboxes = <&cpm_tx 0>, <&cpm_rx 0>;
 		mbox-names = "tx", "rx";
 		status = "disabled";
