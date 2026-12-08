@@ -2,14 +2,18 @@
 
 #include <linux/bitfield.h>
 #include <linux/cleanup.h>
+#include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/irqflags.h>
+#include <linux/limits.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/notifier.h>
 #include <linux/panic.h>
 #include <linux/platform_device.h>
+#include <linux/reboot.h>
 #include <linux/spmi.h>
 
 #define MALIBU_SPMI_CONFIG		0x00
@@ -33,7 +37,9 @@
 struct malibu_spmi {
 	void __iomem *base;
 	struct mutex lock; /* Serializes transfers through the command and data registers. */
+	struct notifier_block reboot_nb;
 	bool stalled;
+	bool rebooting;
 };
 
 static int malibu_spmi_opcode(u8 opcode, u16 addr, size_t len, bool write)
@@ -87,15 +93,28 @@ static int malibu_spmi_transfer_locked(struct malibu_spmi *spmi, u32 cmd,
 				       const u8 *tx, u8 *rx, size_t len,
 				       bool atomic_ctx)
 {
+	bool force_drain = atomic_ctx || READ_ONCE(spmi->rebooting) ||
+			   (system_state >= SYSTEM_HALT &&
+			    system_state <= SYSTEM_RESTART);
+	unsigned int attempt, i;
 	u32 status = 0;
-	unsigned int i;
 	int ret;
 
-	if (!atomic_ctx && spmi->stalled)
-		return -ETIMEDOUT;
+	if (!force_drain && spmi->stalled) {
+		status = readl(spmi->base + MALIBU_SPMI_STATUS);
+		if (!(status & MALIBU_SPMI_STATUS_DONE) &&
+		    (readl(spmi->base + MALIBU_SPMI_CONFIG) &
+		     MALIBU_SPMI_CONFIG_ENABLE))
+			return -ETIMEDOUT;
+		if (status)
+			writel(status, spmi->base + MALIBU_SPMI_STATUS);
+		writel(MALIBU_SPMI_CONFIG_IDLE, spmi->base + MALIBU_SPMI_CONFIG);
+		spmi->stalled = false;
+		status = 0;
+	}
 
-	if (atomic_ctx) {
-		/* Drain any interrupted transfer before issuing a panic write. */
+	if (force_drain) {
+		/* Drain any interrupted transfer before issuing a panic or reset write. */
 		readl_poll_timeout_atomic(spmi->base + MALIBU_SPMI_STATUS, status,
 					  (status & MALIBU_SPMI_STATUS_DONE) ||
 					  !(readl(spmi->base + MALIBU_SPMI_CONFIG) &
@@ -107,39 +126,56 @@ static int malibu_spmi_transfer_locked(struct malibu_spmi *spmi, u32 cmd,
 		status = 0;
 	}
 
-	if (tx)
-		malibu_spmi_write_data(spmi, tx, len);
-	else
-		for (i = 0; i < MALIBU_SPMI_DATA_WORDS; i++)
-			writel(0, spmi->base + MALIBU_SPMI_DATA + i * sizeof(u32));
+	for (attempt = 0; attempt < 2; attempt++) {
+		if (tx)
+			malibu_spmi_write_data(spmi, tx, len);
+		else
+			for (i = 0; i < MALIBU_SPMI_DATA_WORDS; i++)
+				writel(0, spmi->base + MALIBU_SPMI_DATA +
+				       i * sizeof(u32));
 
-	writel(MALIBU_SPMI_CONFIG_IDLE | MALIBU_SPMI_CONFIG_ENABLE,
-	       spmi->base + MALIBU_SPMI_CONFIG);
-	writel(cmd, spmi->base + MALIBU_SPMI_COMMAND);
-	if (atomic_ctx)
-		ret = readl_poll_timeout_atomic(spmi->base + MALIBU_SPMI_STATUS,
-						status,
-						status & MALIBU_SPMI_STATUS_DONE,
-						MALIBU_SPMI_POLL_US,
-						MALIBU_SPMI_TIMEOUT_US);
-	else
-		ret = readl_poll_timeout(spmi->base + MALIBU_SPMI_STATUS, status,
-					 status & MALIBU_SPMI_STATUS_DONE,
-					 MALIBU_SPMI_POLL_US,
-					 MALIBU_SPMI_TIMEOUT_US);
-	if (status)
-		writel(status, spmi->base + MALIBU_SPMI_STATUS);
-	writel(MALIBU_SPMI_CONFIG_IDLE, spmi->base + MALIBU_SPMI_CONFIG);
-	if (ret) {
-		/* The old command may still complete after the timeout. */
-		spmi->stalled = true;
-		return ret;
+		writel(MALIBU_SPMI_CONFIG_IDLE | MALIBU_SPMI_CONFIG_ENABLE,
+		       spmi->base + MALIBU_SPMI_CONFIG);
+		writel(cmd, spmi->base + MALIBU_SPMI_COMMAND);
+		if (atomic_ctx)
+			ret = readl_poll_timeout_atomic(spmi->base + MALIBU_SPMI_STATUS,
+							status,
+							status & MALIBU_SPMI_STATUS_DONE,
+							MALIBU_SPMI_POLL_US,
+							MALIBU_SPMI_TIMEOUT_US);
+		else
+			ret = readl_poll_timeout(spmi->base + MALIBU_SPMI_STATUS, status,
+						 status & MALIBU_SPMI_STATUS_DONE,
+						 MALIBU_SPMI_POLL_US,
+						 MALIBU_SPMI_TIMEOUT_US);
+		if (status) {
+			writel(status, spmi->base + MALIBU_SPMI_STATUS);
+			readl(spmi->base + MALIBU_SPMI_STATUS);
+		}
+		writel(MALIBU_SPMI_CONFIG_IDLE, spmi->base + MALIBU_SPMI_CONFIG);
+		if (ret) {
+			/* The old command may still complete after the timeout. */
+			spmi->stalled = true;
+			return ret;
+		}
+		if (status & MALIBU_SPMI_STATUS_ERRORS) {
+			if (attempt == 0) {
+				if (atomic_ctx)
+					udelay(20);
+				else
+					usleep_range(20, 50);
+				status = 0;
+				continue;
+			}
+			return -EIO;
+		}
+		spmi->stalled = false;
+		if (rx)
+			malibu_spmi_read_data(spmi, rx, len);
+		return 0;
 	}
-	if (status & MALIBU_SPMI_STATUS_ERRORS)
-		return -EIO;
-	if (rx)
-		malibu_spmi_read_data(spmi, rx, len);
-	return 0;
+
+	return -EIO;
 }
 
 static int malibu_spmi_transfer(struct spmi_controller *ctrl, u8 opcode, u8 sid,
@@ -193,12 +229,22 @@ static int malibu_spmi_write_cmd(struct spmi_controller *ctrl, u8 opcode, u8 sid
 	return malibu_spmi_transfer(ctrl, opcode, sid, addr, buf, NULL, len);
 }
 
+static int malibu_spmi_reboot_notify(struct notifier_block *nb,
+				     unsigned long action, void *data)
+{
+	struct malibu_spmi *spmi = container_of(nb, struct malibu_spmi, reboot_nb);
+
+	WRITE_ONCE(spmi->rebooting, true);
+	return NOTIFY_DONE;
+}
+
 static int malibu_spmi_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct spmi_controller *ctrl;
 	struct malibu_spmi *spmi;
 	struct resource *res;
+	int ret;
 
 	ctrl = devm_spmi_controller_alloc(dev, sizeof(*spmi));
 	if (IS_ERR(ctrl))
@@ -210,6 +256,12 @@ static int malibu_spmi_probe(struct platform_device *pdev)
 		return PTR_ERR(spmi->base);
 	if (resource_size(res) < MALIBU_SPMI_DATA + sizeof(u32) * MALIBU_SPMI_DATA_WORDS)
 		return -EINVAL;
+
+	spmi->reboot_nb.notifier_call = malibu_spmi_reboot_notify;
+	spmi->reboot_nb.priority = INT_MAX;
+	ret = devm_register_reboot_notifier(dev, &spmi->reboot_nb);
+	if (ret)
+		return ret;
 
 	ctrl->read_cmd = malibu_spmi_read_cmd;
 	ctrl->write_cmd = malibu_spmi_write_cmd;
