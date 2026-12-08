@@ -108,6 +108,7 @@ static const struct {
 	[MALIBU_CPM_RST_USB_TOP] = { MALIBU_CPM_HSION_DOMAIN, 7 },
 	[MALIBU_CPM_RST_I2C3] = { MALIBU_CPM_LSIOE_DOMAIN, 0x23 },
 	[MALIBU_CPM_RST_UFS_PHY] = { MALIBU_CPM_HSIOS_DOMAIN, 0 },
+	[MALIBU_CPM_RST_I2C0] = { MALIBU_CPM_LSIOE_DOMAIN, 0x1d },
 };
 
 struct malibu_cpm_domain {
@@ -1053,6 +1054,8 @@ static int malibu_cpm_register_clocks(struct malibu_cpm *cpm)
 		[MALIBU_CPM_CLK_USB2_APB] = { "malibu-usb2-apb", MALIBU_CPM_HSION_DOMAIN, 7 },
 		[MALIBU_CPM_CLK_I2C3] = { "malibu-i2c3", MALIBU_CPM_LSIOE_DOMAIN, 0x6 },
 		[MALIBU_CPM_CLK_I2C3_APB] = { "malibu-i2c3-apb", MALIBU_CPM_LSIOE_DOMAIN, 0x14 },
+		[MALIBU_CPM_CLK_I2C0] = { "malibu-i2c0", MALIBU_CPM_LSIOE_DOMAIN, 0x0 },
+		[MALIBU_CPM_CLK_I2C0_APB] = { "malibu-i2c0-apb", MALIBU_CPM_LSIOE_DOMAIN, 0x0e },
 		[MALIBU_CPM_CLK_UFS_GPIO_REF] = {
 			"malibu-ufs-gpio-ref", MALIBU_CPM_HSIOS_DOMAIN, 0,
 			&malibu_cpm_ufs_clock_ops,
