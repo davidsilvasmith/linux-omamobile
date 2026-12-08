@@ -75,15 +75,17 @@ static int st_nci_i2c_enable(void *phy_id)
 		msleep(20);
 	else
 		usleep_range(10000, 15000);
-	gpiod_set_value_cansleep(phy->gpiod_reset, 1);
-	usleep_range(80000, 85000);
-	dev_dbg(&phy->i2c_dev->dev, "reset released%s\n",
-		phy->raw ? " (double pulse)" : "");
-
 	if (!phy->irq_active) {
 		enable_irq(phy->i2c_dev->irq);
 		phy->irq_active = true;
 	}
+	gpiod_set_value_cansleep(phy->gpiod_reset, 1);
+	if (phy->raw)
+		msleep(220);
+	else
+		usleep_range(80000, 85000);
+	dev_dbg(&phy->i2c_dev->dev, "reset released%s\n",
+		phy->raw ? " (double pulse)" : "");
 
 	return 0;
 }
@@ -147,10 +149,17 @@ static int st_nci_i2c_read_raw(struct st_nci_i2c_phy *phy,
 {
 	struct i2c_client *client = phy->i2c_dev;
 	u8 hdr[ST_NCI_I2C_RAW_HDR_SIZE];
-	int r, idle;
+	int r, idle, tries;
 	u8 len;
 
-	r = i2c_master_recv(client, hdr, sizeof(hdr));
+	/* Retry briefly if the controller is waking from standby or reset. */
+	for (tries = 0; tries < 8; tries++) {
+		r = i2c_master_recv(client, hdr, sizeof(hdr));
+		if (r >= 0)
+			break;
+		if (tries < 7)
+			usleep_range(4000, 6000);
+	}
 	if (r != sizeof(hdr)) {
 		dev_dbg(&client->dev, "read header: %d\n", r);
 		return -EREMOTEIO;
