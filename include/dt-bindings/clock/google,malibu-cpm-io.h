@@ -60,5 +60,6 @@
 #define MALIBU_CPM_PD_DSI1		14
 #define MALIBU_CPM_PD_PCIE		15
 #define MALIBU_CPM_PD_PCIE_CTRL1	16
+#define MALIBU_CPM_PD_PCIE_TOP		17
 
 #endif
