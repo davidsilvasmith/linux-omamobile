@@ -3,7 +3,9 @@
 #include <linux/bitfield.h>
 #include <linux/delay.h>
 #include <linux/device.h>
+#include <linux/gpio/driver.h>
 #include <linux/io.h>
+#include <linux/minmax.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/pinctrl/pinconf-generic.h>
@@ -17,6 +19,7 @@
 #define MALIBU_LSIOE_PARAM		0x00
 #define MALIBU_LSIOE_DMUX		0x04
 #define MALIBU_LSIOE_TXDATA		0x08
+#define MALIBU_LSIOE_RXDATA		0x1c
 
 #define MALIBU_LSIOE_PARAM_INPUT	BIT(8)
 #define MALIBU_LSIOE_PARAM_DRIVE		GENMASK(3, 0)
@@ -25,7 +28,9 @@
 #define MALIBU_LSIOE_TX_PULL_UP		BIT(0)
 #define MALIBU_LSIOE_TX_VALUE		BIT(2)
 #define MALIBU_LSIOE_TX_OUTPUT		BIT(3)
+#define MALIBU_LSIOE_RX_VALUE		BIT(0)
 
+#define MALIBU_LSIOE_MAX_GPIOS		37
 #define MALIBU_LSIOE_SCL		25
 #define MALIBU_LSIOE_SDA		26
 #define MALIBU_LSIOE_I2C4_SCL		28
@@ -45,6 +50,8 @@ struct malibu_lsioe {
 	struct device *dev;
 	void __iomem *base;
 	struct mutex lock; /* Serializes pad read-modify-write operations. */
+	struct gpio_chip gc;
+	unsigned int ngpios;
 };
 
 static const struct pinctrl_pin_desc malibu_lsioe_pins[] = {
@@ -254,6 +261,166 @@ static const struct pinctrl_desc malibu_lsioe_desc = {
 	.confops = &malibu_lsioe_pinconf_ops,
 };
 
+static bool malibu_lsioe_is_i2c_pin(unsigned int offset)
+{
+	return offset == MALIBU_LSIOE_SCL || offset == MALIBU_LSIOE_SDA ||
+	       offset == MALIBU_LSIOE_I2C4_SCL || offset == MALIBU_LSIOE_I2C4_SDA;
+}
+
+static int malibu_lsioe_gpio_request(struct gpio_chip *gc, unsigned int offset)
+{
+	struct malibu_lsioe *lsioe = gpiochip_get_data(gc);
+	void __iomem *pad;
+	u32 dmux;
+	int ret;
+
+	if (offset >= lsioe->ngpios)
+		return -EINVAL;
+	if (malibu_lsioe_is_i2c_pin(offset))
+		return -EBUSY;
+
+	pad = lsioe->base + offset * MALIBU_LSIOE_PAD_STRIDE;
+	ret = pm_runtime_resume_and_get(lsioe->dev);
+	if (ret < 0)
+		return ret;
+
+	mutex_lock(&lsioe->lock);
+	dmux = readl(pad + MALIBU_LSIOE_DMUX);
+	writel((dmux & ~MALIBU_LSIOE_DMUX_FUNCTION) | BIT(MALIBU_LSIOE_GPIO),
+	       pad + MALIBU_LSIOE_DMUX);
+	mutex_unlock(&lsioe->lock);
+	pm_runtime_put_autosuspend(lsioe->dev);
+	return 0;
+}
+
+static void malibu_lsioe_gpio_free(struct gpio_chip *gc, unsigned int offset)
+{
+	struct malibu_lsioe *lsioe = gpiochip_get_data(gc);
+	void __iomem *pad = lsioe->base + offset * MALIBU_LSIOE_PAD_STRIDE;
+	u32 tx;
+
+	if (pm_runtime_resume_and_get(lsioe->dev) < 0)
+		return;
+
+	mutex_lock(&lsioe->lock);
+	tx = readl(pad + MALIBU_LSIOE_TXDATA);
+	writel(tx & ~MALIBU_LSIOE_TX_OUTPUT, pad + MALIBU_LSIOE_TXDATA);
+	mutex_unlock(&lsioe->lock);
+	pm_runtime_put_autosuspend(lsioe->dev);
+}
+
+static int malibu_lsioe_gpio_get_direction(struct gpio_chip *gc, unsigned int offset)
+{
+	struct malibu_lsioe *lsioe = gpiochip_get_data(gc);
+	void __iomem *pad = lsioe->base + offset * MALIBU_LSIOE_PAD_STRIDE;
+	bool output;
+	int ret;
+
+	ret = pm_runtime_resume_and_get(lsioe->dev);
+	if (ret < 0)
+		return ret;
+
+	mutex_lock(&lsioe->lock);
+	output = readl(pad + MALIBU_LSIOE_TXDATA) & MALIBU_LSIOE_TX_OUTPUT;
+	mutex_unlock(&lsioe->lock);
+	pm_runtime_put_autosuspend(lsioe->dev);
+	return output ? GPIO_LINE_DIRECTION_OUT : GPIO_LINE_DIRECTION_IN;
+}
+
+static int malibu_lsioe_gpio_direction_input(struct gpio_chip *gc, unsigned int offset)
+{
+	struct malibu_lsioe *lsioe = gpiochip_get_data(gc);
+	void __iomem *pad = lsioe->base + offset * MALIBU_LSIOE_PAD_STRIDE;
+	u32 dmux, tx, param;
+	int ret;
+
+	ret = pm_runtime_resume_and_get(lsioe->dev);
+	if (ret < 0)
+		return ret;
+
+	mutex_lock(&lsioe->lock);
+	dmux = readl(pad + MALIBU_LSIOE_DMUX);
+	writel((dmux & ~MALIBU_LSIOE_DMUX_FUNCTION) | BIT(MALIBU_LSIOE_GPIO),
+	       pad + MALIBU_LSIOE_DMUX);
+	tx = readl(pad + MALIBU_LSIOE_TXDATA);
+	writel(tx & ~MALIBU_LSIOE_TX_OUTPUT, pad + MALIBU_LSIOE_TXDATA);
+	param = readl(pad + MALIBU_LSIOE_PARAM);
+	writel(param | MALIBU_LSIOE_PARAM_INPUT, pad + MALIBU_LSIOE_PARAM);
+	mutex_unlock(&lsioe->lock);
+	pm_runtime_put_autosuspend(lsioe->dev);
+	return 0;
+}
+
+static int malibu_lsioe_gpio_direction_output(struct gpio_chip *gc,
+					      unsigned int offset, int value)
+{
+	struct malibu_lsioe *lsioe = gpiochip_get_data(gc);
+	void __iomem *pad = lsioe->base + offset * MALIBU_LSIOE_PAD_STRIDE;
+	u32 dmux, tx;
+	int ret;
+
+	ret = pm_runtime_resume_and_get(lsioe->dev);
+	if (ret < 0)
+		return ret;
+
+	mutex_lock(&lsioe->lock);
+	dmux = readl(pad + MALIBU_LSIOE_DMUX);
+	writel((dmux & ~MALIBU_LSIOE_DMUX_FUNCTION) | BIT(MALIBU_LSIOE_GPIO),
+	       pad + MALIBU_LSIOE_DMUX);
+	tx = readl(pad + MALIBU_LSIOE_TXDATA);
+	tx = (tx & ~MALIBU_LSIOE_TX_VALUE) | MALIBU_LSIOE_TX_OUTPUT;
+	if (value)
+		tx |= MALIBU_LSIOE_TX_VALUE;
+	writel(tx, pad + MALIBU_LSIOE_TXDATA);
+	mutex_unlock(&lsioe->lock);
+	pm_runtime_put_autosuspend(lsioe->dev);
+	return 0;
+}
+
+static int malibu_lsioe_gpio_get(struct gpio_chip *gc, unsigned int offset)
+{
+	struct malibu_lsioe *lsioe = gpiochip_get_data(gc);
+	void __iomem *pad = lsioe->base + offset * MALIBU_LSIOE_PAD_STRIDE;
+	u32 tx, val;
+	int ret;
+
+	ret = pm_runtime_resume_and_get(lsioe->dev);
+	if (ret < 0)
+		return ret;
+
+	mutex_lock(&lsioe->lock);
+	tx = readl(pad + MALIBU_LSIOE_TXDATA);
+	if (tx & MALIBU_LSIOE_TX_OUTPUT)
+		val = !!(tx & MALIBU_LSIOE_TX_VALUE);
+	else
+		val = !!(readl(pad + MALIBU_LSIOE_RXDATA) & MALIBU_LSIOE_RX_VALUE);
+	mutex_unlock(&lsioe->lock);
+	pm_runtime_put_autosuspend(lsioe->dev);
+	return val;
+}
+
+static int malibu_lsioe_gpio_set(struct gpio_chip *gc, unsigned int offset, int value)
+{
+	struct malibu_lsioe *lsioe = gpiochip_get_data(gc);
+	void __iomem *pad = lsioe->base + offset * MALIBU_LSIOE_PAD_STRIDE;
+	u32 tx;
+	int ret;
+
+	ret = pm_runtime_resume_and_get(lsioe->dev);
+	if (ret < 0)
+		return ret;
+
+	mutex_lock(&lsioe->lock);
+	tx = readl(pad + MALIBU_LSIOE_TXDATA);
+	tx &= ~MALIBU_LSIOE_TX_VALUE;
+	if (value)
+		tx |= MALIBU_LSIOE_TX_VALUE;
+	writel(tx, pad + MALIBU_LSIOE_TXDATA);
+	mutex_unlock(&lsioe->lock);
+	pm_runtime_put_autosuspend(lsioe->dev);
+	return 0;
+}
+
 static int malibu_lsioe_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -275,6 +442,9 @@ static int malibu_lsioe_probe(struct platform_device *pdev)
 	if (resource_size(res) < MALIBU_LSIOE_I2C4_SDA * MALIBU_LSIOE_PAD_STRIDE +
 				 MALIBU_LSIOE_TXDATA + sizeof(u32))
 		return dev_err_probe(dev, -EINVAL, "LSIOE pad range is too small\n");
+	lsioe->ngpios = min_t(unsigned int,
+			      resource_size(res) / MALIBU_LSIOE_PAD_STRIDE,
+			      MALIBU_LSIOE_MAX_GPIOS);
 
 	ret = devm_pm_runtime_set_active_enabled(dev);
 	if (ret)
@@ -285,6 +455,26 @@ static int malibu_lsioe_probe(struct platform_device *pdev)
 	pctldev = devm_pinctrl_register(dev, &malibu_lsioe_desc, lsioe);
 	if (IS_ERR(pctldev))
 		return PTR_ERR(pctldev);
+
+	if (of_property_present(dev->of_node, "gpio-controller") && lsioe->ngpios) {
+		lsioe->gc.label = dev_name(dev);
+		lsioe->gc.parent = dev;
+		lsioe->gc.owner = THIS_MODULE;
+		lsioe->gc.base = -1;
+		lsioe->gc.ngpio = lsioe->ngpios;
+		lsioe->gc.can_sleep = true;
+		lsioe->gc.request = malibu_lsioe_gpio_request;
+		lsioe->gc.free = malibu_lsioe_gpio_free;
+		lsioe->gc.get_direction = malibu_lsioe_gpio_get_direction;
+		lsioe->gc.direction_input = malibu_lsioe_gpio_direction_input;
+		lsioe->gc.direction_output = malibu_lsioe_gpio_direction_output;
+		lsioe->gc.get = malibu_lsioe_gpio_get;
+		lsioe->gc.set = malibu_lsioe_gpio_set;
+		ret = devm_gpiochip_add_data(dev, &lsioe->gc, lsioe);
+		if (ret)
+			return ret;
+	}
+
 	pm_runtime_mark_last_busy(dev);
 	pm_runtime_idle(dev);
 	return 0;
