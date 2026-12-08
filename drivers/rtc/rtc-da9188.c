@@ -15,6 +15,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm_wakeirq.h>
 #include <linux/regmap.h>
 #include <linux/rtc.h>
 
@@ -136,11 +137,17 @@ static int da9188_rtc_probe(struct platform_device *pdev)
 		priv->alarm_irq = ret;
 		ret = devm_request_threaded_irq(dev, priv->alarm_irq, NULL,
 						da9188_rtc_alarm_irq,
-						IRQF_TRIGGER_LOW | IRQF_ONESHOT,
+						IRQF_ONESHOT,
 						"da9188-rtc", priv);
 		if (ret)
 			return dev_err_probe(dev, ret,
 					     "failed to request alarm IRQ\n");
+		if (device_can_wakeup(dev)) {
+			ret = devm_pm_set_wake_irq(dev, priv->alarm_irq);
+			if (ret)
+				return dev_err_probe(dev, ret,
+						     "failed to set wake IRQ\n");
+		}
 	}
 
 	return devm_rtc_register_device(priv->rtc);
