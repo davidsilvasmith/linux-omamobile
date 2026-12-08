@@ -77,6 +77,8 @@ patternProperties:
         maxItems: 2
         items:
           enum:
+            - XLSIOE_I23C5_SCL
+            - XLSIOE_I23C5_SDA
             - XLSIOE_I23C8_SCL
             - XLSIOE_I23C8_SDA
             - XLSIOE_I23C9_SCL
