@@ -5,6 +5,7 @@
 #include <linux/cleanup.h>
 #include <linux/clk-provider.h>
 #include <linux/completion.h>
+#include <linux/delay.h>
 #include <linux/errno.h>
 #include <linux/jiffies.h>
 #include <linux/mailbox_client.h>
@@ -881,6 +882,33 @@ static int malibu_mbfs_set_domain(struct malibu_cpm_domain *domain, bool on)
 	return ret;
 }
 
+#define MALIBU_MBFS_HSIO_S_UFS_PREP_ID	0x222
+
+static int malibu_mbfs_reset_inherited_ufs_prep(struct malibu_cpm_domain *domain)
+{
+	struct malibu_cpm *cpm = domain->cpm;
+	struct malibu_cpm_domain core = { .cpm = cpm };
+	bool core_on = false;
+	int ret;
+
+	ret = malibu_mbfs_lookup(cpm, cpm->mbfs_root, "HsioSUfs.v", &core.handle);
+	if (ret)
+		return ret;
+	ret = malibu_mbfs_read_domain(&core, &core_on);
+	if (ret || core_on)
+		return ret;
+
+	/*
+	 * ABL leaves HsioSUfsPrep.v inherited ON while HsioSUfs.v is OFF;
+	 * cycle prep OFF so the 0x13 -> 0x12 transition powers the PHY cleanly.
+	 */
+	ret = malibu_mbfs_set_domain(domain, false);
+	if (ret)
+		return ret;
+	usleep_range(150, 300);
+	return 0;
+}
+
 static int malibu_mbfs_power_on(struct generic_pm_domain *genpd)
 {
 	struct malibu_cpm_domain *domain = container_of(genpd, struct malibu_cpm_domain, genpd);
@@ -896,8 +924,18 @@ static int malibu_mbfs_power_on(struct generic_pm_domain *genpd)
 	if (ret)
 		return ret;
 	ret = malibu_mbfs_read_domain(domain, &on);
-	if (ret || on)
+	if (ret)
 		return ret;
+	if (on) {
+		if (domain->id != MALIBU_MBFS_HSIO_S_UFS_PREP_ID)
+			return 0;
+		ret = malibu_mbfs_reset_inherited_ufs_prep(domain);
+		if (ret)
+			return ret;
+		ret = malibu_mbfs_read_domain(domain, &on);
+		if (ret || on)
+			return ret;
+	}
 
 	ret = malibu_mbfs_set_domain(domain, true);
 	if (!ret)
