@@ -64,10 +64,13 @@
 #define CS40L26_CCM_CORE_KILL		0x00000080
 #define CS40L26_CCM_CORE_RESET		0x00000281
 
-/* ROM firmware locations, revisions A1, B0 and B1 */
+/* ROM firmware locations: revisions A1, B0 and B1 vs B2 */
 #define CS40L26_ROM_PM_CUR_STATE	0x2800370
 #define CS40L26_ROM_HALO_STATE		0x2800fa8
 #define CS40L26_ROM_EVENT_MAP		0x2806fc4
+#define CS40L26_B2_ROM_PM_CUR_STATE	0x2801f98
+#define CS40L26_B2_ROM_HALO_STATE	0x2806af8
+#define CS40L26_B2_ROM_EVENT_MAP	0x2806fb0
 
 /* IDs */
 #define CS40L26_DEVID_MASK		GENMASK(23, 0)
@@ -325,6 +328,13 @@ static int cs40l26_wait_dsp_state(struct cs40l26 *cs40l26, u32 reg,
 static int cs40l26_rom_prepare(struct cs40l26 *cs40l26)
 {
 	struct regmap *regmap = cs40l26->regmap;
+	bool is_b2 = cs40l26->revid == CS40L26_REVID_B2;
+	u32 pm_cur_state = is_b2 ? CS40L26_B2_ROM_PM_CUR_STATE :
+				   CS40L26_ROM_PM_CUR_STATE;
+	u32 halo_state = is_b2 ? CS40L26_B2_ROM_HALO_STATE :
+				 CS40L26_ROM_HALO_STATE;
+	u32 event_map = is_b2 ? CS40L26_B2_ROM_EVENT_MAP :
+				CS40L26_ROM_EVENT_MAP;
 	unsigned int val;
 	int ret, i;
 
@@ -336,7 +346,7 @@ static int cs40l26_rom_prepare(struct cs40l26 *cs40l26)
 
 	/* No ROM effect on the GPI press/release events */
 	for (i = 0; i < 2; i++) {
-		ret = regmap_write(regmap, CS40L26_ROM_EVENT_MAP + i * sizeof(u32),
+		ret = regmap_write(regmap, event_map + i * sizeof(u32),
 				   CS40L26_EVENT_MAP_GPI_DISABLE);
 		if (ret)
 			return ret;
@@ -352,7 +362,7 @@ static int cs40l26_rom_prepare(struct cs40l26 *cs40l26)
 	if (ret)
 		return ret;
 
-	ret = regmap_read(regmap, CS40L26_ROM_HALO_STATE, &val);
+	ret = regmap_read(regmap, halo_state, &val);
 	if (ret)
 		return ret;
 	if (val != CS40L26_HALO_STATE_RUN) {
@@ -361,7 +371,7 @@ static int cs40l26_rom_prepare(struct cs40l26 *cs40l26)
 	}
 
 	/* Only kill the core once the ROM firmware is idle */
-	ret = cs40l26_wait_dsp_state(cs40l26, CS40L26_ROM_PM_CUR_STATE,
+	ret = cs40l26_wait_dsp_state(cs40l26, pm_cur_state,
 				     CS40L26_DSP_STATE_STANDBY,
 				     CS40L26_DSP_STATE_SHUTDOWN);
 	if (ret)
