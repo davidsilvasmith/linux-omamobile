@@ -558,19 +558,6 @@ static void malibu_pinctrl_irq_mask(struct irq_data *data)
 	unsigned int hwirq = irqd_to_hwirq(data);
 	unsigned long flags;
 
-	if (pctl->num_irq_pads) {
-		unsigned int i;
-
-		for (i = 0; i < pctl->num_irq_pads; i++) {
-			if (pctl->irq_pads[i] == hwirq) {
-				struct irq_data *pdata = irq_get_irq_data(gc->irq.parents[i]);
-
-				if (pdata && pdata->chip && pdata->chip->irq_mask)
-					pdata->chip->irq_mask(pdata);
-				break;
-			}
-		}
-	}
 	raw_spin_lock_irqsave(&pctl->lock, flags);
 	writel(0, malibu_pin_reg(pctl, hwirq, MALIBU_PIN_IMR));
 	raw_spin_unlock_irqrestore(&pctl->lock, flags);
@@ -599,19 +586,6 @@ static void malibu_pinctrl_irq_ack(struct irq_data *data)
 	unsigned int hwirq = irqd_to_hwirq(data);
 	unsigned long flags;
 
-	if (pctl->num_irq_pads) {
-		unsigned int i;
-
-		for (i = 0; i < pctl->num_irq_pads; i++) {
-			if (pctl->irq_pads[i] == hwirq) {
-				struct irq_data *pdata = irq_get_irq_data(gc->irq.parents[i]);
-
-				if (pdata && pdata->chip && pdata->chip->irq_mask)
-					pdata->chip->irq_mask(pdata);
-				break;
-			}
-		}
-	}
 	raw_spin_lock_irqsave(&pctl->lock, flags);
 	writel(1, malibu_pin_reg(pctl, hwirq, MALIBU_PIN_ISR));
 	writel(1, malibu_pin_reg(pctl, hwirq, MALIBU_PIN_ISROVF));
