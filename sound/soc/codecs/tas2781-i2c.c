@@ -2157,7 +2157,7 @@ static void tasdevice_parse_dt(struct tasdevice_priv *tas_priv)
 		struct device_node *np = tas_priv->dev->of_node;
 		u64 addr;
 
-		if (of_n_addr_cells(np) == 3) {
+		if (np && of_n_addr_cells(np) == 3) {
 			/* I2C client under an I3C bus uses 3-cell reg; keep client->addr. */
 			ndev = 1;
 			dev_addrs[0] = client->addr;
