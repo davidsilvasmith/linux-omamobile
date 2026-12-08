@@ -7,6 +7,7 @@
 #include <linux/types.h>
 
 struct device;
+struct mbox_chan;
 struct rtc_time;
 struct rtc_wkalrm;
 
@@ -26,6 +27,15 @@ enum malibu_cpm_gpio_op {
 };
 
 int malibu_cpm_ufs_decouple_enable(struct device *supplier);
+
+#if IS_ENABLED(CONFIG_GOOGLE_MALIBU_MBA)
+u32 malibu_mba_poll_and_outstanding(struct mbox_chan *chan);
+#else
+static inline u32 malibu_mba_poll_and_outstanding(struct mbox_chan *chan)
+{
+	return 0;
+}
+#endif
 
 #if IS_ENABLED(CONFIG_COMMON_CLK_GOOGLE_MALIBU_CPM)
 int malibu_cpm_check_be_csr(struct device *supplier);
