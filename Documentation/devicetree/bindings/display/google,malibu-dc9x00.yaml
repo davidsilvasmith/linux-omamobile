@@ -44,6 +44,10 @@ properties:
     minItems: 1
     maxItems: 4
 
+  iommus:
+    minItems: 1
+    maxItems: 32
+
   clocks:
     minItems: 2
     items:
