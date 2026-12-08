@@ -19,7 +19,7 @@
 	};
 
 	chosen {
-		bootargs = "rdinit=/init panic=10 arm_si_l1_workaround_4311569";
+		bootargs = "rdinit=/init panic=5 oops=panic arm_si_l1_workaround_4311569";
 	};
 
 	/* Bootstrap range from the factory DT, before bootloader fixups. */
@@ -340,6 +340,7 @@
 	max77779_reboot_mode: reboot-mode@1 {
 		compatible = "maxim,max77779sp-reboot-mode";
 		reg = <1 0>;
+		mode-normal = <0x00>;
 		mode-bootloader = <0xfc>;
 		mode-fastboot = <0xfa>;
 		mode-recovery = <0xff>;
