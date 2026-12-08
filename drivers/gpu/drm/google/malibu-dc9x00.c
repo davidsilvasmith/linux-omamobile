@@ -128,12 +128,16 @@
 #define DC9X00_BE_STS0_DISP0_UR		BIT(2)
 #define DC9X00_BE_STS0_DISP0_VB		BIT(25)
 #define DC9X00_BE_STS0_CLEAR_MASK	0xffff1fffU
+#define DC9X00_BE_INTR_STS0_ALT		0x80014
 #define DC9X00_BE_INTR_EN1		0x80018
 #define DC9X00_BE_INTR_STS1		0x8001c
+#define DC9X00_BE_INTR_STS1_ALT		0x80028
+#define DC9X00_BE_STS1_CLEAR_MASK	0xfff1ff3fU
 #define DC9X00_BE_SW_RST_DONE		BIT(20)
 #define DC9X00_BE_SW_RST		0x80068
 #define DC9X00_BE_QOS_VALUE		0x8006c
 #define DC9X00_BE_CLK_ISO		0x80248
+#define DC9X00_BE_CLK_ISO_ALL		GENMASK(3, 0)
 #define DC9X00_BE_LAYER0_CFG0		0x88000
 #define DC9X00_BE_LAYER0_CFG0_PRESERVE	0xf000f800U
 #define DC9X00_BE_LAYER0_CFG0_BLEND_EN	BIT(13)
@@ -147,8 +151,6 @@
 
 #define DC9X00_DISP0_SHADOW_EN		0x8c000
 #define DC9X00_DISP0_SHADOW_EN2		0x8c004
-#define DC9X00_DISP0_ONLINE		0x8c020
-#define DC9X00_DISP0_ONLINE_EN		BIT(31)
 #define DC9X00_DISP0_BUS_FMT		0x8c028
 #define DC9X00_DISP0_BLD_W		0x8c044
 #define DC9X00_DISP0_BLD_H		0x8c048
@@ -192,21 +194,12 @@
 #define DC9X00_DISP0_CMD_URGENT_TH1	0xb60b0
 #define DC9X00_DISP0_OUT_EN		0xb60b4
 #define DC9X00_BE_PANEL_OUT_MUX		0xd4004
-#define DC9X00_OUT_CTRL0_ONLINE_SRC	0xd4008
 
 /* Display 0 test patterns: pre-DSC (0xbc000) and post-DSC OUT_CTRL0 (0xbc068) */
 #define DC9X00_DISP0_PRE_PAT_CTRL	0xbc000
 #define DC9X00_DISP0_PRE_PAT_MODE	0xbc004
 #define DC9X00_DISP0_PRE_PAT_BAR_W	0xbc028
 #define DC9X00_DISP0_PAT_EN		0xbc068
-
-/* Link-Node Group 0 trigger registers (require DpuFe1.v + fe1/chnl clocks) */
-#define DC9X00_LINK_NODE_G0_MASK	0x104064
-#define DC9X00_LINK_NODE_G0_COMMIT	0x1040a0
-#define DC9X00_LINK_NODE_G0_EN		0x1040b4
-#define DC9X00_LINK_NODE_G0_CFG		0x104304
-#define DC9X00_LINK_NODE_G0_BE_PAT	0x12004000U
-#define DC9X00_LINK_NODE_G0_FE0_L0	0x12004001U
 
 /* DPU GPCSR block (optional reg resource 1, 0x0f790000) */
 #define DC9X00_GPCSR_BE_IDLE_REQ	0x107c
@@ -245,10 +238,10 @@ static bool test_pattern;
 module_param(test_pattern, bool, 0444);
 MODULE_PARM_DESC(test_pattern, "Enable BE0 solid color display test pattern on cold init");
 
-static bool link_node = true;
+static bool link_node;
 module_param(link_node, bool, 0444);
 MODULE_PARM_DESC(link_node,
-		 "Program DC9x00 Link-Node Group 0 registers when all PDs/clks ready (default: on)");
+		 "Deprecated no-op on Malibu DC9400 (0x104xxx is TZ-protected)");
 
 static const struct drm_display_mode grizzly_panel_mode = {
 	.clock = (1280 + 80 + 24 + 42) * (2856 + 12 + 4 + 22) * 120 / 1000,
@@ -314,7 +307,6 @@ struct malibu_dc9x00 {
 	bool kms;
 	bool has_bridge;
 	bool cold_init;
-	bool link_node_ready;
 	bool display_enabled;
 	bool output_started;
 	bool going_down;
@@ -939,53 +931,26 @@ static int dc9x00_plane_atomic_check(struct drm_plane *plane,
 						   false, false);
 }
 
-static void dc9x00_link_node_g0(struct malibu_dc9x00 *dc, u32 mask)
-{
-	if (!link_node || !dc->link_node_ready)
-		return;
-
-	writel(mask, dc->regs + DC9X00_LINK_NODE_G0_MASK);
-	writel(0x7U, dc->regs + DC9X00_LINK_NODE_G0_CFG);
-	writel(1U, dc->regs + DC9X00_LINK_NODE_G0_EN);
-	writel(1U, dc->regs + DC9X00_LINK_NODE_G0_COMMIT);
-}
-
 static void dc9x00_start_disp0_locked(struct malibu_dc9x00 *dc)
 {
-	u32 g0_mask = test_pattern ? DC9X00_LINK_NODE_G0_BE_PAT :
-				     DC9X00_LINK_NODE_G0_FE0_L0;
+	if (dc->cold_init && !dc->output_started) {
+		u32 mux = readl(dc->regs + DC9X00_BE_PANEL_OUT_MUX);
+		unsigned int i;
 
-	if (dc->cold_init) {
-		bool first_frame = !dc->output_started;
+		for (i = 1; i < 4; i++) {
+			u32 shift = i * 4;
 
-		if (first_frame) {
-			u32 mux = readl(dc->regs + DC9X00_BE_PANEL_OUT_MUX);
-			unsigned int i;
-
-			writel(readl(dc->regs + DC9X00_DISP0_ONLINE) |
-			       DC9X00_DISP0_ONLINE_EN,
-			       dc->regs + DC9X00_DISP0_ONLINE);
-			writel(0x4U, dc->regs + DC9X00_OUT_CTRL0_ONLINE_SRC);
-			for (i = 1; i < 4; i++) {
-				u32 shift = i * 4;
-
-				if (((mux >> shift) & 0x7U) == 1U)
-					mux &= ~(0x7U << shift);
-			}
-			mux = (mux & ~0x7U) | 1U;
-			writel(mux, dc->regs + DC9X00_BE_PANEL_OUT_MUX);
-			writel(DC9X00_BE_STS0_DISP0_FS,
-			       dc->regs + DC9X00_BE_INTR_STS0);
-			writel(1, dc->regs + DC9X00_DISP0_OUTPUT_START);
-			dc->output_started = true;
-			dc9x00_link_node_g0(dc, g0_mask);
-			writel(1, dc->regs + DC9X00_DISP0_SW_SOF_TRIGGER);
-		} else {
-			dc9x00_link_node_g0(dc, g0_mask);
+			if (((mux >> shift) & 0x7U) == 1U)
+				mux &= ~(0x7U << shift);
 		}
-	} else {
-		writel(1, dc->regs + DC9X00_DISP0_SW_SOF_TRIGGER);
+		mux = (mux & ~0x7U) | 1U;
+		writel(mux, dc->regs + DC9X00_BE_PANEL_OUT_MUX);
+		writel(DC9X00_BE_STS0_DISP0_FS,
+		       dc->regs + DC9X00_BE_INTR_STS0);
+		writel(1, dc->regs + DC9X00_DISP0_OUTPUT_START);
+		dc->output_started = true;
 	}
+	writel(1, dc->regs + DC9X00_DISP0_SW_SOF_TRIGGER);
 	dc->flip_pending = true;
 }
 
@@ -1028,11 +993,13 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 		 * Keep test_pattern=1 strictly BE0-only: leave Layer 0 DMA
 		 * disabled and do not program FE0 addresses, strides, or muxes.
 		 */
+		dc9x00_set_disp0_shadow(dc, false);
 		ctrl = readl(dc->regs + DC9X00_LAYER_CTRL) &
 		       DC9X00_LAYER_CTRL_PRESERVE;
 		writel(ctrl, dc->regs + DC9X00_LAYER_CTRL);
 		writel(shadow | DC9X00_LAYER_SHADOW_EN,
 		       dc->regs + DC9X00_LAYER_SHADOW_EN0);
+		dc9x00_set_disp0_shadow(dc, true);
 		writel(DC9X00_BE_STS0_DISP0_FS | DC9X00_BE_STS0_DISP0_FD,
 		       dc->regs + DC9X00_BE_INTR_STS0);
 		dc9x00_start_disp0_locked(dc);
@@ -1275,12 +1242,8 @@ static void dc9x00_quiesce_disp0(struct malibu_dc9x00 *dc)
 	       dc->regs + DC9X00_LAYER_SHADOW_EN0);
 	writel(0, dc->regs + DC9X00_DISP0_PRE_PAT_CTRL);
 	writel(0, dc->regs + DC9X00_DISP0_PAT_EN);
-	dc9x00_link_node_g0(dc, 0);
 
 	dc9x00_set_disp0_shadow(dc, false);
-	writel(readl(dc->regs + DC9X00_DISP0_ONLINE) & ~DC9X00_DISP0_ONLINE_EN,
-	       dc->regs + DC9X00_DISP0_ONLINE);
-	writel(0, dc->regs + DC9X00_OUT_CTRL0_ONLINE_SRC);
 	if (dc->output_started) {
 		writel(0, dc->regs + DC9X00_DISP0_OUTPUT_START);
 		writel(0, dc->regs + DC9X00_DISP0_SW_SOF_TRIGGER);
@@ -1564,11 +1527,61 @@ static void malibu_dc9x00_select_default_mode(struct malibu_dc9x00 *dc)
 	}
 }
 
+static int malibu_dc9x00_runtime_resume(struct device *dev)
+{
+	struct malibu_dc9x00 *dc = dev_get_drvdata(dev);
+	unsigned int i;
+
+	if (!dc || !dc->regs || stage == DC9X00_STAGE_SCAFFOLD)
+		return 0;
+
+	for (i = 0; i < 30; i++)
+		(void)readl(dc->regs + DC9X00_BE_PANEL_OUT_MUX);
+	writel(0, dc->regs + DC9X00_BE_CLK_ISO);
+	return 0;
+}
+
+static int malibu_dc9x00_runtime_suspend(struct device *dev)
+{
+	struct malibu_dc9x00 *dc = dev_get_drvdata(dev);
+
+	if (!dc || !dc->regs || stage == DC9X00_STAGE_SCAFFOLD)
+		return 0;
+
+	dc9x00_irqs_off(dc);
+	if (!dc->cold_init)
+		return 0;
+
+	dc9x00_wait_be_idle(dc);
+	dc9x00_wait_idle(dc);
+
+	writel(0, dc->regs + DC9X00_BE_INTR_EN0);
+	writel(0, dc->regs + DC9X00_BE_INTR_EN1);
+	writel(0, dc->regs + DC9X00_FE_INTR_EN0);
+	writel(DC9X00_BE_STS0_CLEAR_MASK, dc->regs + DC9X00_BE_INTR_STS0);
+	writel(DC9X00_BE_STS0_CLEAR_MASK, dc->regs + DC9X00_BE_INTR_STS0_ALT);
+	writel(DC9X00_BE_STS1_CLEAR_MASK, dc->regs + DC9X00_BE_INTR_STS1);
+	writel(DC9X00_BE_STS1_CLEAR_MASK, dc->regs + DC9X00_BE_INTR_STS1_ALT);
+	writel(DC9X00_FE_INTR_EN_ALL, dc->regs + DC9X00_FE_INTR_STS0);
+
+	writel(DC9X00_BE_CLK_ISO_ALL, dc->regs + DC9X00_BE_CLK_ISO);
+	return 0;
+}
+
+static DEFINE_RUNTIME_DEV_PM_OPS(malibu_dc9x00_pm_ops,
+				 malibu_dc9x00_runtime_suspend,
+				 malibu_dc9x00_runtime_resume, NULL);
+
 static void malibu_dc9x00_pm_put(void *data)
 {
-	struct device *dev = data;
+	struct malibu_dc9x00 *dc = data;
+	int i;
 
-	pm_runtime_put_sync(dev);
+	pm_runtime_put_sync(dc->dev);
+	if (!dc->pd_list)
+		return;
+	for (i = dc->pd_list->num_pds - 1; i >= 0; i--)
+		pm_runtime_suspend(dc->pd_list->pd_devs[i]);
 }
 
 static int malibu_dc9x00_probe(struct platform_device *pdev)
@@ -1636,7 +1649,7 @@ static int malibu_dc9x00_probe(struct platform_device *pdev)
 		ret = pm_runtime_resume_and_get(dev);
 		if (ret < 0)
 			return ret;
-		ret = devm_add_action_or_reset(dev, malibu_dc9x00_pm_put, dev);
+		ret = devm_add_action_or_reset(dev, malibu_dc9x00_pm_put, dc);
 		if (ret)
 			return ret;
 	}
@@ -1657,8 +1670,6 @@ static int malibu_dc9x00_probe(struct platform_device *pdev)
 	if (IS_ERR(clk_chnl))
 		return PTR_ERR(clk_chnl);
 
-	dc->link_node_ready = (dc->pd_list && dc->pd_list->num_pds >= 4) &&
-			      clk_fe1 && clk_chnl;
 	be_iso = readl(dc->regs + DC9X00_BE_CLK_ISO);
 	if (be_iso)
 		writel(0, dc->regs + DC9X00_BE_CLK_ISO);
@@ -1666,7 +1677,7 @@ static int malibu_dc9x00_probe(struct platform_device *pdev)
 	dev_info(dev,
 		 "DC9x00 pm_runtime + clocks active (pds=%u fe1=%d chnl=%d be_iso=0x%x link_node=%d), reading boot state\n",
 		 dc->pd_list ? dc->pd_list->num_pds : (dev->pm_domain ? 1U : 0U),
-		 !!clk_fe1, !!clk_chnl, be_iso, dc->link_node_ready && link_node);
+		 !!clk_fe1, !!clk_chnl, be_iso, (int)link_node);
 
 	dc->boot_y_lo = readl(dc->regs + DC9X00_LAYER_Y_ADDR_LO);
 	dc->boot_y_hi = readl(dc->regs + DC9X00_LAYER_Y_ADDR_HI);
@@ -1805,6 +1816,7 @@ static struct platform_driver malibu_dc9x00_driver = {
 	.driver = {
 		.name = "malibu-dc9x00",
 		.of_match_table = malibu_dc9x00_of_match,
+		.pm = pm_ptr(&malibu_dc9x00_pm_ops),
 	},
 };
 module_platform_driver(malibu_dc9x00_driver);
