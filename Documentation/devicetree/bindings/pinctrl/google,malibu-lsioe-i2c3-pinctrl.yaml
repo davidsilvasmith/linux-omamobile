@@ -34,6 +34,8 @@ properties:
   gpio-ranges:
     maxItems: 1
 
+  gpio-reserved-ranges: true
+
   power-domains:
     maxItems: 1
 
