@@ -176,12 +176,12 @@ int ufs_malibu_phy_wait_power(struct ufs_malibu_phy *phy)
 
 	ret = readl_poll_timeout(phy->psm, status,
 				 (status & MALIBU_UFS_PSM_STATE) == MALIBU_UFS_PSM_ON,
-				 10, 10000);
+				 20, 250000);
 	if (ret)
 		return ret;
 
 	return readl_poll_timeout(phy->top + MALIBU_UFS_TOP_STATUS, status,
-				  status & MALIBU_UFS_TOP_POWER_READY, 10, 400);
+				  status & MALIBU_UFS_TOP_POWER_READY, 20, 2000);
 }
 
 /* The caller holds the core power domain; zero selects the pre-discovery delay. */
