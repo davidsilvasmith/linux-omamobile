@@ -935,6 +935,11 @@ static const struct malibu_pinctrl_variant malibu_aoss_variant = {
 	.has_irq = true,
 };
 
+static const struct malibu_pinctrl_variant malibu_aoss_audio_variant = {
+	.max_pins = 30,
+	.has_irq = true,
+};
+
 static const struct malibu_pinctrl_variant malibu_lsios_variant = {
 	.max_pins = 68,
 	.has_irq = true,
@@ -952,6 +957,7 @@ static const struct malibu_pinctrl_variant malibu_pcie_variant = {
 
 static const struct of_device_id malibu_pinctrl_of_match[] = {
 	{ .compatible = "google,malibu-aoss-pinctrl", .data = &malibu_aoss_variant },
+	{ .compatible = "google,malibu-aoss-audio-pinctrl", .data = &malibu_aoss_audio_variant },
 	{ .compatible = "google,malibu-lsios-pinctrl", .data = &malibu_lsios_variant },
 	{ .compatible = "google,malibu-gdmc-pinctrl", .data = &malibu_gdmc_variant },
 	{ .compatible = "google,malibu-pcie-pinctrl", .data = &malibu_pcie_variant },
