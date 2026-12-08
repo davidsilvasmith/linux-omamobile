@@ -9,6 +9,7 @@
 #include <linux/jiffies.h>
 #include <linux/mailbox_client.h>
 #include <linux/malibu-cpm.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
@@ -18,6 +19,7 @@
 #include <linux/regulator/driver.h>
 #include <linux/regulator/machine.h>
 #include <linux/reset-controller.h>
+#include <linux/rtc.h>
 #include <linux/spinlock.h>
 #include <linux/unaligned.h>
 
@@ -44,8 +46,18 @@
 #define MALIBU_CPM_LSIOE_DOMAIN		5
 #define MALIBU_CPM_THERMAL_DESTINATION	0x0c
 #define MALIBU_CPM_THERMAL_TIMEOUT_MS	1000
-#define MALIBU_CPM_THERMAL_REQ		GENMASK(31, 24)
+#define MALIBU_CPM_THERMAL_OP_TMU_GET_TEMP	0x01
+#define MALIBU_CPM_THERMAL_OP_NTC_ENABLE	0x08
+#define MALIBU_CPM_THERMAL_OP_NTC_READ_TEMP	0x09
+#define MALIBU_CPM_THERMAL_OP_NTC_CLEAR_DATA	0x16
+#define MALIBU_CPM_THERMAL_HW_ID	GENMASK(23, 16)
 #define MALIBU_CPM_THERMAL_STATUS	GENMASK(31, 24)
+#define MALIBU_CPM_THERMAL_TMU_TEMP	GENMASK(7, 0)
+#define MALIBU_CPM_THERMAL_NTC_RAW	GENMASK(15, 0)
+#define MALIBU_CPM_THERMAL_NTC_OPEN_RAW	0xffffU
+#define MALIBU_CPM_THERMAL_SVC_TMU	0
+#define MALIBU_CPM_THERMAL_SVC_NTC	1
+#define MALIBU_CPM_THERMAL_NTC_CHANNELS	8
 #define MALIBU_CPM_CLOCK_TIMEOUT_MS	1000
 #define MALIBU_CPM_RESET_TIMEOUT_MS	3000
 #define MALIBU_CPM_DISPLAY_DOMAIN	0x23
@@ -92,6 +104,8 @@ struct malibu_cpm {
 	struct mutex request_lock;
 	/* Serialize tokenless power transitions across all domains. */
 	struct mutex transition_lock;
+	/* Serialize one-time NTC channel initialization. */
+	struct mutex ntc_lock;
 	/* Protect response and transition state against the RX callback. */
 	spinlock_t response_lock;
 	u32 frame[4];
@@ -105,6 +119,7 @@ struct malibu_cpm {
 	bool awaiting_reply;
 	bool awaiting_transition;
 	bool transition_stalled;
+	bool ntc_enabled;
 	bool running;
 	bool remote_reset;
 	bool stalled;
@@ -261,7 +276,14 @@ static int malibu_cpm_request(struct malibu_cpm *cpm, u8 destination, const u32 
 #define MALIBU_CPM_REGULATOR_DESTINATION	0x0a
 #define MALIBU_CPM_REGULATOR_TIMEOUT_MS	3000
 #define MALIBU_CPM_PMIC_SVC_REGULATOR	1
+#define MALIBU_CPM_PMIC_SVC_RTC		2
 #define MALIBU_CPM_PMIC_SVC_GPIO	3
+#define MALIBU_CPM_RTC_EPOCH_2020	1577836800LL
+#define MALIBU_CPM_RTC_OP_READ_TIME	3
+#define MALIBU_CPM_RTC_OP_SET_TIME	4
+#define MALIBU_CPM_RTC_OP_ALARM_IRQ_EN	5
+#define MALIBU_CPM_RTC_OP_READ_ALARM	6
+#define MALIBU_CPM_RTC_OP_SET_ALARM	7
 #define MALIBU_CPM_REGULATOR_STATUS	GENMASK(31, 24)
 #define MALIBU_CPM_RAIL_GET_ENABLED	1
 #define MALIBU_CPM_RAIL_SET_ENABLED	2
@@ -318,6 +340,115 @@ int malibu_cpm_ufs_decouple_enable(struct device *supplier)
 }
 EXPORT_SYMBOL_GPL(malibu_cpm_ufs_decouple_enable);
 
+static const s8 malibu_cpm_tmu_hw_tzid[] = {
+	[0] = 0,	/* BIG */
+	[1] = -1,
+	[2] = 1,	/* MID */
+	[3] = -1,
+	[4] = 5,	/* GPU */
+	[5] = 6,	/* TPU */
+	[6] = 7,	/* AUR */
+	[7] = -1,
+	[8] = 11,	/* MEMSS */
+	[9] = -1,
+	[10] = 2,	/* MIDLL */
+	[11] = 3,	/* CME */
+	[12] = 4,	/* DSU */
+	[13] = 8,	/* ISPFE */
+	[14] = 9,	/* ISPBE */
+	[15] = 10,	/* C3P */
+	[16] = 12,	/* AOSS */
+};
+
+static const struct {
+	u16 adc;
+	s32 temp_mc;
+} malibu_cpm_ntc_lut[] = {
+	{ 63500, -23000 },
+	{ 61000, -10000 },
+	{ 58000, -1000 },
+	{ 57000, 2000 },
+	{ 52000, 12000 },
+	{ 47000, 20000 },
+	{ 33000, 40000 },
+	{ 26000, 50000 },
+	{ 20000, 61000 },
+	{ 18000, 64000 },
+	{ 15000, 71000 },
+	{ 10000, 86000 },
+	{ 2900, 132000 },
+};
+
+static int malibu_cpm_ntc_adc_to_mc(u16 adc)
+{
+	unsigned int i;
+
+	if (adc >= malibu_cpm_ntc_lut[0].adc)
+		return malibu_cpm_ntc_lut[0].temp_mc;
+
+	for (i = 0; i < ARRAY_SIZE(malibu_cpm_ntc_lut) - 1; i++) {
+		u16 hi_adc = malibu_cpm_ntc_lut[i].adc;
+		u16 lo_adc = malibu_cpm_ntc_lut[i + 1].adc;
+		s32 lo_mc = malibu_cpm_ntc_lut[i].temp_mc;
+		s32 hi_mc = malibu_cpm_ntc_lut[i + 1].temp_mc;
+
+		if (adc >= lo_adc) {
+			s64 num = (s64)(adc - lo_adc) * (lo_mc - hi_mc);
+
+			return hi_mc + (int)div_s64(num, hi_adc - lo_adc);
+		}
+	}
+
+	return malibu_cpm_ntc_lut[ARRAY_SIZE(malibu_cpm_ntc_lut) - 1].temp_mc;
+}
+
+static int malibu_cpm_thermal_xfer(struct malibu_cpm *cpm, u8 op, u8 hw_id,
+				   u32 *reply_word)
+{
+	const u32 payload[] = {
+		FIELD_PREP(MALIBU_CPM_THERMAL_HW_ID, hw_id) | op, 0, 0,
+	};
+	u32 reply[3];
+	int ret;
+
+	ret = malibu_cpm_request(cpm, MALIBU_CPM_THERMAL_DESTINATION, payload,
+				 MALIBU_CPM_THERMAL_TIMEOUT_MS, 0, reply);
+	if (ret)
+		return ret;
+
+	if ((s8)FIELD_GET(MALIBU_CPM_THERMAL_STATUS, reply[0]))
+		return -ENODATA;
+
+	if (reply_word)
+		*reply_word = reply[1];
+	return 0;
+}
+
+static int malibu_cpm_ensure_ntc_enabled(struct malibu_cpm *cpm)
+{
+	int ret;
+
+	if (READ_ONCE(cpm->ntc_enabled))
+		return 0;
+
+	guard(mutex)(&cpm->ntc_lock);
+	if (cpm->ntc_enabled)
+		return 0;
+
+	ret = malibu_cpm_thermal_xfer(cpm, MALIBU_CPM_THERMAL_OP_NTC_ENABLE,
+				      0, NULL);
+	if (ret)
+		return ret;
+
+	ret = malibu_cpm_thermal_xfer(cpm, MALIBU_CPM_THERMAL_OP_NTC_CLEAR_DATA,
+				      0, NULL);
+	if (ret)
+		return ret;
+
+	WRITE_ONCE(cpm->ntc_enabled, true);
+	return 0;
+}
+
 /**
  * malibu_cpm_read_thermal - read a Malibu CPM TMU or NTC sensor temperature
  * @supplier: parent CPM device (google,malibu-cpm-io)
@@ -328,15 +459,29 @@ EXPORT_SYMBOL_GPL(malibu_cpm_ufs_decouple_enable);
 int malibu_cpm_read_thermal(struct device *supplier, u8 service, u8 sensor_id,
 			    int *temp_mc)
 {
-	const u32 payload[] = {
-		FIELD_PREP(MALIBU_CPM_THERMAL_REQ, service) | sensor_id, 0, 0,
-	};
 	struct malibu_cpm *cpm;
-	u32 reply[3];
+	u32 word;
+	u8 hw_id;
+	u8 op;
 	int ret;
 
 	if (!supplier || !temp_mc)
 		return -EINVAL;
+
+	if (service == MALIBU_CPM_THERMAL_SVC_TMU) {
+		if (sensor_id >= ARRAY_SIZE(malibu_cpm_tmu_hw_tzid) ||
+		    malibu_cpm_tmu_hw_tzid[sensor_id] < 0)
+			return -EINVAL;
+		hw_id = malibu_cpm_tmu_hw_tzid[sensor_id];
+		op = MALIBU_CPM_THERMAL_OP_TMU_GET_TEMP;
+	} else if (service == MALIBU_CPM_THERMAL_SVC_NTC) {
+		if (sensor_id >= MALIBU_CPM_THERMAL_NTC_CHANNELS)
+			return -EINVAL;
+		hw_id = sensor_id;
+		op = MALIBU_CPM_THERMAL_OP_NTC_READ_TEMP;
+	} else {
+		return -EINVAL;
+	}
 
 	guard(device)(supplier);
 	if (supplier->driver != &malibu_cpm_driver.driver)
@@ -346,18 +491,54 @@ int malibu_cpm_read_thermal(struct device *supplier, u8 service, u8 sensor_id,
 	if (!cpm)
 		return -EPROBE_DEFER;
 
-	ret = malibu_cpm_request(cpm, MALIBU_CPM_THERMAL_DESTINATION, payload,
-				 MALIBU_CPM_THERMAL_TIMEOUT_MS, 0, reply);
+	if (service == MALIBU_CPM_THERMAL_SVC_NTC) {
+		ret = malibu_cpm_ensure_ntc_enabled(cpm);
+		if (ret)
+			return ret;
+	}
+
+	ret = malibu_cpm_thermal_xfer(cpm, op, hw_id, &word);
 	if (ret)
 		return ret;
 
-	if (FIELD_GET(MALIBU_CPM_THERMAL_STATUS, reply[0]))
-		return -EPIPE;
+	if (service == MALIBU_CPM_THERMAL_SVC_TMU) {
+		*temp_mc = (int)FIELD_GET(MALIBU_CPM_THERMAL_TMU_TEMP, word) * 1000;
+	} else {
+		u16 raw = FIELD_GET(MALIBU_CPM_THERMAL_NTC_RAW, word);
 
-	*temp_mc = (s32)reply[1];
+		if (raw == MALIBU_CPM_THERMAL_NTC_OPEN_RAW)
+			return -ENODATA;
+		*temp_mc = malibu_cpm_ntc_adc_to_mc(raw);
+	}
+
 	return 0;
 }
 EXPORT_SYMBOL_GPL(malibu_cpm_read_thermal);
+
+static int malibu_cpm_pmic_xfer(struct malibu_cpm *cpm, u8 service,
+				unsigned int id, unsigned int op, u32 arg1,
+				u32 arg2, u32 *val1, u32 *val2)
+{
+	const u32 payload[] = {
+		((u32)service << 24) | (op << 16) | id, arg1, arg2,
+	};
+	u32 reply[3];
+	int ret;
+
+	ret = malibu_cpm_request(cpm, MALIBU_CPM_REGULATOR_DESTINATION, payload,
+				 MALIBU_CPM_REGULATOR_TIMEOUT_MS, 0, reply);
+	if (ret)
+		return ret;
+
+	if (reply[0] & MALIBU_CPM_REGULATOR_STATUS)
+		return -EPIPE;
+
+	if (val1)
+		*val1 = reply[1];
+	if (val2)
+		*val2 = reply[2];
+	return 0;
+}
 
 /**
  * malibu_cpm_rtc_xfer - dispatch a DA9188 RTC operation via CPM
@@ -366,18 +547,36 @@ EXPORT_SYMBOL_GPL(malibu_cpm_read_thermal);
  * @tm: RTC time payload for time read/set operations
  * @alrm: RTC alarm payload for alarm read/set operations
  * @enabled: alarm IRQ enable flag for alarm IRQ enable operations
- *
- * Returns -EPROBE_DEFER until the parent CPM driver is bound, and -EOPNOTSUPP
- * until live Slot-B CPM RTC mailbox opcodes are verified on hardware.
  */
 int malibu_cpm_rtc_xfer(struct device *supplier, enum malibu_cpm_rtc_op op,
 			struct rtc_time *tm, struct rtc_wkalrm *alrm,
 			unsigned int enabled)
 {
+#if IS_ENABLED(CONFIG_RTC_LIB)
 	struct malibu_cpm *cpm;
+	time64_t t;
+	u32 val1, val2;
+	int ret;
 
 	if (!supplier)
 		return -EINVAL;
+
+	switch (op) {
+	case MALIBU_CPM_RTC_READ_TIME:
+	case MALIBU_CPM_RTC_SET_TIME:
+		if (!tm)
+			return -EINVAL;
+		break;
+	case MALIBU_CPM_RTC_READ_ALARM:
+	case MALIBU_CPM_RTC_SET_ALARM:
+		if (!alrm)
+			return -EINVAL;
+		break;
+	case MALIBU_CPM_RTC_ALARM_IRQ_ENABLE:
+		break;
+	default:
+		return -EINVAL;
+	}
 
 	guard(device)(supplier);
 	if (supplier->driver != &malibu_cpm_driver.driver)
@@ -389,19 +588,53 @@ int malibu_cpm_rtc_xfer(struct device *supplier, enum malibu_cpm_rtc_op op,
 
 	switch (op) {
 	case MALIBU_CPM_RTC_READ_TIME:
-		return tm ? -EOPNOTSUPP : -EINVAL;
+		ret = malibu_cpm_pmic_xfer(cpm, MALIBU_CPM_PMIC_SVC_RTC, 0,
+					   MALIBU_CPM_RTC_OP_READ_TIME, 0, 0,
+					   &val1, NULL);
+		if (ret)
+			return ret;
+		rtc_time64_to_tm((time64_t)val1 + MALIBU_CPM_RTC_EPOCH_2020, tm);
+		return 0;
 	case MALIBU_CPM_RTC_SET_TIME:
-		return tm ? -EOPNOTSUPP : -EINVAL;
+		t = rtc_tm_to_time64(tm);
+		if (t < MALIBU_CPM_RTC_EPOCH_2020 ||
+		    t - MALIBU_CPM_RTC_EPOCH_2020 > U32_MAX)
+			return -EINVAL;
+		return malibu_cpm_pmic_xfer(cpm, MALIBU_CPM_PMIC_SVC_RTC, 0,
+					    MALIBU_CPM_RTC_OP_SET_TIME,
+					    (u32)(t - MALIBU_CPM_RTC_EPOCH_2020),
+					    0, NULL, NULL);
 	case MALIBU_CPM_RTC_READ_ALARM:
-		return alrm ? -EOPNOTSUPP : -EINVAL;
+		ret = malibu_cpm_pmic_xfer(cpm, MALIBU_CPM_PMIC_SVC_RTC, 0,
+					   MALIBU_CPM_RTC_OP_READ_ALARM, 0, 0,
+					   &val1, &val2);
+		if (ret)
+			return ret;
+		alrm->enabled = !!val1;
+		alrm->pending = 0;
+		rtc_time64_to_tm((time64_t)val2 + MALIBU_CPM_RTC_EPOCH_2020,
+				 &alrm->time);
+		return 0;
 	case MALIBU_CPM_RTC_SET_ALARM:
-		return alrm ? -EOPNOTSUPP : -EINVAL;
+		t = rtc_tm_to_time64(&alrm->time);
+		if (t < MALIBU_CPM_RTC_EPOCH_2020 ||
+		    t - MALIBU_CPM_RTC_EPOCH_2020 > U32_MAX)
+			return -EINVAL;
+		return malibu_cpm_pmic_xfer(cpm, MALIBU_CPM_PMIC_SVC_RTC, 0,
+					    MALIBU_CPM_RTC_OP_SET_ALARM,
+					    alrm->enabled ? 1 : 0,
+					    (u32)(t - MALIBU_CPM_RTC_EPOCH_2020),
+					    NULL, NULL);
 	case MALIBU_CPM_RTC_ALARM_IRQ_ENABLE:
-		(void)enabled;
-		return -EOPNOTSUPP;
+		return malibu_cpm_pmic_xfer(cpm, MALIBU_CPM_PMIC_SVC_RTC, 0,
+					    MALIBU_CPM_RTC_OP_ALARM_IRQ_EN,
+					    enabled ? 1 : 0, 0, NULL, NULL);
 	default:
 		return -EINVAL;
 	}
+#else
+	return -EOPNOTSUPP;
+#endif
 }
 EXPORT_SYMBOL_GPL(malibu_cpm_rtc_xfer);
 
@@ -416,23 +649,8 @@ static int malibu_cpm_pmic_request(struct malibu_cpm *cpm, u8 service,
 				   unsigned int id, unsigned int op,
 				   u32 argument, u32 *value)
 {
-	const u32 payload[] = {
-		((u32)service << 24) | (op << 16) | id, argument, 0,
-	};
-	u32 reply[3];
-	int ret;
-
-	ret = malibu_cpm_request(cpm, MALIBU_CPM_REGULATOR_DESTINATION, payload,
-				 MALIBU_CPM_REGULATOR_TIMEOUT_MS, 0, reply);
-	if (ret)
-		return ret;
-
-	if (reply[0] & MALIBU_CPM_REGULATOR_STATUS)
-		return -EPIPE;
-
-	if (value)
-		*value = reply[1];
-	return 0;
+	return malibu_cpm_pmic_xfer(cpm, service, id, op, argument, 0, value,
+				    NULL);
 }
 
 static int malibu_cpm_rail_request(struct malibu_cpm *cpm, unsigned int id,
@@ -1590,6 +1808,7 @@ static int malibu_cpm_probe(struct platform_device *pdev)
 	cpm->sequence = 1;
 	mutex_init(&cpm->request_lock);
 	mutex_init(&cpm->transition_lock);
+	mutex_init(&cpm->ntc_lock);
 	spin_lock_init(&cpm->response_lock);
 	init_completion(&cpm->tx_done);
 	init_completion(&cpm->rx_done);
