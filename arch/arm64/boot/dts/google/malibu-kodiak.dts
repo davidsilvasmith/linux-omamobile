@@ -352,6 +352,8 @@
 	tcpc: max77759tcpc-spmi@4 {
 		compatible = "maxim,max77779-tcpc-spmi";
 		reg = <4 0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ifpmic_alert_default>;
 		interrupts-extended = <&aoss_alert_gpio 0x61 IRQ_TYPE_LEVEL_LOW>;
 		maxim,usb2-role-switch = <&usb>;
 		status = "disabled";
@@ -377,6 +379,8 @@
 	max77779_pmic: pmic@f {
 		compatible = "maxim,max77779-pmic-spmi";
 		reg = <0xf 0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ifpmic_int_default>;
 		interrupts-extended = <&aoss_alert_gpio 0x60 IRQ_TYPE_LEVEL_LOW>;
 		interrupt-controller;
 		#interrupt-cells = <2>;
