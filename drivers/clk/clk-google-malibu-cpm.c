@@ -5,6 +5,7 @@
 #include <linux/cleanup.h>
 #include <linux/clk-provider.h>
 #include <linux/completion.h>
+#include <linux/delay.h>
 #include <linux/errno.h>
 #include <linux/jiffies.h>
 #include <linux/mailbox_client.h>
@@ -45,7 +46,7 @@
 #define MALIBU_CPM_HSIOS_DOMAIN		8
 #define MALIBU_CPM_LSIOE_DOMAIN		5
 #define MALIBU_CPM_THERMAL_DESTINATION	0x0c
-#define MALIBU_CPM_THERMAL_TIMEOUT_MS	1000
+#define MALIBU_CPM_THERMAL_TIMEOUT_MS	3000
 #define MALIBU_CPM_THERMAL_OP_TMU_GET_TEMP	0x01
 #define MALIBU_CPM_THERMAL_OP_NTC_ENABLE	0x08
 #define MALIBU_CPM_THERMAL_OP_NTC_READ_TEMP	0x09
@@ -54,6 +55,7 @@
 #define MALIBU_CPM_THERMAL_STATUS	GENMASK(31, 24)
 #define MALIBU_CPM_THERMAL_TMU_TEMP	GENMASK(7, 0)
 #define MALIBU_CPM_THERMAL_NTC_RAW	GENMASK(15, 0)
+#define MALIBU_CPM_THERMAL_NTC_MIN_RAW	500U
 #define MALIBU_CPM_THERMAL_NTC_OPEN_RAW	0xffffU
 #define MALIBU_CPM_THERMAL_SVC_TMU	0
 #define MALIBU_CPM_THERMAL_SVC_NTC	1
@@ -445,6 +447,8 @@ static int malibu_cpm_ensure_ntc_enabled(struct malibu_cpm *cpm)
 	if (ret)
 		return ret;
 
+	/* Allow the SAR ADC time to publish an initial sample after clear. */
+	msleep(30);
 	WRITE_ONCE(cpm->ntc_enabled, true);
 	return 0;
 }
@@ -506,7 +510,8 @@ int malibu_cpm_read_thermal(struct device *supplier, u8 service, u8 sensor_id,
 	} else {
 		u16 raw = FIELD_GET(MALIBU_CPM_THERMAL_NTC_RAW, word);
 
-		if (raw == MALIBU_CPM_THERMAL_NTC_OPEN_RAW)
+		if (raw < MALIBU_CPM_THERMAL_NTC_MIN_RAW ||
+		    raw == MALIBU_CPM_THERMAL_NTC_OPEN_RAW)
 			return -ENODATA;
 		*temp_mc = malibu_cpm_ntc_adc_to_mc(raw);
 	}

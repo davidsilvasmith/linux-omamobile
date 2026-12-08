@@ -11,6 +11,7 @@
 #include <linux/bitfield.h>
 #include <linux/bits.h>
 #include <linux/completion.h>
+#include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/jiffies.h>
 #include <linux/mailbox_client.h>
@@ -26,7 +27,7 @@
 #define MALIBU_CPM_THERMAL_SVC_NTC	1
 #define MALIBU_CPM_TMU_MAX_ID		17
 #define MALIBU_CPM_NTC_MAX_ID		8
-#define MALIBU_CPM_MBOX_TIMEOUT_MS	1000
+#define MALIBU_CPM_MBOX_TIMEOUT_MS	3000
 #define MALIBU_CPM_MBOX_REQ		0xa000000cU
 #define MALIBU_CPM_MBOX_OP_TMU_GET_TEMP	0x01
 #define MALIBU_CPM_MBOX_OP_NTC_ENABLE	0x08
@@ -36,6 +37,7 @@
 #define MALIBU_CPM_MBOX_STATUS_MASK	GENMASK(31, 24)
 #define MALIBU_CPM_MBOX_TMU_TEMP	GENMASK(7, 0)
 #define MALIBU_CPM_MBOX_NTC_RAW		GENMASK(15, 0)
+#define MALIBU_CPM_MBOX_NTC_MIN_RAW	500U
 #define MALIBU_CPM_MBOX_NTC_OPEN_RAW	0xffffU
 
 struct malibu_cpm_thermal_data {
@@ -201,6 +203,7 @@ static int malibu_cpm_thermal_mbox_read(struct malibu_cpm_thermal *priv,
 						   0, NULL);
 		if (ret)
 			return ret;
+		msleep(30);
 		priv->ntc_enabled = true;
 	}
 
@@ -213,7 +216,8 @@ static int malibu_cpm_thermal_mbox_read(struct malibu_cpm_thermal *priv,
 	} else {
 		u16 raw = FIELD_GET(MALIBU_CPM_MBOX_NTC_RAW, word);
 
-		if (raw == MALIBU_CPM_MBOX_NTC_OPEN_RAW)
+		if (raw < MALIBU_CPM_MBOX_NTC_MIN_RAW ||
+		    raw == MALIBU_CPM_MBOX_NTC_OPEN_RAW)
 			return -ENODATA;
 		*temp_mc = malibu_cpm_ntc_adc_to_mc(raw);
 	}
