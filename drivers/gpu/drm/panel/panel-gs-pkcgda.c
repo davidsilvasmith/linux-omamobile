@@ -76,17 +76,17 @@ static inline struct gs_pkcgda *to_gs_pkcgda(struct drm_panel *panel)
 }
 
 #define PKKDA_MODE(hz, flags) {						\
-	.clock = (1344 + 80 + 24 + 42) * (2992 + 12 + 4 + 22) * (hz) / 1000, \
+	.clock = (1344 + 88 + 24 + 44) * (2992 + 12 + 4 + 22) * (hz) / 1000, \
 	.hdisplay = 1344,						\
-	.hsync_start = 1344 + 80,					\
-	.hsync_end = 1344 + 80 + 24,					\
-	.htotal = 1344 + 80 + 24 + 42,					\
+	.hsync_start = 1344 + 88,					\
+	.hsync_end = 1344 + 88 + 24,					\
+	.htotal = 1344 + 88 + 24 + 44,					\
 	.vdisplay = 2992,						\
 	.vsync_start = 2992 + 12,					\
 	.vsync_end = 2992 + 12 + 4,					\
 	.vtotal = 2992 + 12 + 4 + 22,					\
 	.width_mm = 70,							\
-	.height_mm = 155,						\
+	.height_mm = 156,						\
 	.type = DRM_MODE_TYPE_DRIVER | (flags),				\
 }
 
@@ -126,12 +126,12 @@ static const struct gs_pkcgda_desc pkkda_desc = {
 	.modes = pkkda_modes,
 	.num_modes = ARRAY_SIZE(pkkda_modes),
 	.width_mm = 70,
-	.height_mm = 155,
+	.height_mm = 156,
 	.te_hz = 240,
 	.dsc = {
 		.dsc_version_major = 1,
 		.dsc_version_minor = 2,
-		.slice_height = 24,
+		.slice_height = 34,
 		.slice_width = 672,
 		.slice_count = 2,
 		.bits_per_component = 8,
@@ -140,32 +140,93 @@ static const struct gs_pkcgda_desc pkkda_desc = {
 	},
 };
 
+/* Samsung DDI overrides ranges [10..14] relative to DRM_DSC_1_2_444. */
+static const struct drm_dsc_rc_range_parameters gs_pkcgda_rc_ranges_tail[5] = {
+	{ .range_min_qp = 5, .range_max_qp = 11, .range_bpg_offset = -10 },
+	{ .range_min_qp = 5, .range_max_qp = 12, .range_bpg_offset = -12 },
+	{ .range_min_qp = 5, .range_max_qp = 13, .range_bpg_offset = -12 },
+	{ .range_min_qp = 7, .range_max_qp = 13, .range_bpg_offset = -12 },
+	{ .range_min_qp = 13, .range_max_qp = 15, .range_bpg_offset = -12 },
+};
+
 static void gs_dcs_write_dsc_config(struct gs_pkcgda *ctx,
 				    struct mipi_dsi_multi_context *dsi_ctx)
 {
+	const struct drm_display_mode *mode = &ctx->desc->modes[0];
+	struct drm_dsc_config dsc = ctx->desc->dsc;
 	struct drm_dsc_picture_parameter_set pps;
+	int ret;
 
-	drm_dsc_pps_payload_pack(&pps, &ctx->desc->dsc);
+	dsc.pic_width = mode->hdisplay;
+	dsc.pic_height = mode->vdisplay;
+	dsc.line_buf_depth = 9;
+	dsc.convert_rgb = true;
+	drm_dsc_set_const_params(&dsc);
+	drm_dsc_set_rc_buf_thresh(&dsc);
+	ret = drm_dsc_setup_rc_params(&dsc, DRM_DSC_1_2_444);
+	if (ret) {
+		dsi_ctx->accum_err = ret;
+		return;
+	}
+	memcpy(&dsc.rc_range_params[10], gs_pkcgda_rc_ranges_tail,
+	       sizeof(gs_pkcgda_rc_ranges_tail));
+	dsc.initial_scale_value = drm_dsc_initial_scale_value(&dsc);
+	ret = drm_dsc_compute_rc_parameters(&dsc);
+	if (ret) {
+		dsi_ctx->accum_err = ret;
+		return;
+	}
+
+	drm_dsc_pps_payload_pack(&pps, &dsc);
 	mipi_dsi_picture_parameter_set_multi(dsi_ctx, &pps);
-	mipi_dsi_compression_mode_multi(dsi_ctx, true);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x9d, 0x01);
 }
 
 static void gs_pkcgda_write_rate(struct mipi_dsi_multi_context *dsi_ctx,
 				 unsigned int hz)
 {
+	u8 div_val, rate_cmd;
+	u8 bd_seq[2];
+	u8 rate_seq[2];
+
 	switch (hz) {
 	case 120:
-		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x2f, 0x00);
+		div_val = 0x64;
+		rate_cmd = 0x00;
 		break;
 	case 60:
-		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x2f, 0x01);
+		div_val = 0x65;
+		rate_cmd = 0x08;
 		break;
 	case 30:
-		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x2f, 0x02);
+		div_val = 0x66;
+		rate_cmd = 0x0a;
 		break;
 	default:
-		break;
+		return;
 	}
+
+	bd_seq[0] = 0xbd;
+	bd_seq[1] = div_val;
+	rate_seq[0] = 0x83;
+	rate_seq[1] = rate_cmd;
+
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xbd, 0x01);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb0, 0x00, 0x03, 0xbd);
+	mipi_dsi_dcs_write_buffer_multi(dsi_ctx, bd_seq, sizeof(bd_seq));
+	mipi_dsi_dcs_write_buffer_multi(dsi_ctx, rate_seq, sizeof(rate_seq));
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf7, 0x2f);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0xa5, 0xa5);
+}
+
+static void gs_pkcgda_power_off_rails(struct gs_pkcgda *ctx)
+{
+	regulator_disable(ctx->supplies[2].consumer);
+	usleep_range(10000, 11000);
+	regulator_disable(ctx->supplies[1].consumer);
+	regulator_disable(ctx->supplies[0].consumer);
+	usleep_range(1000, 1500);
 }
 
 static void gs_pkcgda_reset_pulse(struct gs_pkcgda *ctx)
@@ -173,8 +234,10 @@ static void gs_pkcgda_reset_pulse(struct gs_pkcgda *ctx)
 	if (!ctx->reset_gpio)
 		return;
 
+	gpiod_direction_output(ctx->reset_gpio, 0);
+	usleep_range(5000, 6000);
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-	usleep_range(1000, 2000);
+	usleep_range(5000, 6000);
 	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
 	usleep_range(10000, 12000);
 }
@@ -183,43 +246,122 @@ static int gs_pkcgda_prepare(struct drm_panel *panel)
 {
 	struct gs_pkcgda *ctx = to_gs_pkcgda(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
-	int ret;
+	const struct drm_display_mode *mode = &ctx->desc->modes[0];
+	u16 hmax = mode->hdisplay - 1;
+	u16 vmax = mode->vdisplay - 1;
+	u8 scaler = (mode->hdisplay == 1080) ? 0x33 : 0x02;
+	u8 pwr_mode = 0;
+	int bta_ret, ret;
 
 	guard(mutex)(&ctx->lock);
 	if (ctx->prepared)
 		return 0;
 
-	ret = regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+	/* Match stock gs-panel reg_ctrl_on: VCI -> 1 ms -> VDDI/VDDD -> 10 ms -> reset. */
+	ret = regulator_enable(ctx->supplies[0].consumer);
 	if (ret)
 		return ret;
+	usleep_range(1000, 1500);
+
+	ret = regulator_enable(ctx->supplies[1].consumer);
+	if (ret)
+		goto err_vci;
+
+	if (ctx->supplies[2].consumer)
+		regulator_set_voltage(ctx->supplies[2].consumer, 887500, 887500);
+
+	ret = regulator_enable(ctx->supplies[2].consumer);
+	if (ret)
+		goto err_vddi;
+	usleep_range(10000, 11000);
+
+	if (ctx->reset_gpio)
+		gpiod_direction_output(ctx->reset_gpio, 1);
 
 	gs_pkcgda_reset_pulse(ctx);
 
+	gs_dcs_write_dsc_config(ctx, &dsi_ctx);
+	mipi_dsi_dcs_set_tear_on_multi(&dsi_ctx,
+				       MIPI_DSI_DCS_TEAR_MODE_VBLANK);
 	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 120);
-	gs_dcs_write_dsc_config(ctx, &dsi_ctx);
-	mipi_dsi_dcs_set_tear_on_multi(&dsi_ctx, MIPI_DSI_DCS_TEAR_MODE_VBLANK);
-	gs_pkcgda_write_rate(&dsi_ctx, ctx->hz);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfc, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xe5, 0x1d);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x00, 0x01, 0xf8);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf8, 0x04);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfc, 0xa5, 0xa5);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+	{
+		const u8 c3_seq[] = { 0xc3, scaler };
+		const u8 caset[] = {
+			MIPI_DCS_SET_COLUMN_ADDRESS,
+			0x00, 0x00, hmax >> 8, hmax & 0xff,
+		};
+		const u8 paset[] = {
+			MIPI_DCS_SET_PAGE_ADDRESS,
+			0x00, 0x00, vmax >> 8, vmax & 0xff,
+		};
+		const u8 wrctrld[] = { MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x28 };
+		const u8 brt[] = {
+			MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
+			ctx->brightness >> 8, ctx->brightness & 0xff,
+		};
+
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, c3_seq,
+						sizeof(c3_seq));
+		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, caset, sizeof(caset));
+		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, paset, sizeof(paset));
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+		gs_pkcgda_write_rate(&dsi_ctx, ctx->hz);
+		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, wrctrld,
+						sizeof(wrctrld));
+		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, brt, sizeof(brt));
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf7, 0x2f);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+	}
+
+	bta_ret = mipi_dsi_dcs_get_power_mode(ctx->dsi, &pwr_mode);
+	dev_info(&ctx->dsi->dev,
+		 "%s prepare: tx_err=%d bta_pwr=0x%02x (ret=%d)\n",
+		 ctx->desc->name, dsi_ctx.accum_err, pwr_mode, bta_ret);
 
 	if (dsi_ctx.accum_err) {
-		regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+		gs_pkcgda_power_off_rails(ctx);
 		return dsi_ctx.accum_err;
 	}
 
 	ctx->prepared = true;
 	return 0;
+
+err_vddi:
+	regulator_disable(ctx->supplies[1].consumer);
+err_vci:
+	regulator_disable(ctx->supplies[0].consumer);
+	usleep_range(1000, 1500);
+	return ret;
 }
 
 static int gs_pkcgda_enable(struct drm_panel *panel)
 {
 	struct gs_pkcgda *ctx = to_gs_pkcgda(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+	u8 pwr_mode = 0;
+	int bta_ret;
 
 	guard(mutex)(&ctx->lock);
 	if (ctx->enabled)
 		return 0;
 
 	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+	usleep_range(10000, 12000);
+	bta_ret = mipi_dsi_dcs_get_power_mode(ctx->dsi, &pwr_mode);
+	dev_info(&ctx->dsi->dev,
+		 "%s enable: tx_err=%d bta_pwr=0x%02x (ret=%d)\n",
+		 ctx->desc->name, dsi_ctx.accum_err, pwr_mode, bta_ret);
 	if (!dsi_ctx.accum_err)
 		ctx->enabled = true;
 
@@ -231,12 +373,19 @@ static int gs_pkcgda_disable(struct drm_panel *panel)
 	struct gs_pkcgda *ctx = to_gs_pkcgda(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 
+	dev_info(&ctx->dsi->dev, "%s disable enter (enabled=%d)\n",
+		 ctx->desc->name, ctx->enabled);
 	guard(mutex)(&ctx->lock);
 	if (!ctx->enabled)
 		return 0;
 
+	/* Send both Display OFF (0x28) and Sleep In (0x10) while DSI host clocks live. */
 	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
+	mipi_dsi_msleep(&dsi_ctx, 20);
+	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 100);
+	dev_info(&ctx->dsi->dev, "%s disable tx_err=%d\n",
+		 ctx->desc->name, dsi_ctx.accum_err);
 	if (!dsi_ctx.accum_err)
 		ctx->enabled = false;
 
@@ -246,20 +395,19 @@ static int gs_pkcgda_disable(struct drm_panel *panel)
 static int gs_pkcgda_unprepare(struct drm_panel *panel)
 {
 	struct gs_pkcgda *ctx = to_gs_pkcgda(panel);
-	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 
+	dev_info(&ctx->dsi->dev, "%s unprepare enter (prepared=%d)\n",
+		 ctx->desc->name, ctx->prepared);
 	guard(mutex)(&ctx->lock);
 	if (!ctx->prepared)
 		return 0;
 
-	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
-	mipi_dsi_msleep(&dsi_ctx, 120);
-
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-	regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+	gs_pkcgda_power_off_rails(ctx);
 
 	ctx->prepared = false;
-	return dsi_ctx.accum_err;
+	dev_info(&ctx->dsi->dev, "%s unprepare exit\n", ctx->desc->name);
+	return 0;
 }
 
 static int gs_pkcgda_get_modes(struct drm_panel *panel,
@@ -379,7 +527,7 @@ static int gs_pkcgda_probe(struct mipi_dsi_device *dsi)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to get panel regulators\n");
 
-	ctx->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
+	ctx->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_ASIS);
 	if (IS_ERR(ctx->reset_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
 				     "failed to get reset GPIO\n");
@@ -403,7 +551,7 @@ static int gs_pkcgda_probe(struct mipi_dsi_device *dsi)
 
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
-	dsi->mode_flags = MIPI_DSI_CLOCK_NON_CONTINUOUS;
+	dsi->mode_flags = MIPI_DSI_MODE_LPM | MIPI_DSI_CLOCK_NON_CONTINUOUS;
 
 	ctx->panel.prepare_prev_first = true;
 
