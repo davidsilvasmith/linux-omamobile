@@ -1452,6 +1452,31 @@ int malibu_cpm_check_be_csr(struct device *supplier)
 }
 EXPORT_SYMBOL_GPL(malibu_cpm_check_be_csr);
 
+static int malibu_mbfs_reset_inherited_ufs_prep(struct malibu_cpm_domain *domain)
+{
+	struct malibu_cpm *cpm = domain->cpm;
+	struct malibu_cpm_domain core = { .cpm = cpm };
+	bool core_on = false;
+	int ret;
+
+	ret = malibu_mbfs_lookup(cpm, cpm->mbfs_root, "HsioSUfs.v", &core.handle);
+	if (ret)
+		return ret;
+	ret = malibu_mbfs_read_domain(&core, &core_on);
+	if (ret || core_on)
+		return ret;
+
+	/*
+	 * ABL leaves HsioSUfsPrep.v inherited ON while HsioSUfs.v is OFF;
+	 * cycle prep OFF so the 0x13 -> 0x12 transition powers the PHY cleanly.
+	 */
+	ret = malibu_mbfs_set_domain(domain, false);
+	if (ret)
+		return ret;
+	usleep_range(150, 300);
+	return 0;
+}
+
 static int malibu_mbfs_power_on(struct generic_pm_domain *genpd)
 {
 	struct malibu_cpm_domain *domain = container_of(genpd, struct malibu_cpm_domain, genpd);
@@ -1468,8 +1493,18 @@ static int malibu_mbfs_power_on(struct generic_pm_domain *genpd)
 	if (ret)
 		return ret;
 	ret = malibu_mbfs_read_domain(domain, &on);
-	if (ret || on)
+	if (ret)
 		return ret;
+	if (on) {
+		if (domain->id != 0x222)
+			return 0;
+		ret = malibu_mbfs_reset_inherited_ufs_prep(domain);
+		if (ret)
+			return ret;
+		ret = malibu_mbfs_read_domain(domain, &on);
+		if (ret || on)
+			return ret;
+	}
 
 	if (trace_be_gate) {
 		ret = malibu_cpm_sample_be_gate(domain->cpm, "before-on");
