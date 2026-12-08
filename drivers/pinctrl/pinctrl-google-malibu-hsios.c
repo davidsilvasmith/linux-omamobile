@@ -364,6 +364,12 @@ static int malibu_hsios_gpio_write(struct gpio_chip *gc, unsigned int offset,
 	return 0;
 }
 
+static int malibu_hsios_gpio_direction_input(struct gpio_chip *gc,
+					     unsigned int offset)
+{
+	return malibu_hsios_gpio_write(gc, offset, MALIBU_HSIOS_OUTPUT_ENABLE, 0);
+}
+
 static int malibu_hsios_gpio_direction_output(struct gpio_chip *gc,
 					      unsigned int offset, int value)
 {
@@ -458,6 +464,7 @@ static int malibu_hsios_probe(struct platform_device *pdev)
 		hsios->gc.request = gpiochip_generic_request;
 		hsios->gc.free = gpiochip_generic_free;
 		hsios->gc.get_direction = malibu_hsios_gpio_get_direction;
+		hsios->gc.direction_input = malibu_hsios_gpio_direction_input;
 		hsios->gc.get = malibu_hsios_gpio_get;
 		hsios->gc.direction_output = malibu_hsios_gpio_direction_output;
 		hsios->gc.set = malibu_hsios_gpio_set;
