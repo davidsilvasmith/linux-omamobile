@@ -584,7 +584,14 @@ static void malibu_pinctrl_dispatch_pin(struct malibu_pinctrl *pctl,
 
 	if (!(status & imr))
 		return;
-	generic_handle_domain_irq(gc->irq.domain, pin);
+	if (generic_handle_domain_irq(gc->irq.domain, pin) < 0) {
+		unsigned long flags;
+
+		raw_spin_lock_irqsave(&pctl->lock, flags);
+		writel(0, malibu_pin_reg(pctl, pin, MALIBU_PIN_IMR));
+		writel(0, malibu_pin_reg(pctl, pin, MALIBU_PIN_IER));
+		raw_spin_unlock_irqrestore(&pctl->lock, flags);
+	}
 	writel(status, malibu_pin_reg(pctl, pin, MALIBU_PIN_ISR));
 	writel(status, malibu_pin_reg(pctl, pin, MALIBU_PIN_ISROVF));
 }
@@ -683,6 +690,19 @@ static int malibu_pinctrl_init_irq(struct platform_device *pdev,
 			if (irq < 0)
 				return irq;
 			girq->parents[i] = irq;
+		}
+
+		/*
+		 * Mask and clear any bootloader-leftover pad latches before
+		 * gpiochip_add_data() unmasks the chained parent SGIA IRQs.
+		 */
+		for (i = 0; i < count; i++) {
+			unsigned int pad = pctl->irq_pads[i];
+
+			writel(0, malibu_pin_reg(pctl, pad, MALIBU_PIN_IMR));
+			writel(0, malibu_pin_reg(pctl, pad, MALIBU_PIN_IER));
+			writel(1, malibu_pin_reg(pctl, pad, MALIBU_PIN_ISR));
+			writel(1, malibu_pin_reg(pctl, pad, MALIBU_PIN_ISROVF));
 		}
 
 		pctl->num_irq_pads = count;
