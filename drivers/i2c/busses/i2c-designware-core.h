@@ -240,6 +240,7 @@ struct dw_i2c_dev {
 	u32			bus_capacitance_pF;
 	bool			clk_freq_optimized;
 	bool			emptyfifo_hold_master;
+	bool			suspended;
 };
 
 #define ACCESS_INTR_MASK			BIT(0)

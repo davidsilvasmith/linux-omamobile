@@ -1004,36 +1004,56 @@ static int i2c_dw_runtime_suspend(struct device *device)
 static int i2c_dw_suspend(struct device *device)
 {
 	struct dw_i2c_dev *dev = dev_get_drvdata(device);
+	int ret;
 
 	i2c_mark_adapter_suspended(&dev->adapter);
 
-	if (pm_runtime_status_suspended(device))
+	if (pm_runtime_status_suspended(device)) {
+		dev->suspended = false;
 		return 0;
+	}
 
-	return i2c_dw_runtime_suspend(device);
+	ret = i2c_dw_runtime_suspend(device);
+	if (ret) {
+		i2c_mark_adapter_resumed(&dev->adapter);
+		return ret;
+	}
+	dev->suspended = true;
+	return 0;
 }
 
 static int i2c_dw_runtime_resume(struct device *device)
 {
 	struct dw_i2c_dev *dev = dev_get_drvdata(device);
+	int ret;
 
-	if (!dev->shared_with_punit)
-		i2c_dw_prepare_clk(dev, true);
+	if (!dev->shared_with_punit) {
+		ret = i2c_dw_prepare_clk(dev, true);
+		if (ret)
+			return ret;
+	}
 
-	i2c_dw_init(dev);
+	ret = i2c_dw_init(dev);
+	if (ret && !dev->shared_with_punit)
+		i2c_dw_prepare_clk(dev, false);
 
-	return 0;
+	return ret;
 }
 
 static int i2c_dw_resume(struct device *device)
 {
 	struct dw_i2c_dev *dev = dev_get_drvdata(device);
+	int ret = 0;
 
-	if (!pm_runtime_status_suspended(device))
-		i2c_dw_runtime_resume(device);
+	if (dev->suspended || !pm_runtime_status_suspended(device)) {
+		ret = i2c_dw_runtime_resume(device);
+		if (ret)
+			pm_runtime_set_suspended(device);
+	}
+	dev->suspended = false;
 	i2c_mark_adapter_resumed(&dev->adapter);
 
-	return 0;
+	return ret;
 }
 
 EXPORT_GPL_DEV_PM_OPS(i2c_dw_dev_pm_ops) = {
