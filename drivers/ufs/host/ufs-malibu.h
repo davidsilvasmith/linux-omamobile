@@ -2,6 +2,8 @@
 #ifndef _UFS_MALIBU_H
 #define _UFS_MALIBU_H
 
+#include <linux/notifier.h>
+
 #include "ufs-malibu-phy.h"
 
 struct clk;
@@ -49,10 +51,16 @@ struct ufs_malibu {
 	struct ufs_malibu_phy phy;
 	struct ufs_malibu_device device;
 	struct ufs_hba *hba;
+	struct device *cpm;
 	struct clk *deep_h8;
 	struct clk *core_clk;
 	struct device *prep_pd;
 	struct device *core_pd;
+	struct notifier_block prep_nb;
+	int prep_resume_err;
+	bool prep_prepared;
+	bool suspended;
+	bool clks_suspended;
 };
 
 int ufs_malibu_device_init_gpios(struct ufs_malibu_device *device);

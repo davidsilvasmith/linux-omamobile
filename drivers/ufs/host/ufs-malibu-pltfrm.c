@@ -11,10 +11,12 @@
 #include <linux/malibu-cpm.h>
 #include <linux/mm.h>
 #include <linux/module.h>
+#include <linux/notifier.h>
 #include <linux/of_address.h>
 #include <linux/of_irq.h>
 #include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
 #include <linux/regulator/consumer.h>
@@ -268,9 +270,56 @@ static void ufs_malibu_power_down(struct ufs_malibu *ufs)
 	ufs_malibu_phy_restore_refclk(&ufs->phy);
 	pm_runtime_put_sync_suspend(ufs->core_pd);
 	pm_runtime_put_sync_suspend(ufs->prep_pd);
-	clk_disable_unprepare(ufs->core_clk);
-	/* Keep Deep H8 prepared until the host controller has stopped. */
-	clk_disable_unprepare(ufs->deep_h8);
+	if (!ufs->clks_suspended) {
+		clk_disable_unprepare(ufs->core_clk);
+		/* Keep Deep H8 prepared until the host controller has stopped. */
+		clk_disable_unprepare(ufs->deep_h8);
+	}
+}
+
+static int ufs_malibu_prep_pd_notify(struct notifier_block *nb,
+				     unsigned long action, void *data)
+{
+	struct ufs_malibu *ufs = container_of(nb, struct ufs_malibu, prep_nb);
+	int ret;
+
+	switch (action) {
+	case GENPD_NOTIFY_OFF:
+		if (!ufs->suspended || ufs->clks_suspended)
+			return NOTIFY_OK;
+		clk_disable_unprepare(ufs->core_clk);
+		clk_disable_unprepare(ufs->deep_h8);
+		ufs->clks_suspended = true;
+		return NOTIFY_OK;
+	case GENPD_NOTIFY_PRE_ON:
+		if (!ufs->clks_suspended)
+			return NOTIFY_OK;
+		ret = clk_prepare_enable(ufs->deep_h8);
+		if (ret) {
+			ufs->prep_resume_err = ret;
+			return notifier_from_errno(ret);
+		}
+		ret = clk_prepare_enable(ufs->core_clk);
+		if (ret) {
+			clk_disable_unprepare(ufs->deep_h8);
+			ufs->prep_resume_err = ret;
+			return notifier_from_errno(ret);
+		}
+		ufs->clks_suspended = false;
+		return NOTIFY_OK;
+	case GENPD_NOTIFY_ON:
+		if (!ufs->suspended)
+			return NOTIFY_OK;
+		/*
+		 * Program TOP_CTRL, REXT, and LSS_MODE while HsioSUfsPrep.v is
+		 * ON and child HsioSUfs.v is still OFF (MALIBU_UFS_PSM_OFF).
+		 */
+		ufs->prep_prepared = true;
+		ufs->prep_resume_err = ufs_malibu_phy_prepare(&ufs->phy);
+		return NOTIFY_OK;
+	default:
+		return NOTIFY_DONE;
+	}
 }
 
 static int ufs_malibu_probe(struct platform_device *pdev)
@@ -349,6 +398,7 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 	cpm = ufs_malibu_get_cpm(dev);
 	if (IS_ERR(cpm))
 		return PTR_ERR(cpm);
+	ufs->cpm = cpm;
 
 	ret = ufshcd_alloc_host(dev, &hba);
 	if (ret)
@@ -392,7 +442,7 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 		goto put_prep;
 	ret = ufs_malibu_phy_wait_power(&ufs->phy);
 	if (ret)
-		goto put_cpm;
+		goto put_core;
 	ret = ufs_malibu_check_idle(hci);
 	if (ret)
 		goto put_core;
@@ -406,13 +456,19 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 	if (ret)
 		goto put_core;
 
-	ret = ufshcd_init(hba, hci, irq);
+	ufs->prep_nb.notifier_call = ufs_malibu_prep_pd_notify;
+	ret = dev_pm_genpd_add_notifier(ufs->prep_pd, &ufs->prep_nb);
 	if (ret)
 		goto device_off;
 
-	put_device(cpm);
+	ret = ufshcd_init(hba, hci, irq);
+	if (ret)
+		goto remove_notifier;
+
 	return 0;
 
+remove_notifier:
+	dev_pm_genpd_remove_notifier(ufs->prep_pd);
 device_off:
 	ufs_malibu_device_off(&ufs->device);
 put_core:
@@ -439,7 +495,9 @@ static void ufs_malibu_remove(struct platform_device *pdev)
 
 	ufs = ufshcd_get_variant(hba);
 	ufshcd_remove(hba);
+	dev_pm_genpd_remove_notifier(ufs->prep_pd);
 	ufs_malibu_power_down(ufs);
+	put_device(ufs->cpm);
 	platform_set_drvdata(pdev, NULL);
 }
 
@@ -447,6 +505,101 @@ static void ufs_malibu_shutdown(struct platform_device *pdev)
 {
 	ufs_malibu_remove(pdev);
 }
+
+static int ufs_malibu_suspend(struct device *dev)
+{
+	struct ufs_hba *hba = dev_get_drvdata(dev);
+	struct ufs_malibu *ufs = ufshcd_get_variant(hba);
+	int ret;
+
+	ret = ufshcd_system_suspend(dev);
+	if (ret)
+		return ret;
+
+	ret = reset_control_assert(ufs->phy.reset);
+	if (ret) {
+		ufshcd_system_resume(dev);
+		return ret;
+	}
+	ufs->phy.initialized = false;
+
+	ret = ufs_malibu_device_off(&ufs->device);
+	if (ret) {
+		ufshcd_system_resume(dev);
+		return ret;
+	}
+
+	ufs_malibu_phy_restore_refclk(&ufs->phy);
+	ufs->prep_resume_err = 0;
+	ufs->prep_prepared = false;
+	ufs->suspended = true;
+	return 0;
+}
+
+static int ufs_malibu_resume(struct device *dev)
+{
+	struct ufs_hba *hba = dev_get_drvdata(dev);
+	struct ufs_malibu *ufs = ufshcd_get_variant(hba);
+	int ret;
+
+	if (!ufs->suspended)
+		return ufshcd_system_resume(dev);
+
+	if (ufs->clks_suspended) {
+		ret = clk_prepare_enable(ufs->deep_h8);
+		if (ret)
+			return ret;
+		ret = clk_prepare_enable(ufs->core_clk);
+		if (ret) {
+			clk_disable_unprepare(ufs->deep_h8);
+			return ret;
+		}
+		ufs->clks_suspended = false;
+	}
+
+	if (ufs->prep_resume_err)
+		return ufs->prep_resume_err;
+	if (!ufs->prep_prepared) {
+		ret = ufs_malibu_phy_prepare(&ufs->phy);
+		if (ret)
+			return ret;
+	}
+
+	ret = malibu_cpm_ufs_decouple_enable(ufs->cpm);
+	if (ret)
+		return ret;
+
+	ret = ufs_malibu_phy_post_power_on(&ufs->phy, 0);
+	if (ret)
+		return ret;
+
+	ret = ufs_malibu_device_init_gpios(&ufs->device);
+	if (ret)
+		goto restore_refclk;
+
+	ret = ufs_malibu_device_on(&ufs->device, ufs->phy.hs_lss);
+	if (ret)
+		goto restore_refclk;
+
+	ret = ufshcd_system_resume(dev);
+	if (ret)
+		goto device_off;
+
+	ufs->suspended = false;
+	return 0;
+
+device_off:
+	ufs_malibu_device_off(&ufs->device);
+restore_refclk:
+	ufs_malibu_phy_restore_refclk(&ufs->phy);
+	return ret;
+}
+
+static const struct dev_pm_ops ufs_malibu_pm_ops = {
+	SYSTEM_SLEEP_PM_OPS(ufs_malibu_suspend, ufs_malibu_resume)
+	.prepare = pm_sleep_ptr(ufshcd_suspend_prepare),
+	.complete = pm_sleep_ptr(ufshcd_resume_complete),
+};
 
 static const struct of_device_id ufs_malibu_of_match[] = {
 	{ .compatible = "google,malibu-ufshc" },
@@ -461,6 +614,7 @@ static struct platform_driver ufs_malibu_driver = {
 	.driver = {
 		.name = "ufs-malibu",
 		.of_match_table = ufs_malibu_of_match,
+		.pm = pm_sleep_ptr(&ufs_malibu_pm_ops),
 	},
 };
 module_platform_driver(ufs_malibu_driver);
