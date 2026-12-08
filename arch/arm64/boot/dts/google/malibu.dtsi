@@ -944,8 +944,14 @@
 		reg = <0x0 0x06480000 0x0 0x15000>;
 		gpio-controller;
 		#gpio-cells = <2>;
+		gpio-reserved-ranges = <7 8>;
 		interrupt-controller;
 		#interrupt-cells = <2>;
+		interrupts-extended = <&aoss_sgia4 6>, <&aoss_sgia4 5>,
+				      <&aoss_sgia4 4>, <&aoss_sgia4 2>,
+				      <&aoss_sgia4 1>, <&aoss_sgia4 3>,
+				      <&aoss_sgia4 0>;
+		google,irq-pad-mapping = <0 1 2 5 6 17 20>;
 		status = "disabled";
 	};
 
@@ -1038,8 +1044,14 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 		interrupts-extended = <&lsioe_sgia 0x14>;
+		clocks = <&cpm MALIBU_CPM_CLK_I2C0>, <&cpm MALIBU_CPM_CLK_I2C0_APB>;
+		clock-names = "ref", "pclk";
+		resets = <&cpm MALIBU_CPM_RST_I2C0>;
 		power-domains = <&cpm MALIBU_CPM_PD_LSIOE_CLI>;
 		clock-frequency = <400000>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&i2c0_default>;
+		pinctrl-1 = <&i2c0_sleep>;
 		i2c-sda-hold-time-ns = <5>;
 		status = "disabled";
 	};
