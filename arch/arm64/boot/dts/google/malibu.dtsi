@@ -567,6 +567,26 @@
 				output-disable;
 			};
 		};
+
+		ifpmic_int_default: ifpmic-int-default-pins {
+			int-cfg {
+				pins = "PAD96";
+				function = "gpio";
+				bias-pull-up;
+				input-enable;
+				output-disable;
+			};
+		};
+
+		ifpmic_alert_default: ifpmic-alert-default-pins {
+			alert-cfg {
+				pins = "PAD97";
+				function = "gpio";
+				bias-pull-up;
+				input-enable;
+				output-disable;
+			};
+		};
 	};
 
 	aoss_sgia4: interrupt-controller@e602020 {

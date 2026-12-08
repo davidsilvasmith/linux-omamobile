@@ -32,13 +32,21 @@
 		reg = <0x0 0x0f600000 0x0 0x11f000>,
 		      <0x0 0x0f790000 0x0 0xe004>;
 		reg-names = "dpu-fe-be", "dpu-gpcsr";
+		iommus = <&disp_smmu 0x8000>,
+			 <&disp_smmu 0x8001>,
+			 <&disp_smmu 0x8014>;
 		interrupt-parent = <&dpu_be_sgia>;
 		interrupts = <4>, <5>, <6>;
 		interrupt-names = "frame-start", "frame-done", "underrun";
-		power-domains = <&cpm MALIBU_CPM_PD_DPU_FE0>;
+		power-domains = <&cpm MALIBU_CPM_PD_DSI0>,
+				<&cpm MALIBU_CPM_PD_DSI1>,
+				<&cpm MALIBU_CPM_PD_DPU_FE0>,
+				<&cpm MALIBU_CPM_PD_DPU_FE1>;
 		clocks = <&cpm MALIBU_CPM_CLK_DISPLAY_BE>,
-			 <&cpm MALIBU_CPM_CLK_DISPLAY_FE0>;
-		clock-names = "be", "fe0";
+			 <&cpm MALIBU_CPM_CLK_DISPLAY_FE0>,
+			 <&cpm MALIBU_CPM_CLK_DISPLAY_FE1>,
+			 <&cpm MALIBU_CPM_CLK_DPU_CHNL>;
+		clock-names = "be", "fe0", "fe1", "chnl";
 		status = "disabled";
 
 		port {
@@ -46,6 +54,28 @@
 				remote-endpoint = <&dsi2h0_in>;
 			};
 		};
+	};
+
+	fabdisp_sgia: interrupt-controller@f371000 {
+		compatible = "google,malibu-pulse-sgia";
+		reg = <0x0 0x0f371000 0x0 0x20>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		#address-cells = <0>;
+		interrupts = <GIC_SPI 0xe8 IRQ_TYPE_LEVEL_HIGH 0>;
+		status = "disabled";
+	};
+
+	disp_smmu: iommu@f190000 {
+		compatible = "arm,smmu-v3";
+		reg = <0x0 0x0f190000 0x0 0x20000>;
+		#iommu-cells = <1>;
+		interrupts-extended = <&fabdisp_sgia 0x7>,
+				      <&fabdisp_sgia 0x9>,
+				      <&fabdisp_sgia 0xe>;
+		interrupt-names = "eventq", "gerror", "priq";
+		power-domains = <&cpm MALIBU_CPM_PD_DPU_WRAPPER>;
+		status = "disabled";
 	};
 
 	dsi0_pllref: clock-dsi0-pllref {
@@ -128,7 +158,7 @@
 		reg-names = "cdphy-tx", "u1-apb-regbank";
 		clocks = <&dsi0_pllref>;
 		clock-names = "pllref";
-		power-domains = <&cpm MALIBU_CPM_PD_DSI0>;
+		power-domains = <&cpm MALIBU_CPM_PD_DSI1>;
 		#phy-cells = <1>;
 		is_cphy = <0>;
 		status = "disabled";
@@ -139,7 +169,7 @@
 		reg = <0x0 0x0f7f8000 0x0 0x800>;
 		phys = <&dsi1_phy 0>;
 		phy-names = "dphy";
-		power-domains = <&cpm MALIBU_CPM_PD_DSI0>;
+		power-domains = <&cpm MALIBU_CPM_PD_DSI1>;
 		#address-cells = <1>;
 		#size-cells = <0>;
 		lanes = <4>;
