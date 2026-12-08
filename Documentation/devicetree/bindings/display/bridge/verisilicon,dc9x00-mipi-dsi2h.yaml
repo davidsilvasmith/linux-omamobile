@@ -63,6 +63,11 @@ properties:
     $ref: /schemas/types.yaml#/definitions/uint32
     enum: [0, 1]
 
+  clk_type:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    enum: [0, 1]
+    description: Select continuous (0) or non-continuous (1) DSI PHY clock mode.
+
   datarate:
     $ref: /schemas/types.yaml#/definitions/uint32
     description: Target per-lane data rate in Mbps.
@@ -81,6 +86,14 @@ properties:
 
   lptx_clk:
     $ref: /schemas/types.yaml#/definitions/uint32
+
+  lp2hs_time:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Manual LP-to-HS transition timing value for DSI2H_PHY_LP2HS_MAN_CFG.
+
+  hs2lp_time:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Manual HS-to-LP transition timing value for DSI2H_PHY_HS2LP_MAN_CFG.
 
   hs_en:
     $ref: /schemas/types.yaml#/definitions/uint32-array
@@ -130,12 +143,17 @@ examples:
   - |
     #include <dt-bindings/clock/google,malibu-cpm-io.h>
 
-    dsi@f7d8000 {
-        compatible = "verisilicon,dc9x00-mipi-dsi2h";
-        reg = <0x0 0x0f7d8000 0x0 0x800>;
-        phys = <&dsi0_phy 0>;
-        phy-names = "dphy";
-        power-domains = <&cpm MALIBU_CPM_PD_DSI0>;
-        #address-cells = <1>;
-        #size-cells = <0>;
+    soc {
+        #address-cells = <2>;
+        #size-cells = <2>;
+
+        dsi@f7d8000 {
+            compatible = "verisilicon,dc9x00-mipi-dsi2h";
+            reg = <0x0 0x0f7d8000 0x0 0x800>;
+            phys = <&dsi0_phy 0>;
+            phy-names = "dphy";
+            power-domains = <&cpm MALIBU_CPM_PD_DSI0>;
+            #address-cells = <1>;
+            #size-cells = <0>;
+        };
     };
