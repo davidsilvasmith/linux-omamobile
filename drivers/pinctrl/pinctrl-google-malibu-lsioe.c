@@ -26,8 +26,12 @@
 #define MALIBU_LSIOE_TX_VALUE		BIT(2)
 #define MALIBU_LSIOE_TX_OUTPUT		BIT(3)
 
+#define MALIBU_LSIOE_I2C0_SCL		0
+#define MALIBU_LSIOE_I2C0_SDA		1
 #define MALIBU_LSIOE_SCL		25
 #define MALIBU_LSIOE_SDA		26
+#define MALIBU_LSIOE_I2C0_SCL_NAME	"XLSIOE_I23C5_SCL"
+#define MALIBU_LSIOE_I2C0_SDA_NAME	"XLSIOE_I23C5_SDA"
 #define MALIBU_LSIOE_SCL_NAME		"XLSIOE_I23C8_SCL"
 #define MALIBU_LSIOE_SDA_NAME		"XLSIOE_I23C8_SDA"
 #define MALIBU_LSIOE_CSR_AUTOSUSPEND_MS	200
@@ -44,16 +48,22 @@ struct malibu_lsioe {
 };
 
 static const struct pinctrl_pin_desc malibu_lsioe_pins[] = {
+	PINCTRL_PIN(MALIBU_LSIOE_I2C0_SCL, MALIBU_LSIOE_I2C0_SCL_NAME),
+	PINCTRL_PIN(MALIBU_LSIOE_I2C0_SDA, MALIBU_LSIOE_I2C0_SDA_NAME),
 	PINCTRL_PIN(MALIBU_LSIOE_SCL, MALIBU_LSIOE_SCL_NAME),
 	PINCTRL_PIN(MALIBU_LSIOE_SDA, MALIBU_LSIOE_SDA_NAME),
 };
 
 static const unsigned int malibu_lsioe_pad_ids[] = {
+	MALIBU_LSIOE_I2C0_SCL,
+	MALIBU_LSIOE_I2C0_SDA,
 	MALIBU_LSIOE_SCL,
 	MALIBU_LSIOE_SDA,
 };
 
 static const char * const malibu_lsioe_groups[] = {
+	MALIBU_LSIOE_I2C0_SCL_NAME,
+	MALIBU_LSIOE_I2C0_SDA_NAME,
 	MALIBU_LSIOE_SCL_NAME,
 	MALIBU_LSIOE_SDA_NAME,
 };
@@ -167,7 +177,8 @@ static int malibu_lsioe_pinconf_set(struct pinctrl_dev *pctldev, unsigned int pi
 	u32 tx;
 	int ret;
 
-	if (pin != MALIBU_LSIOE_SCL && pin != MALIBU_LSIOE_SDA)
+	if (pin != MALIBU_LSIOE_I2C0_SCL && pin != MALIBU_LSIOE_I2C0_SDA &&
+	    pin != MALIBU_LSIOE_SCL && pin != MALIBU_LSIOE_SDA)
 		return -EINVAL;
 	for (i = 0; i < num_configs; i++) {
 		u32 arg = pinconf_to_config_argument(configs[i]);
