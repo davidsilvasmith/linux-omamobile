@@ -4,8 +4,8 @@
  *
  * Matches google,da9188-rtc populated under google,malibu-cpm-io in
  * malibu.dtsi, or behind a parent MFD/SPMI regmap when available.
- * Hardware register offsets and CPM RTC mailbox opcodes remain gated
- * until live Slot-B verification.
+ * CPM RTC mailbox operations use destination 0x0a service 2 with a
+ * 2020-01-01 hardware epoch; direct MFD/SPMI regmap offsets remain gated.
  */
 
 #include <linux/device.h>
@@ -17,6 +17,8 @@
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/rtc.h>
+
+#define DA9188_RTC_EPOCH_2020	1577836800ULL
 
 struct da9188_rtc {
 	struct device *dev;
@@ -121,7 +123,7 @@ static int da9188_rtc_probe(struct platform_device *pdev)
 				     "failed to allocate RTC device\n");
 
 	priv->rtc->ops = &da9188_rtc_ops;
-	priv->rtc->range_min = 0;
+	priv->rtc->range_min = DA9188_RTC_EPOCH_2020;
 	priv->rtc->range_max = U32_MAX;
 
 	device_init_wakeup(dev, of_property_read_bool(dev->of_node,
