@@ -576,6 +576,32 @@ static void malibu_pinctrl_irq_ack(struct irq_data *data)
 	raw_spin_unlock_irqrestore(&pctl->lock, flags);
 }
 
+static int malibu_pinctrl_irq_reqres(struct irq_data *data)
+{
+	struct gpio_chip *gc = irq_data_get_irq_chip_data(data);
+	struct malibu_pinctrl *pctl = gpiochip_get_data(gc);
+	int ret;
+
+	ret = malibu_pinctrl_pm_get(pctl);
+	if (ret < 0)
+		return ret;
+
+	ret = gpiochip_irq_reqres(data);
+	if (ret)
+		malibu_pinctrl_pm_put(pctl);
+
+	return ret;
+}
+
+static void malibu_pinctrl_irq_relres(struct irq_data *data)
+{
+	struct gpio_chip *gc = irq_data_get_irq_chip_data(data);
+	struct malibu_pinctrl *pctl = gpiochip_get_data(gc);
+
+	gpiochip_irq_relres(data);
+	malibu_pinctrl_pm_put(pctl);
+}
+
 static const struct irq_chip malibu_pinctrl_irqchip = {
 	.name = "malibu-pinctrl",
 	.irq_ack = malibu_pinctrl_irq_ack,
@@ -584,9 +610,10 @@ static const struct irq_chip malibu_pinctrl_irqchip = {
 	.irq_mask = malibu_pinctrl_irq_mask,
 	.irq_unmask = malibu_pinctrl_irq_unmask,
 	.irq_set_type = malibu_pinctrl_irq_set_type,
+	.irq_request_resources = malibu_pinctrl_irq_reqres,
+	.irq_release_resources = malibu_pinctrl_irq_relres,
 	.flags = IRQCHIP_IMMUTABLE | IRQCHIP_MASK_ON_SUSPEND |
 		 IRQCHIP_SKIP_SET_WAKE,
-	GPIOCHIP_IRQ_RESOURCE_HELPERS,
 };
 
 static void malibu_pinctrl_dispatch_pin(struct malibu_pinctrl *pctl,
