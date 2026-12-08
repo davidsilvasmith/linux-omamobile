@@ -834,6 +834,13 @@ static int dw8250_runtime_resume(struct device *dev)
 		return ret;
 	}
 
+	ret = reset_control_deassert(data->rst);
+	if (ret) {
+		clk_disable_unprepare(data->clk);
+		clk_disable_unprepare(data->pclk);
+		return ret;
+	}
+
 	return 0;
 }
 
