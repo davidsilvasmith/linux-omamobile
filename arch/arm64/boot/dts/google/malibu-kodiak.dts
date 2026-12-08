@@ -44,6 +44,7 @@
 		reg = <0x0 0x3bce0000 0x0 0x44000>;
 		gpio-controller;
 		#gpio-cells = <2>;
+		gpio-reserved-ranges = <0x33 1>;
 		interrupt-controller;
 		#interrupt-cells = <2>;
 		status = "disabled";
@@ -204,28 +205,25 @@
 	amplifier@34 {
 		compatible = "awinic,aw88083";
 		reg = <0x34 0x0 (I2C_FM | I2C_NO_FILTER_LOW_FREQUENCY)>;
+		reset-gpios = <&da9188_gpio 0x0e GPIO_ACTIVE_HIGH>;
 		#sound-dai-cells = <0>;
 		awinic,audio-channel = <0>;
 		status = "disabled";
 	};
 
 	amplifier@48 {
-		compatible = "ti,tas25xx";
+		compatible = "ti,tas2572", "ti,tas2781";
 		reg = <0x48 0x0 (I2C_FM | I2C_NO_FILTER_LOW_FREQUENCY)>;
 		interrupts-extended = <&aoss_alert_gpio 0x41 IRQ_TYPE_LEVEL_LOW>;
-		reset-gpios = <&lsios_pinctrl 0x2d GPIO_ACTIVE_LOW>;
+		reset-gpios = <&lsios_pinctrl 0x2d GPIO_ACTIVE_HIGH>;
 		#sound-dai-cells = <0>;
-		ti,max-channels = <2>;
-		ti,channel-0 = <0x48>;
-		ti,channel-1 = <0x49>;
 		status = "disabled";
 	};
 
 	amplifier@49 {
-		compatible = "ti,tas25xx";
+		compatible = "ti,tas2572", "ti,tas2781";
 		reg = <0x49 0x0 (I2C_FM | I2C_NO_FILTER_LOW_FREQUENCY)>;
 		#sound-dai-cells = <0>;
-		ti,max-channels = <0>;
 		status = "disabled";
 	};
 };
