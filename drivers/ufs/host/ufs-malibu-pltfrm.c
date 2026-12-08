@@ -356,7 +356,8 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 	ufs->hba = hba;
 	hba->vops = &ufs_malibu_vops;
 	hba->lanes_per_direction = 2;
-	hba->quirks |= UFSHCD_QUIRK_READ_ONLY_REF_CLK;
+	hba->quirks |= UFSHCD_QUIRK_READ_ONLY_REF_CLK |
+		       UFSHCD_QUIRK_BROKEN_AUTO_HIBERN8;
 	if (read_only) {
 		hba->quirks |= UFSHCD_QUIRK_READ_ONLY;
 		dev_info(dev, "enforcing read-only UFS host guard (ro=1)\n");
@@ -391,7 +392,8 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 		goto put_prep;
 	ret = ufs_malibu_phy_wait_power(&ufs->phy);
 	if (ret)
-		goto put_core;
+		/* Leave clocks/PDs untouched if PHY power wait failed to avoid wedging CPM. */
+		goto put_cpm;
 	ret = ufs_malibu_check_idle(hci);
 	if (ret)
 		goto put_core;

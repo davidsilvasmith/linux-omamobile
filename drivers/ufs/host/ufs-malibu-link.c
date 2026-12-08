@@ -39,6 +39,18 @@ static int ufs_malibu_link_startup_notify(struct ufs_hba *hba,
 	return ufshcd_dme_set(hba, UIC_ARG_MIB(MALIBU_MPHY_CFG_UPDATE), 1);
 }
 
+static int ufs_malibu_negotiate_pwr_mode(struct ufs_hba *hba,
+					 const struct ufs_pa_layer_attr *desired_pwr_mode,
+					 struct ufs_pa_layer_attr *final_params)
+{
+	/*
+	 * Stay on the initial PWM-G1 link state until Malibu HS-Gear TX/RX EQ
+	 * and PMC link training sequences are calibrated for Slot-B bring-up.
+	 */
+	*final_params = hba->pwr_info;
+	return 0;
+}
+
 static int ufs_malibu_set_dma_mask(struct ufs_hba *hba)
 {
 	if (!(hba->capabilities & MASK_64_ADDRESSING_SUPPORT))
@@ -51,5 +63,6 @@ const struct ufs_hba_variant_ops ufs_malibu_vops = {
 	.name = "malibu",
 	.set_dma_mask = ufs_malibu_set_dma_mask,
 	.prepare_link_startup = ufs_malibu_prepare_link_startup,
+	.negotiate_pwr_mode = ufs_malibu_negotiate_pwr_mode,
 	.link_startup_notify = ufs_malibu_link_startup_notify,
 };
