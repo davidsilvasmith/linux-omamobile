@@ -21,6 +21,7 @@
 		gpio-controller;
 		#gpio-cells = <2>;
 		gpio-ranges = <&hsios_ufs_gpio 0 0 13>;
+		gpio-reserved-ranges = <12 1>;
 		power-domains = <&cpm MALIBU_CPM_PD_HSIOS>;
 		power-domain-names = "csr";
 		status = "disabled";
