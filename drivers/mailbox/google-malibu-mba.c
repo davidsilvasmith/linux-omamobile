@@ -218,7 +218,8 @@ static int malibu_mba_probe(struct platform_device *pdev)
 		dev_info(dev, "mailbox probe acknowledged IRQ status %#x\n", pending);
 	}
 
-	ret = devm_request_irq(dev, mba->irq, malibu_mba_irq, IRQF_NO_AUTOEN, dev_name(dev), mba);
+	ret = devm_request_irq(dev, mba->irq, malibu_mba_irq,
+			       IRQF_NO_AUTOEN | IRQF_NO_SUSPEND, dev_name(dev), mba);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to request mailbox IRQ\n");
 
