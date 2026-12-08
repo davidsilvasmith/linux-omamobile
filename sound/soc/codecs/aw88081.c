@@ -8,7 +8,9 @@
 //
 
 #include <linux/cleanup.h>
+#include <linux/delay.h>
 #include <linux/firmware.h>
+#include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/regmap.h>
 #include <sound/soc.h>
@@ -25,6 +27,7 @@ struct aw88081 {
 	struct mutex lock;
 	struct delayed_work start_work;
 	struct regmap *regmap;
+	struct gpio_desc *reset_gpio;
 	struct aw_container *aw_cfg;
 	enum aw8808x_type devtype;
 	bool phase_sync;
@@ -1277,6 +1280,17 @@ static int aw88081_i2c_probe(struct i2c_client *i2c)
 	if (IS_ERR(aw88081->regmap))
 		return dev_err_probe(&i2c->dev, PTR_ERR(aw88081->regmap),
 						"failed to init regmap\n");
+
+	aw88081->reset_gpio = devm_gpiod_get_optional(&i2c->dev, "reset",
+						      GPIOD_OUT_LOW);
+	if (IS_ERR(aw88081->reset_gpio))
+		return dev_err_probe(&i2c->dev, PTR_ERR(aw88081->reset_gpio),
+				     "failed to get reset GPIO\n");
+	if (aw88081->reset_gpio) {
+		usleep_range(1000, 1500);
+		gpiod_set_value_cansleep(aw88081->reset_gpio, 1);
+		usleep_range(2000, 2500);
+	}
 
 	/* aw pa init */
 	ret = aw88081_init(aw88081, i2c, aw88081->regmap);
