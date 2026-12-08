@@ -5,20 +5,54 @@
 
 #include <asm/byteorder.h>
 #include <linux/bits.h>
+#include <linux/device.h>
 #include <linux/err.h>
+#include <linux/kstrtox.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/notifier.h>
+#include <linux/panic_notifier.h>
+#include <linux/property.h>
 #include <linux/reboot-mode.h>
 #include <linux/spmi.h>
+#include <linux/sysfs.h>
 
 #define MAX77779_SP_PAGE_REG		0x70
 #define MAX77779_SP_DATA_REG		0x80
 #define MAX77779_SP_RSBM_VALID		BIT(31)
+#define MAX77779_RSBM_BOOTLOADER	0xfc
+
+static bool prearm_bootloader = true;
+module_param(prearm_bootloader, bool, 0444);
+MODULE_PARM_DESC(prearm_bootloader,
+		 "Pre-arm bootloader reboot mode on probe for watchdog/panic recovery");
 
 struct max77779_reboot_mode {
 	struct spmi_device *sdev;
 	struct reboot_mode_driver reboot;
+	struct notifier_block panic_nb;
+	u32 panic_magic;
 };
+
+static int max77779_reboot_mode_read(struct max77779_reboot_mode *priv, u32 *val)
+{
+	static const u8 page_zero[2] = { 0x00, 0x00 };
+	__le32 rsbm_val;
+	int ret;
+
+	ret = spmi_ext_register_write(priv->sdev, MAX77779_SP_PAGE_REG,
+				      page_zero, sizeof(page_zero));
+	if (ret)
+		return ret;
+
+	ret = spmi_ext_register_read(priv->sdev, MAX77779_SP_DATA_REG,
+				     (u8 *)&rsbm_val, sizeof(rsbm_val));
+	if (ret)
+		return ret;
+
+	*val = le32_to_cpu(rsbm_val);
+	return 0;
+}
 
 static int max77779_reboot_mode_write(struct reboot_mode_driver *reboot,
 				      unsigned int magic)
@@ -46,6 +80,63 @@ static int max77779_reboot_mode_write(struct reboot_mode_driver *reboot,
 	return ret;
 }
 
+static int max77779_reboot_mode_panic(struct notifier_block *nb,
+				      unsigned long action, void *data)
+{
+	struct max77779_reboot_mode *priv =
+		container_of(nb, struct max77779_reboot_mode, panic_nb);
+
+	max77779_reboot_mode_write(&priv->reboot, priv->panic_magic);
+	return NOTIFY_DONE;
+}
+
+static void max77779_reboot_mode_unreg_panic(void *data)
+{
+	struct max77779_reboot_mode *priv = data;
+
+	atomic_notifier_chain_unregister(&panic_notifier_list, &priv->panic_nb);
+}
+
+static ssize_t rsbm_raw_show(struct device *dev, struct device_attribute *attr,
+			     char *buf)
+{
+	struct max77779_reboot_mode *priv = dev_get_drvdata(dev);
+	u32 val;
+	int ret;
+
+	ret = max77779_reboot_mode_read(priv, &val);
+	if (ret)
+		return ret;
+
+	return sysfs_emit(buf, "0x%08x\n", val);
+}
+
+static ssize_t rsbm_raw_store(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	struct max77779_reboot_mode *priv = dev_get_drvdata(dev);
+	u32 val;
+	int ret;
+
+	ret = kstrtou32(buf, 0, &val);
+	if (ret)
+		return ret;
+
+	ret = max77779_reboot_mode_write(&priv->reboot,
+					 val & ~MAX77779_SP_RSBM_VALID);
+	return ret ? ret : count;
+}
+static DEVICE_ATTR_RW(rsbm_raw);
+
+static struct attribute *max77779_reboot_mode_attrs[] = {
+	&dev_attr_rsbm_raw.attr,
+	NULL,
+};
+
+static const struct attribute_group max77779_reboot_mode_group = {
+	.attrs = max77779_reboot_mode_attrs,
+};
+
 static int max77779_reboot_mode_probe(struct spmi_device *sdev)
 {
 	struct max77779_reboot_mode *priv;
@@ -65,6 +156,30 @@ static int max77779_reboot_mode_probe(struct spmi_device *sdev)
 	priv->sdev = sdev;
 	priv->reboot.dev = &sdev->dev;
 	priv->reboot.write = max77779_reboot_mode_write;
+	priv->panic_magic = MAX77779_RSBM_BOOTLOADER;
+	device_property_read_u32(&sdev->dev, "mode-bootloader",
+				 &priv->panic_magic);
+	spmi_device_set_drvdata(sdev, priv);
+
+	ret = devm_device_add_group(&sdev->dev, &max77779_reboot_mode_group);
+	if (ret)
+		return ret;
+
+	priv->panic_nb.notifier_call = max77779_reboot_mode_panic;
+	atomic_notifier_chain_register(&panic_notifier_list, &priv->panic_nb);
+	ret = devm_add_action_or_reset(&sdev->dev,
+				       max77779_reboot_mode_unreg_panic, priv);
+	if (ret)
+		return ret;
+
+	if (prearm_bootloader) {
+		ret = max77779_reboot_mode_write(&priv->reboot,
+						 priv->panic_magic);
+		if (ret)
+			dev_warn(&sdev->dev,
+				 "failed to pre-arm bootloader mode: %d\n",
+				 ret);
+	}
 
 	return devm_reboot_mode_register(&sdev->dev, &priv->reboot);
 }
