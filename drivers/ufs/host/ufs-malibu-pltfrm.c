@@ -442,7 +442,7 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 		goto put_prep;
 	ret = ufs_malibu_phy_wait_power(&ufs->phy);
 	if (ret)
-		goto put_core;
+		goto put_cpm;
 	ret = ufs_malibu_check_idle(hci);
 	if (ret)
 		goto put_core;
@@ -465,6 +465,11 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 	if (ret)
 		goto remove_notifier;
 
+	/*
+	 * ufshcd_init() initializes hba->spm_lvl from defaults; override it
+	 * afterward so s2idle power-collapse uses full link power-down/restore.
+	 */
+	hba->spm_lvl = UFS_PM_LVL_5;
 	return 0;
 
 remove_notifier:

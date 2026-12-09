@@ -59,20 +59,8 @@ static int ufs_malibu_set_dma_mask(struct ufs_hba *hba)
 	return dma_set_mask_and_coherent(hba->dev, DMA_BIT_MASK(MALIBU_UFS_DMA_BITS));
 }
 
-static int ufs_malibu_init(struct ufs_hba *hba)
-{
-	/*
-	 * HsioSUfs.v and HsioSUfsPrep.v power-collapse across s2idle, so
-	 * system sleep must power down the link (UFS_PM_LVL_5) and run full
-	 * host/link restore on resume.
-	 */
-	hba->spm_lvl = UFS_PM_LVL_5;
-	return 0;
-}
-
 const struct ufs_hba_variant_ops ufs_malibu_vops = {
 	.name = "malibu",
-	.init = ufs_malibu_init,
 	.set_dma_mask = ufs_malibu_set_dma_mask,
 	.prepare_link_startup = ufs_malibu_prepare_link_startup,
 	.negotiate_pwr_mode = ufs_malibu_negotiate_pwr_mode,
