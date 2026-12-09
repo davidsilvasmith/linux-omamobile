@@ -93,7 +93,7 @@
 #define MALIBU_MBFS_READ			0x70000000
 #define MALIBU_MBFS_WRITE		0x80000000
 #define MALIBU_MBFS_NAME_SIZE		16
-#define MALIBU_MBFS_DOMAIN_COUNT	(MALIBU_CPM_PD_PCIE_TOP + 1)
+#define MALIBU_MBFS_DOMAIN_COUNT	(MALIBU_CPM_PD_AURDSP + 1)
 #define MALIBU_MBFS_NO_PARENT		-1
 #define MALIBU_MBFS_DISPLAY_WRAPPER_ID	0x08
 #define MALIBU_MBFS_DISPLAY_BE_ID	0x200
@@ -1699,6 +1699,9 @@ static int malibu_cpm_register_domains(struct malibu_cpm *cpm)
 		},
 		[MALIBU_CPM_PD_PCIE_CTRL1] = {
 			"PcieCtrl1.v", 0x251, MALIBU_CPM_PD_PCIE_TOP, .lazy = true,
+		},
+		[MALIBU_CPM_PD_AURDSP] = {
+			"aurdsp.v", 0x03, MALIBU_MBFS_NO_PARENT, .lazy = true,
 		},
 	};
 	struct device *dev = cpm->dev;
