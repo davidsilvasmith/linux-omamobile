@@ -56,6 +56,7 @@
 #include <drm/drm_modeset_helper.h>
 #include <drm/drm_modeset_helper_vtables.h>
 #include <drm/drm_of.h>
+#include <drm/drm_panel.h>
 #include <drm/drm_plane.h>
 #include <drm/drm_print.h>
 #include <drm/drm_probe_helper.h>
@@ -1507,6 +1508,31 @@ static int dc9x00_kms_init(struct malibu_dc9x00 *dc)
 		if (ret)
 			return ret;
 		dc->has_bridge = true;
+
+		/*
+		 * Order device_shutdown() so display tears down the panel
+		 * while its DSI bridge, panel, and I2C regulator are still up.
+		 */
+		drm_for_each_bridge_in_chain(&dc->encoder, b) {
+			if (!b->of_node)
+				continue;
+			if (drm_bridge_is_panel(b)) {
+				struct drm_panel *panel = of_drm_find_panel(b->of_node);
+
+				if (!IS_ERR(panel) && panel->dev)
+					device_link_add(dc->dev, panel->dev,
+							DL_FLAG_AUTOREMOVE_CONSUMER);
+			} else {
+				struct platform_device *bpdev =
+					of_find_device_by_node(b->of_node);
+
+				if (bpdev) {
+					device_link_add(dc->dev, &bpdev->dev,
+							DL_FLAG_AUTOREMOVE_CONSUMER);
+					put_device(&bpdev->dev);
+				}
+			}
+		}
 	}
 
 	ret = drm_vblank_init(drm, 1);
