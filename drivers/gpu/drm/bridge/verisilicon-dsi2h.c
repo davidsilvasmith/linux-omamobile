@@ -844,7 +844,11 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 	regmap_field_update_bits_base(dsi2h->fld_pwr_up, 1, 0,
 				      NULL, false, false);
 	regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET, 0);
-	usleep_range(10, 20);
+	regmap_write(dsi2h->regmap, DSI2H_CRI_LAUNCH, 0);
+	regmap_write(dsi2h->regmap, DSI2H_MODE_CTRL, 0);
+	usleep_range(50, 100);
+	regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET,
+		     DSI2H_SYS_RSTN | DSI2H_PHY_RSTN | DSI2H_IPI_RSTN);
 	dw_mipi_dsi2h_program_timings(dsi2h);
 
 	ret = dw_mipi_dsi2h_prepare_phy(dsi2h);
@@ -852,11 +856,6 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 		dev_err(dsi2h->dev, "CD-PHY configuration failed: %d\n", ret);
 		goto err_clks;
 	}
-
-	regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET,
-		     DSI2H_SYS_RSTN | DSI2H_PHY_RSTN | DSI2H_IPI_RSTN);
-	regmap_field_update_bits_base(dsi2h->fld_pwr_up, 1, 1,
-				      NULL, false, false);
 
 	if (dsi2h->phy) {
 		ret = phy_power_on(dsi2h->phy);
@@ -869,6 +868,10 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 		}
 		dsi2h->phy_powered = true;
 	}
+
+	regmap_field_update_bits_base(dsi2h->fld_pwr_up, 1, 1,
+				      NULL, false, false);
+	usleep_range(10, 20);
 
 	if ((dsi2h->mode_flags & MIPI_DSI_MODE_VIDEO) &&
 	    dsi2h->cfg.auto_calc_en)
@@ -942,6 +945,7 @@ static void dw_mipi_dsi2h_bridge_post_atomic_disable(struct drm_bridge *bridge,
 		 dsi2h->handoff_active, dsi2h->phy_powered);
 
 	if (!dsi2h->handoff_active) {
+		regmap_write(dsi2h->regmap, DSI2H_IPI_PIX_PKT_CFG, 0);
 		ret = regmap_read_poll_timeout(dsi2h->regmap, DSI2H_CORE_STATUS,
 					       sts,
 					       !(sts & (DSI2H_CORE_BUSY |
@@ -962,6 +966,12 @@ static void dw_mipi_dsi2h_bridge_post_atomic_disable(struct drm_bridge *bridge,
 		regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET, 0);
 		regmap_field_update_bits_base(dsi2h->fld_pwr_up, 1, 0,
 					      NULL, false, false);
+		/*
+		 * Always clear MODE_CTRL and CRI_LAUNCH while held in reset so
+		 * re-enable starts from op-mode 0 before phy_power_on().
+		 */
+		regmap_write(dsi2h->regmap, DSI2H_CRI_LAUNCH, 0);
+		regmap_write(dsi2h->regmap, DSI2H_MODE_CTRL, 0);
 	}
 
 	if (dsi2h->phy_powered) {

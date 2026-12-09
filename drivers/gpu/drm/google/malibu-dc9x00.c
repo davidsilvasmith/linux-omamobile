@@ -1629,14 +1629,25 @@ static const struct dev_pm_ops malibu_dc9x00_pm_ops = {
 		       malibu_dc9x00_runtime_resume, NULL)
 };
 
+/*
+ * In stage=2 KMS, dsi2h0 and dsi0_phy manage MALIBU_CPM_PD_DSI0 (pd[0]) across
+ * modesets so DpuDsi0.v can collapse between post_atomic_disable and re-enable.
+ */
+static unsigned int malibu_dc9x00_pd_start(const struct malibu_dc9x00 *dc)
+{
+	return (stage == DC9X00_STAGE_KMS && dc->pd_list &&
+		dc->pd_list->num_pds > 1) ? 1 : 0;
+}
+
 static void malibu_dc9x00_pd_put(void *data)
 {
 	struct malibu_dc9x00 *dc = data;
+	unsigned int start = malibu_dc9x00_pd_start(dc);
 	int i;
 
 	if (!dc->pd_list)
 		return;
-	for (i = (int)dc->num_pds_active - 1; i >= 0; i--)
+	for (i = (int)dc->num_pds_active - 1; i >= (int)start; i--)
 		pm_runtime_put_sync_suspend(dc->pd_list->pd_devs[i]);
 	for (i = dc->pd_list->num_pds - 1; i >= 0; i--)
 		dev_pm_domain_detach(dc->pd_list->pd_devs[i], true);
@@ -1721,7 +1732,7 @@ static int malibu_dc9x00_probe(struct platform_device *pdev)
 		ret = devm_add_action_or_reset(dev, malibu_dc9x00_pd_put, dc);
 		if (ret)
 			return ret;
-		for (i = 0; i < dc->pd_list->num_pds; i++) {
+		for (i = malibu_dc9x00_pd_start(dc); i < dc->pd_list->num_pds; i++) {
 			ret = pm_runtime_resume_and_get(dc->pd_list->pd_devs[i]);
 			if (ret < 0)
 				return ret;

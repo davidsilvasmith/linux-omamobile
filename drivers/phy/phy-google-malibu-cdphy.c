@@ -493,9 +493,18 @@ static void dw_cdphy_turndisable_ovr(struct dw_mipi_cdphy *cdphy, bool en)
 
 static void dw_cdphy_clear_overrides(struct dw_mipi_cdphy *cdphy)
 {
+	unsigned int lane;
+
 	dw_cdphy_lptx_din_ovr_en(cdphy, false);
 	dw_cdphy_lptx_en_pon_ovr(cdphy, false);
 	dw_cdphy_turndisable_ovr(cdphy, false);
+	dw_cdphy_lptx_din_ovr_val(cdphy, false, false);
+	for (lane = 0; lane < CDPHY_AFE_LANES; lane++) {
+		if (lane != CDPHY_AFE_CLK_LANE_IDX)
+			regmap_update_bits(cdphy->tx_regmap,
+					   CDPHY_TX_AFE_LANE_TURN(lane),
+					   CDPHY_LPTX_EN_PON_VAL_MASK, 0);
+	}
 }
 
 static void dw_cdphy_init_tx_common(struct dw_mipi_cdphy *cdphy)
@@ -930,6 +939,10 @@ static int dw_dphy_power_off_g301(struct phy *phy)
 		return -EINVAL;
 
 	guard(mutex)(&cdphy->lock);
+
+	dw_cdphy_set_forcetxstop(cdphy, true);
+	regmap_update_bits(cdphy->apb_regmap, CDPHY_APB_PLL_CFG0,
+			   CDPHY_APB_PLL_CLKSEL_MASK, 0);
 
 	ret = regmap_update_bits(cdphy->apb_regmap, CDPHY_APB_PHY_CTRL0,
 				 CDPHY_APB_PHY_RST_N | CDPHY_APB_SHUTDOWN_N, 0);
