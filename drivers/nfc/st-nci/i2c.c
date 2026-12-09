@@ -65,17 +65,17 @@ static int st_nci_i2c_enable(void *phy_id)
 
 	if (phy->raw) {
 		/* Two pulses take the controller out of quick boot mode. */
-		gpiod_set_value(phy->gpiod_reset, 0);
+		gpiod_set_value_cansleep(phy->gpiod_reset, 0);
 		msleep(20);
-		gpiod_set_value(phy->gpiod_reset, 1);
+		gpiod_set_value_cansleep(phy->gpiod_reset, 1);
 		usleep_range(10000, 11000);
 	}
-	gpiod_set_value(phy->gpiod_reset, 0);
+	gpiod_set_value_cansleep(phy->gpiod_reset, 0);
 	if (phy->raw)
 		msleep(20);
 	else
 		usleep_range(10000, 15000);
-	gpiod_set_value(phy->gpiod_reset, 1);
+	gpiod_set_value_cansleep(phy->gpiod_reset, 1);
 	usleep_range(80000, 85000);
 	dev_dbg(&phy->i2c_dev->dev, "reset released%s\n",
 		phy->raw ? " (double pulse)" : "");
