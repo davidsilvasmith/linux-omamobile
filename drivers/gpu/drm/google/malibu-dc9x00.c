@@ -122,7 +122,6 @@
 #define DC9X00_BE_EN0_DISP0_VBLANK	(BIT(25) | BIT(26))
 #define DC9X00_BE_EN0_COLD		(DC9X00_BE_EN0_DISP0_FS | \
 					 DC9X00_BE_EN0_DISP0_FD | \
-					 DC9X00_BE_EN0_DISP0_UR | \
 					 DC9X00_BE_EN0_DISP0_VBLANK)
 #define DC9X00_BE_INTR_STS0		0x80008
 #define DC9X00_BE_STS0_DISP0_FS		BIT(0)
@@ -167,8 +166,8 @@
 /* Output controller 0 */
 #define DC9X00_DISP0_OUTPUT_START	0xb6000
 #define DC9X00_DISP0_SW_SOF_TRIGGER	0xb6004
-#define DC9X00_DISP0_CMD_VFP		0xb6008
-#define DC9X00_DISP0_CMD_VFP_TE_EN	BIT(1)
+#define DC9X00_DISP0_PANEL_CFG		0xb6008
+#define DC9X00_DISP0_PANEL_CFG_TE_EN	BIT(1)
 #define DC9X00_DISP0_TE_POL		0xb6014
 #define DC9X00_DISP0_TE_POL_MASK	GENMASK(1, 0)
 #define DC9X00_DISP0_TE_MODE		0xb6018
@@ -192,8 +191,6 @@
 #define DC9X00_DISP0_URGENT_TH1		0xb6080
 #define DC9X00_DISP0_TE_WINDOW		0xb6094
 #define DC9X00_DISP0_TE_OPT		0xb609c
-#define DC9X00_DISP0_CMD_URGENT_TH0	0xb60ac
-#define DC9X00_DISP0_CMD_URGENT_TH1	0xb60b0
 #define DC9X00_DISP0_OUT_EN		0xb60b4
 #define DC9X00_BE_PANEL_OUT_MUX		0xd4004
 
@@ -463,9 +460,10 @@ static const struct drm_dsc_rc_range_parameters dc9x00_rc_ranges_tail[5] = {
 static int dc9x00_config_dsc0(struct malibu_dc9x00 *dc,
 			      const struct drm_display_mode *mode)
 {
-	const u32 ss_num = 2;
+	const u32 ss_num = 1;
 	const u32 slice_per_line = 2;
 	const u32 slice_per_enc = slice_per_line / ss_num;
+	const u32 video_mode = 0;
 	struct drm_dsc_config dsc = {
 		.dsc_version_major = 1,
 		.dsc_version_minor = 2,
@@ -480,7 +478,7 @@ static int dc9x00_config_dsc0(struct malibu_dc9x00 *dc,
 		.pic_width = mode->hdisplay,
 		.pic_height = mode->vdisplay,
 	};
-	u32 init_bytes, initial_delay_cnt, mux_lat, bpp_int, val, i;
+	u32 init_bytes, initial_delay_cnt, mux_lat, bpp_int, ob_max_addr, val, i;
 	u32 dual_delay;
 	int ret;
 
@@ -498,22 +496,23 @@ static int dc9x00_config_dsc0(struct malibu_dc9x00 *dc,
 
 	bpp_int = dsc.bits_per_pixel >> 4;
 	dual_delay = ((slice_per_enc - 1U) *
-		      (((u32)dsc.initial_scale_value << 3) | 1U)) /
+		      (((u32)dsc.slice_chunk_size << 3) | 1U)) /
 		     slice_per_enc;
 	mux_lat = (u32)dsc.initial_xmit_delay + ss_num * 279U + 5U +
-		  (bpp_int + dsc.mux_word_size + 0x47fU) / bpp_int +
+		  (bpp_int + dsc.first_line_bpg_offset + 0x47fU) / bpp_int +
 		  (bpp_int + dual_delay - 1U) / bpp_int +
 		  dsc.slice_width + 0x1cU;
 	initial_delay_cnt = mux_lat / dsc.slice_width;
-	init_bytes = (max_t(u32, dsc.slice_width * ss_num, 4096U) *
+	init_bytes = (min_t(u32, dsc.slice_width * ss_num, 4096U) *
 		      (slice_per_enc - 1U)) / (2U * slice_per_enc);
+	ob_max_addr = (ss_num == 1U) ? 0x0e5c0000U : 0x072c0000U;
 
 	writel(2, dc->regs + DC9X00_BE_DSC_SEL0);
 	writel((ss_num << 7) | BIT(6) | BIT(1) | BIT(0) |
 	       (((init_bytes << 18) & 0xfff80000U) + 0xc0000U),
 	       dc->regs + DC9X00_DSC0_CTRL0);
-	/* Bits [10:9] encode ss_num (2 on Kodiak => 0x400), matching dc_hw_config_dsc. */
-	writel(0x072c0000U | (ss_num << 9) | initial_delay_cnt,
+	/* Bit [9] encodes video_mode (0 in command mode); ob_max_addr=0x0e5c for ss_num=1. */
+	writel(ob_max_addr | (video_mode << 9) | initial_delay_cnt,
 	       dc->regs + DC9X00_DSC0_CTRL1);
 
 	val = (dsc.bits_per_component & 0xf) |
@@ -646,7 +645,8 @@ static void dc9x00_cold_enable_display(struct malibu_dc9x00 *dc,
 	u32 vfp = mode->vsync_start - mode->vdisplay;
 	u32 vsw = mode->vsync_end - mode->vsync_start;
 	u32 vbp = mode->vtotal - mode->vsync_end;
-	u32 intr_en, vrefresh, frame_us, vfp_us, te_wait, te_pol, i;
+	const u32 te_usec = 373U;
+	u32 intr_en, vrefresh, frame_us, te_wait, te_pol, i;
 	int ret;
 
 	/* Prime BE CSR path and de-isolate BE0 clock domain during setup. */
@@ -669,14 +669,12 @@ static void dc9x00_cold_enable_display(struct malibu_dc9x00 *dc,
 	       dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
 	dc9x00_set_disp0_shadow(dc, false);
 	dc9x00_be_hw_init(dc);
-	writel(DC9X00_QOS_INIT, dc->regs + DC9X00_FE_QOS_CFG);
-	writel(DC9X00_QOS_INIT, dc->regs + DC9X00_BE_QOS_VALUE);
+	writel(0x0f0f0f0fU, dc->regs + DC9X00_FE_QOS_CFG);
+	writel(0x0f0f0f0fU, dc->regs + DC9X00_BE_QOS_VALUE);
 	writel(0x40U, dc->regs + DC9X00_DISP0_QOS_TH0);
 	writel(0x80U, dc->regs + DC9X00_DISP0_QOS_TH1);
 	writel(0x20U, dc->regs + DC9X00_DISP0_URGENT_TH0);
 	writel(0x40U, dc->regs + DC9X00_DISP0_URGENT_TH1);
-	writel(0x20U, dc->regs + DC9X00_DISP0_CMD_URGENT_TH0);
-	writel(0x40U, dc->regs + DC9X00_DISP0_CMD_URGENT_TH1);
 
 	writel(mode->hdisplay, dc->regs + DC9X00_BE_PANEL_H);
 	writel(mode->vdisplay, dc->regs + DC9X00_BE_PANEL_V);
@@ -698,17 +696,15 @@ static void dc9x00_cold_enable_display(struct malibu_dc9x00 *dc,
 	writel(mode->vdisplay, dc->regs + DC9X00_DISP0_VACTIVE);
 	writel(vbp, dc->regs + DC9X00_DISP0_VBP);
 	writel(vsw, dc->regs + DC9X00_DISP0_VSW);
-	writel(vfp, dc->regs + DC9X00_DISP0_CMD_VFP);
-	writel(readl(dc->regs + DC9X00_DISP0_CMD_VFP) | DC9X00_DISP0_CMD_VFP_TE_EN,
-	       dc->regs + DC9X00_DISP0_CMD_VFP);
+	writel(readl(dc->regs + DC9X00_DISP0_PANEL_CFG) |
+	       DC9X00_DISP0_PANEL_CFG_TE_EN,
+	       dc->regs + DC9X00_DISP0_PANEL_CFG);
 
 	/* Configure command-mode external TE wait window (vs_drm display_set_mode). */
 	vrefresh = drm_mode_vrefresh(mode) ? : 120;
 	frame_us = 1000000U / vrefresh;
-	vfp_us = mode->vtotal ? (u32)div_u64((u64)vfp * 1000000ULL,
-					     (u64)mode->vtotal * vrefresh) : 0;
-	te_wait = (frame_us > vfp_us && mode->vdisplay) ?
-		  ((frame_us - vfp_us) * 99U) / mode->vdisplay : 0;
+	te_wait = (frame_us > te_usec && mode->vdisplay) ?
+		  ((frame_us - te_usec) * 99U) / mode->vdisplay : 0;
 	te_pol = readl(dc->regs + DC9X00_DISP0_TE_POL) &
 		 ~DC9X00_DISP0_TE_POL_MASK;
 	writel(te_pol, dc->regs + DC9X00_DISP0_TE_POL);
@@ -867,6 +863,30 @@ static irqreturn_t malibu_dc9x00_frame_start(int irq, void *data)
 	}
 
 	writel(sts, dc->regs + DC9X00_BE_INTR_STS0);
+	/*
+	 * DC9400 erratum in command SW-trigger mode: the underrun timer keeps
+	 * re-asserting DISP0_UR while DISP0 is idle between frames. Match stock
+	 * vs_drm by gating DC9X00_BE_EN0_DISP0_UR strictly between FS and FD.
+	 */
+	if (dc->cold_init) {
+		if ((sts & DC9X00_BE_STS0_DISP0_FS) &&
+		    !(sts & DC9X00_BE_STS0_DISP0_FD)) {
+			u32 en = readl(dc->regs + DC9X00_BE_INTR_EN0);
+
+			writel(DC9X00_BE_STS0_DISP0_UR,
+			       dc->regs + DC9X00_BE_INTR_STS0);
+			writel(en | DC9X00_BE_EN0_DISP0_UR,
+			       dc->regs + DC9X00_BE_INTR_EN0);
+		}
+		if (sts & DC9X00_BE_STS0_DISP0_FD) {
+			u32 en = readl(dc->regs + DC9X00_BE_INTR_EN0);
+
+			writel(en & ~DC9X00_BE_EN0_DISP0_UR,
+			       dc->regs + DC9X00_BE_INTR_EN0);
+			writel(DC9X00_BE_STS0_DISP0_UR,
+			       dc->regs + DC9X00_BE_INTR_STS0);
+		}
+	}
 	spin_lock_irqsave(&dc->lock, flags);
 	if (sts & DC9X00_BE_STS0_DISP0_FS)
 		dc->fs_irqs++;
@@ -1019,8 +1039,8 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 		sz_packed = (dc->height << 16) | dc->width;
 		writel(0U, dc->regs + DC9X00_LAYER_SCL_SRAM_SIZE_KB);
 		writel(0U, dc->regs + DC9X00_LAYER_ROI_MODE);
-		writel(1U, dc->regs + DC9X00_LAYER_DMA_SRAM_SIZE_KB);
-		writel(DC9X00_QOS_INIT, dc->regs + DC9X00_LAYER_QOS_CFG);
+		writel(3U, dc->regs + DC9X00_LAYER_DMA_SRAM_SIZE_KB);
+		writel(0x0f0f0f0fU, dc->regs + DC9X00_LAYER_QOS_CFG);
 		writel(0, dc->regs + DC9X00_LAYER_U_ADDR_LO);
 		writel(0, dc->regs + DC9X00_LAYER_U_ADDR_HI);
 		writel(0, dc->regs + DC9X00_LAYER_V_ADDR_LO);
@@ -1052,7 +1072,8 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 		dc9x00_set_disp0_shadow(dc, false);
 	}
 
-	writel(1U, dc->regs + DC9X00_LAYER_RDMA_SID);
+	/* Stock plane_fe0_info[0]+0x6d sets 127 (0x7f) outstanding RDMA reqs. */
+	writel(127U, dc->regs + DC9X00_LAYER_RDMA_SID);
 	writel(lower_32_bits(addr), dc->regs + DC9X00_LAYER_Y_ADDR_LO);
 	writel(upper_32_bits(addr), dc->regs + DC9X00_LAYER_Y_ADDR_HI);
 	writel(fb->pitches[0], dc->regs + DC9X00_LAYER_Y_STRIDE);
@@ -1283,9 +1304,9 @@ static void dc9x00_quiesce_disp0(struct malibu_dc9x00 *dc)
 	dc9x00_set_disp0_shadow(dc, false);
 	writel(readl(dc->regs + DC9X00_BE_PANEL_OUT_MUX) & ~0x7U,
 	       dc->regs + DC9X00_BE_PANEL_OUT_MUX);
-	writel(readl(dc->regs + DC9X00_DISP0_CMD_VFP) &
-	       ~DC9X00_DISP0_CMD_VFP_TE_EN,
-	       dc->regs + DC9X00_DISP0_CMD_VFP);
+	writel(readl(dc->regs + DC9X00_DISP0_PANEL_CFG) &
+	       ~DC9X00_DISP0_PANEL_CFG_TE_EN,
+	       dc->regs + DC9X00_DISP0_PANEL_CFG);
 	/* Match vs_dc_disable: assert DISP0 hard reset without clearing DISP0_OUT_EN. */
 	ctrl2 = readl(dc->regs + DC9X00_DISP0_SHADOW_CTRL2);
 	writel(ctrl2 | DC9X00_DISP0_HARD_RESET,
