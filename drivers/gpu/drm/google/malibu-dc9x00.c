@@ -259,6 +259,7 @@ static const struct drm_display_mode grizzly_panel_mode = {
 	.vtotal = 2856 + 12 + 4 + 22,
 	.width_mm = 66,
 	.height_mm = 147,
+	.flags = DRM_MODE_FLAG_PHSYNC | DRM_MODE_FLAG_PVSYNC,
 	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
 };
 
@@ -274,6 +275,7 @@ static const struct drm_display_mode kodiak_panel_mode = {
 	.vtotal = 2992 + 12 + 4 + 22,
 	.width_mm = 70,
 	.height_mm = 156,
+	.flags = DRM_MODE_FLAG_PHSYNC | DRM_MODE_FLAG_PVSYNC,
 	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
 };
 
@@ -729,12 +731,14 @@ static void dc9x00_cold_enable_display(struct malibu_dc9x00 *dc,
 	writel(0, dc->regs + DC9X00_DISP0_BUS_FMT);
 	writel(0xb, dc->regs + DC9X00_DISP0_OUT_FMT);
 	writel(5, dc->regs + DC9X00_DISP0_BPC);
-	writel(!(mode->flags & DRM_MODE_FLAG_PHSYNC), dc->regs + DC9X00_DISP0_HPOL);
+	writel((mode->flags & DRM_MODE_FLAG_NHSYNC) ? 1U : 0U,
+	       dc->regs + DC9X00_DISP0_HPOL);
 	writel(hfp, dc->regs + DC9X00_DISP0_HFP);
 	writel(mode->hdisplay, dc->regs + DC9X00_DISP0_HACTIVE);
 	writel(hbp, dc->regs + DC9X00_DISP0_HBP);
 	writel(hsw, dc->regs + DC9X00_DISP0_HSW);
-	writel(!(mode->flags & DRM_MODE_FLAG_PVSYNC), dc->regs + DC9X00_DISP0_VPOL);
+	writel((mode->flags & DRM_MODE_FLAG_NVSYNC) ? 1U : 0U,
+	       dc->regs + DC9X00_DISP0_VPOL);
 	writel(vfp, dc->regs + DC9X00_DISP0_VFP);
 	writel(mode->vdisplay, dc->regs + DC9X00_DISP0_VACTIVE);
 	writel(vbp, dc->regs + DC9X00_DISP0_VBP);
