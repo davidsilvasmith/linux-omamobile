@@ -470,7 +470,7 @@ static const struct drm_dsc_rc_range_parameters dc9x00_rc_ranges_tail[5] = {
 static int dc9x00_config_dsc0(struct malibu_dc9x00 *dc,
 			      const struct drm_display_mode *mode)
 {
-	const u32 ss_num = 2;
+	const u32 ss_num = 1;
 	const u32 slice_per_line = 2;
 	const u32 slice_per_enc = slice_per_line / ss_num;
 	const u32 video_mode = 0;
@@ -521,7 +521,7 @@ static int dc9x00_config_dsc0(struct malibu_dc9x00 *dc,
 	writel((ss_num << 7) | BIT(6) | BIT(1) | BIT(0) |
 	       (((init_bytes << 18) & 0xfff80000U) + 0xc0000U),
 	       dc->regs + DC9X00_DSC0_CTRL0);
-	/* Bit [9] encodes video_mode (0 in command mode); ob_max_addr=0x072c0000 for ss_num=2. */
+	/* Bit [9] encodes video_mode (0 in command mode); ob_max_addr=0x0e5c0000 for ss_num=1. */
 	writel(ob_max_addr | (video_mode << 9) | initial_delay_cnt,
 	       dc->regs + DC9X00_DSC0_CTRL1);
 
@@ -773,10 +773,10 @@ static void dc9x00_cold_enable_display(struct malibu_dc9x00 *dc,
 
 	if (test_pattern) {
 		writel(0, dc->regs + DC9X00_DISP0_PAT_EN);
+		writel(1U, dc->regs + DC9X00_DISP0_PRE_PAT_CTRL);
+		writel(2U, dc->regs + DC9X00_DISP0_PRE_PAT_MODE);
 		writel(mode->hdisplay / 8U,
 		       dc->regs + DC9X00_DISP0_PRE_PAT_BAR_W);
-		writel(2U, dc->regs + DC9X00_DISP0_PRE_PAT_MODE);
-		writel(1U, dc->regs + DC9X00_DISP0_PRE_PAT_CTRL);
 		dc9x00_set_disp0_shadow(dc, true);
 	} else {
 		writel(DC9X00_FE_INTR_EN_ALL, dc->regs + DC9X00_FE_INTR_EN0);
