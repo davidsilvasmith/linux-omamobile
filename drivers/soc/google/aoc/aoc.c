@@ -236,7 +236,8 @@ phys_addr_t aoc_dram_translate_to_aoc(struct aoc_prvdata *p,
 
 bool aoc_fw_ready(void)
 {
-	return aoc_control != NULL && aoc_control->magic == AOC_MAGIC;
+	return aoc_state != AOC_STATE_OFFLINE &&
+		aoc_control && aoc_control->magic == AOC_MAGIC;
 }
 
 static int driver_matches_service_by_name(struct device_driver *drv, void *name)
@@ -1257,12 +1258,24 @@ static const struct aoc_soc_data zumapro_aoc_data = {
 	.pcu_db_clear = 0x1f008,
 };
 
+static const struct aoc_soc_data malibu_aoc_data = {
+	.firmware_managed_mmu = true,
+	.optional_mboxes = true,
+	.optional_watchdog = true,
+	.optional_chipid = true,
+	.pcu_base = 0x1400000,
+	.gpio_base = 0x1c00000,
+	.pcu_db_set = 0x1f004,
+	.pcu_db_clear = 0x1f008,
+};
+
 static const struct of_device_id aoc_match[] = {
 	{
 		.compatible = "google,gs201-aoc",
 		.data = &gs201_aoc_data,
 	},
 	{ .compatible = "google,zumapro-aoc", .data = &zumapro_aoc_data },
+	{ .compatible = "google,malibu-aoc", .data = &malibu_aoc_data },
 	{},
 };
 MODULE_DEVICE_TABLE(of, aoc_match);
@@ -2677,8 +2690,12 @@ static int platform_probe_parse_dt(struct device *dev, struct device_node *aoc_n
 
 	n = of_count_phandle_with_args(aoc_node, "mboxes", "#mbox-cells");
 	if (n <= 0) {
-		dev_err(dev, "no mboxes\n");
-		return -EINVAL;
+		if (!prvdata->soc->optional_mboxes) {
+			dev_err(dev, "no mboxes\n");
+			return -EINVAL;
+		}
+		dev_info(dev, "no mboxes property; mailbox channels deferred\n");
+		n = 0;
 	}
 	prvdata->aoc_mbox_channels = n;
 	prvdata->iommu_config_persistent = false;
@@ -2733,11 +2750,15 @@ static int aoc_platform_probe(struct platform_device *pdev)
 		goto err_invalid_dt;
 	}
 
-	prvdata->mbox_channels = devm_kzalloc(dev,
-		sizeof(struct mbox_slot) * prvdata->aoc_mbox_channels, GFP_KERNEL);
-	if (!prvdata->mbox_channels) {
-		rc = -ENOMEM;
-		goto err_failed_prvdata_alloc;
+	if (prvdata->aoc_mbox_channels > 0) {
+		prvdata->mbox_channels =
+			devm_kzalloc(dev,
+				     sizeof(struct mbox_slot) * prvdata->aoc_mbox_channels,
+				     GFP_KERNEL);
+		if (!prvdata->mbox_channels) {
+			rc = -ENOMEM;
+			goto err_failed_prvdata_alloc;
+		}
 	}
 
 	prvdata->dev = dev;
@@ -2838,11 +2859,16 @@ static int aoc_platform_probe(struct platform_device *pdev)
 			goto err_watchdog_iommu_irq;
 		}
 	}
-	prvdata->chipid_virt =
-		devm_platform_ioremap_resource_byname(pdev, "chipid");
-	if (IS_ERR(prvdata->chipid_virt)) {
-		rc = PTR_ERR(prvdata->chipid_virt);
-		goto err_watchdog_iommu_irq;
+	if (prvdata->soc->optional_chipid &&
+	    !platform_get_resource_byname(pdev, IORESOURCE_MEM, "chipid")) {
+		prvdata->chipid_virt = NULL;
+	} else {
+		prvdata->chipid_virt =
+			devm_platform_ioremap_resource_byname(pdev, "chipid");
+		if (IS_ERR(prvdata->chipid_virt)) {
+			rc = PTR_ERR(prvdata->chipid_virt);
+			goto err_watchdog_iommu_irq;
+		}
 	}
 	aoc_chipid_virt = prvdata->chipid_virt;
 	aoc_chipid_soc = prvdata->soc;
