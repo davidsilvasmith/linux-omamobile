@@ -132,8 +132,10 @@
 #define CS40L26_HALO_STATE_RUN		2
 
 /* Timing */
-#define CS40L26_RESET_PULSE_US		1500
-#define CS40L26_CP_READY_US		6000
+#define CS40L26_RESET_PULSE_US		2000
+#define CS40L26_CP_READY_US		10000
+#define CS40L26_DEVID_RETRY_US		5000
+#define CS40L26_DEVID_TRIES		5
 #define CS40L26_BST_SETTLE_US		10000
 #define CS40L26_POLL_US			1000
 #define CS40L26_MBOX_TRIES		10
@@ -778,9 +780,15 @@ static void cs40l26_teardown(void *data)
 
 static int cs40l26_get_model(struct cs40l26 *cs40l26)
 {
-	int ret;
+	int ret, attempt;
 
-	ret = regmap_read(cs40l26->regmap, CS40L26_DEVID, &cs40l26->devid);
+	for (attempt = 0; attempt < CS40L26_DEVID_TRIES; attempt++) {
+		ret = regmap_read(cs40l26->regmap, CS40L26_DEVID, &cs40l26->devid);
+		if (ret != -EAGAIN)
+			break;
+		/* Retry transient I2C arbitration loss after reset release. */
+		usleep_range(CS40L26_DEVID_RETRY_US, CS40L26_DEVID_RETRY_US + 1000);
+	}
 	if (ret)
 		return dev_err_probe(cs40l26->dev, ret, "No answer at %#x\n",
 				     to_i2c_client(cs40l26->dev)->addr);
