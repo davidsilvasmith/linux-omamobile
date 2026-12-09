@@ -45,6 +45,7 @@ struct ufs_malibu_device {
 	bool lss_active;
 	bool gpios_prepared;
 	bool prepared;
+	bool refclk_enabled;
 };
 
 struct ufs_malibu {
