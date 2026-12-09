@@ -241,6 +241,11 @@ module_param(link_node, bool, 0444);
 MODULE_PARM_DESC(link_node,
 		 "Deprecated no-op on Malibu DC9400 (0x104xxx is TZ-protected)");
 
+static unsigned long dpu_rate_hz = 672000000UL;
+module_param(dpu_rate_hz, ulong, 0444);
+MODULE_PARM_DESC(dpu_rate_hz,
+		 "Target DPU BE/FE/CHNL clock rate in Hz in stage >= 1 (0 = keep boot rate)");
+
 static const struct drm_display_mode grizzly_panel_mode = {
 	.clock = (1280 + 80 + 24 + 42) * (2856 + 12 + 4 + 22) * 120 / 1000,
 	.hdisplay = 1280,
@@ -276,6 +281,10 @@ struct malibu_dc9x00 {
 	struct device *dev;
 	struct dev_pm_domain_list *pd_list;
 	unsigned int num_pds_active;
+	struct clk *clk_be;
+	struct clk *clk_fe0;
+	struct clk *clk_fe1;
+	struct clk *clk_chnl;
 	void __iomem *regs;
 	void __iomem *gpcsr;
 
@@ -635,6 +644,39 @@ static void dc9x00_set_disp0_shadow(struct malibu_dc9x00 *dc, bool enable)
 	}
 }
 
+static void dc9x00_set_dpu_clocks(struct malibu_dc9x00 *dc)
+{
+	struct {
+		const char *name;
+		struct clk *clk;
+	} clks[] = {
+		{ "be", dc->clk_be },
+		{ "fe0", dc->clk_fe0 },
+		{ "fe1", dc->clk_fe1 },
+		{ "chnl", dc->clk_chnl },
+	};
+	unsigned int i;
+
+	if (!dpu_rate_hz || stage < DC9X00_STAGE_MEASURE)
+		return;
+
+	for (i = 0; i < ARRAY_SIZE(clks); i++) {
+		int ret;
+
+		if (!clks[i].clk)
+			continue;
+		ret = clk_set_rate(clks[i].clk, dpu_rate_hz);
+		if (ret)
+			dev_warn(dc->dev, "DC9x00 clk_set_rate(%s, %lu) failed: %d\n",
+				 clks[i].name, dpu_rate_hz, ret);
+	}
+	dev_info(dc->dev, "DC9x00 clks be=%lu fe0=%lu fe1=%lu chnl=%lu\n",
+		 dc->clk_be ? clk_get_rate(dc->clk_be) : 0,
+		 dc->clk_fe0 ? clk_get_rate(dc->clk_fe0) : 0,
+		 dc->clk_fe1 ? clk_get_rate(dc->clk_fe1) : 0,
+		 dc->clk_chnl ? clk_get_rate(dc->clk_chnl) : 0);
+}
+
 static void dc9x00_cold_enable_display(struct malibu_dc9x00 *dc,
 				       const struct drm_display_mode *mode)
 {
@@ -647,6 +689,8 @@ static void dc9x00_cold_enable_display(struct malibu_dc9x00 *dc,
 	const u32 te_usec = 373U;
 	u32 intr_en, vrefresh, frame_us, te_wait, te_pol, i;
 	int ret;
+
+	dc9x00_set_dpu_clocks(dc);
 
 	/* Prime BE CSR path and de-isolate BE0 clock domain during setup. */
 	for (i = 0; i < 30; i++)
@@ -855,6 +899,10 @@ static irqreturn_t malibu_dc9x00_frame_start(int irq, void *data)
 			spin_lock_irqsave(&dc->lock, flags);
 			dc->ur_irqs++;
 			spin_unlock_irqrestore(&dc->lock, flags);
+			dev_info_ratelimited(dc->dev,
+					     "DC9x00 ur irq (sts0=0 en0=0x%08x fs=%llu fd=%llu ur=%llu)\n",
+					     readl(dc->regs + DC9X00_BE_INTR_EN0),
+					     dc->fs_irqs, dc->fd_irqs, dc->ur_irqs);
 			writel(DC9X00_BE_STS0_DISP0_UR,
 			       dc->regs + DC9X00_BE_INTR_STS0);
 			return IRQ_HANDLED;
@@ -892,8 +940,13 @@ static irqreturn_t malibu_dc9x00_frame_start(int irq, void *data)
 		dc->fs_irqs++;
 	if (sts & DC9X00_BE_STS0_DISP0_FD)
 		dc->fd_irqs++;
-	if (sts & DC9X00_BE_STS0_DISP0_UR)
+	if (sts & DC9X00_BE_STS0_DISP0_UR) {
 		dc->ur_irqs++;
+		dev_info_ratelimited(dc->dev,
+				     "DC9x00 ur sts0=0x%08x en0=0x%08x fs=%llu fd=%llu ur=%llu\n",
+				     sts, readl(dc->regs + DC9X00_BE_INTR_EN0),
+				     dc->fs_irqs, dc->fd_irqs, dc->ur_irqs);
+	}
 	spin_unlock_irqrestore(&dc->lock, flags);
 
 	if (!(sts & (DC9X00_BE_STS0_DISP0_FS | DC9X00_BE_STS0_DISP0_FD |
@@ -1605,6 +1658,7 @@ static int malibu_dc9x00_runtime_resume(struct device *dev)
 	for (i = 0; i < 30; i++)
 		(void)readl(dc->regs + DC9X00_BE_PANEL_OUT_MUX);
 	writel(0, dc->regs + DC9X00_BE_CLK_ISO);
+	dc9x00_set_dpu_clocks(dc);
 	return 0;
 }
 
@@ -1677,7 +1731,7 @@ static int malibu_dc9x00_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct malibu_dc9x00 *dc;
-	struct clk *clk, *clk_fe1, *clk_chnl;
+	struct clk *clk_fe1, *clk_chnl;
 	struct resource *res;
 	unsigned long irq_flags = 0;
 	u32 be_iso;
@@ -1749,21 +1803,23 @@ static int malibu_dc9x00_probe(struct platform_device *pdev)
 		}
 	}
 
-	clk = devm_clk_get_optional_enabled(dev, "be");
-	if (IS_ERR(clk))
-		return PTR_ERR(clk);
+	dc->clk_be = devm_clk_get_optional_enabled(dev, "be");
+	if (IS_ERR(dc->clk_be))
+		return PTR_ERR(dc->clk_be);
 
-	clk = devm_clk_get_optional_enabled(dev, "fe0");
-	if (IS_ERR(clk))
-		return PTR_ERR(clk);
+	dc->clk_fe0 = devm_clk_get_optional_enabled(dev, "fe0");
+	if (IS_ERR(dc->clk_fe0))
+		return PTR_ERR(dc->clk_fe0);
 
 	clk_fe1 = devm_clk_get_optional_enabled(dev, "fe1");
 	if (IS_ERR(clk_fe1))
 		return PTR_ERR(clk_fe1);
+	dc->clk_fe1 = clk_fe1;
 
 	clk_chnl = devm_clk_get_optional_enabled(dev, "chnl");
 	if (IS_ERR(clk_chnl))
 		return PTR_ERR(clk_chnl);
+	dc->clk_chnl = clk_chnl;
 
 	/*
 	 * Register pm_put after the DPU clocks so devm LIFO unwind suspends
@@ -1784,6 +1840,8 @@ static int malibu_dc9x00_probe(struct platform_device *pdev)
 	be_iso = readl(dc->regs + DC9X00_BE_CLK_ISO);
 	if (be_iso)
 		writel(0, dc->regs + DC9X00_BE_CLK_ISO);
+
+	dc9x00_set_dpu_clocks(dc);
 
 	dev_info(dev,
 		 "DC9x00 pm_runtime + clocks active (pds=%u fe1=%d chnl=%d be_iso=0x%x link_node=%d), reading boot state\n",
