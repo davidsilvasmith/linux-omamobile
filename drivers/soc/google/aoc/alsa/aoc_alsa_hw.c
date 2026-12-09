@@ -190,6 +190,30 @@ static bool aoc_pcm_is_mmap_raw(struct aoc_alsa_stream *alsa_stream)
 {
 	return (alsa_stream->stream_type == MMAPED || alsa_stream->stream_type == RAW);
 }
+
+/*
+ * Malibu (Tensor G6 / polygon) AoC firmware separates audio input/output
+ * command namespaces cleanly instead of overloading GS201 IDs >= 200.
+ */
+#define AOC_GS201_AUDIO_CMD_BASE	200
+#define AOC_MALIBU_AUDIO_INPUT_BASE	0x1200
+#define AOC_MALIBU_AUDIO_OUTPUT_BASE	0x1400
+
+static u16 aoc_malibu_remap_cmd_id(const char *cmd_channel, u16 cmd_id)
+{
+	if (cmd_id < AOC_GS201_AUDIO_CMD_BASE || cmd_id >= 0x1000)
+		return cmd_id;
+
+	if (!strcmp(cmd_channel, CMD_OUTPUT_CHANNEL))
+		return AOC_MALIBU_AUDIO_OUTPUT_BASE +
+		       (cmd_id - AOC_GS201_AUDIO_CMD_BASE);
+	if (!strcmp(cmd_channel, CMD_INPUT_CHANNEL))
+		return AOC_MALIBU_AUDIO_INPUT_BASE +
+		       (cmd_id - AOC_GS201_AUDIO_CMD_BASE);
+
+	return cmd_id;
+}
+
 /*
  * Sending commands to AoC for setting parameters and start/stop the streams
  */
@@ -198,14 +222,19 @@ static int aoc_audio_control(const char *cmd_channel, const uint8_t *cmd,
 			     struct aoc_chip *chip)
 {
 	struct aoc_service_dev *dev;
-	uint8_t *buffer;
+	u8 *buffer = NULL;
+	u8 *tx_alloc = NULL;
+	const u8 *tx_cmd = cmd;
 	int buffer_size = 1024;
 	struct timespec64 tv0, tv1;
 	int err, count;
 	unsigned long time_expired;
+	u16 raw_id;
 
-	if (!cmd_channel || !cmd)
+	if (!cmd_channel || !cmd || cmd_size < sizeof(struct CMD_HDR))
 		return -EINVAL;
+
+	raw_id = ((const struct CMD_HDR *)cmd)->id;
 
 	if (mutex_lock_interruptible(&chip->audio_cmd_chan_mutex))
 		return -EINTR;
@@ -217,11 +246,24 @@ static int aoc_audio_control(const char *cmd_channel, const uint8_t *cmd,
 		return err;
 	}
 
+	if (chip->malibu_cmd_ids) {
+		tx_alloc = kmemdup(cmd, cmd_size, GFP_ATOMIC);
+		if (!tx_alloc) {
+			err = -ENOMEM;
+			pr_err("ERR: no memory for cmd copy!\n");
+			goto exit;
+		}
+		((struct CMD_HDR *)tx_alloc)->id =
+			aoc_malibu_remap_cmd_id(cmd_channel, raw_id);
+		tx_cmd = tx_alloc;
+	}
+
 #ifndef ALSA_AOC_CMD_LOG_DISABLE
 	cmd_count++;
 	pr_notice_ratelimited(ALSA_AOC_CMD
 			      " cmd [%s] id %#06x, size %zu, cntr %d\n",
-			      CMD_CHANNEL(dev), ((struct CMD_HDR *)cmd)->id,
+			      CMD_CHANNEL(dev),
+			      ((const struct CMD_HDR *)tx_cmd)->id,
 			      cmd_size, cmd_count);
 #endif
 
@@ -245,9 +287,9 @@ static int aoc_audio_control(const char *cmd_channel, const uint8_t *cmd,
 		pr_debug("%d messages read for previous commands\n", count);
 
 	/* Sending cmd to AoC */
-	if ((aoc_service_write(dev, cmd, cmd_size, NONBLOCKING)) != cmd_size) {
+	if ((aoc_service_write(dev, tx_cmd, cmd_size, NONBLOCKING)) != cmd_size) {
 		pr_err(ALSA_AOC_CMD " ERR: ring full - cmd id %#06x\n",
-		       ((struct CMD_HDR *)cmd)->id);
+		       ((const struct CMD_HDR *)tx_cmd)->id);
 		err = -EAGAIN;
 		goto exit;
 	}
@@ -258,8 +300,7 @@ static int aoc_audio_control(const char *cmd_channel, const uint8_t *cmd,
 
 	/* Getting responses from Aoc for the command just sent */
 	count = 0;
-	uint16_t command_id = ((struct CMD_HDR *)cmd)->id;
-	if (command_id == CMD_AUDIO_OUTPUT_DSP_MODE_SET_ID) {
+	if (raw_id == CMD_AUDIO_OUTPUT_DSP_MODE_SET_ID) {
 		time_expired = jiffies + msecs_to_jiffies(DSP_MOD_WAITING_TIME_MS);
 	} else {
 		time_expired = jiffies + msecs_to_jiffies(WAITING_TIME_MS);
@@ -281,7 +322,7 @@ static int aoc_audio_control(const char *cmd_channel, const uint8_t *cmd,
 #endif /* AOC_CMD_DEBUG_ENABLE */
 
 	if (err < 1) {
-		uint16_t cmd_id = ((struct CMD_HDR *)cmd)->id;
+		u16 cmd_id = ((const struct CMD_HDR *)tx_cmd)->id;
 		char reset_reason[40];
 
 		scnprintf(reset_reason, sizeof(reset_reason), "ALSA command timeout %#06x",
@@ -289,24 +330,25 @@ static int aoc_audio_control(const char *cmd_channel, const uint8_t *cmd,
 		pr_err(ALSA_AOC_CMD " ERR:timeout - cmd [%s] id %#06x\n",
 		       CMD_CHANNEL(dev), cmd_id);
 		print_hex_dump(KERN_ERR, ALSA_AOC_CMD " :mem ",
-			       DUMP_PREFIX_OFFSET, 16, 1, cmd, cmd_size, false);
+			       DUMP_PREFIX_OFFSET, 16, 1, tx_cmd, cmd_size, false);
 		aoc_trigger_watchdog(reset_reason);
 	} else if (err == 4) {
 		pr_err(ALSA_AOC_CMD " ERR:%#x - cmd [%s] id %#06x\n",
 		       *(uint32_t *)buffer, CMD_CHANNEL(dev),
-		       ((struct CMD_HDR *)cmd)->id);
+		       ((const struct CMD_HDR *)tx_cmd)->id);
 		print_hex_dump(KERN_ERR, ALSA_AOC_CMD " :mem ",
-			       DUMP_PREFIX_OFFSET, 16, 1, cmd, cmd_size, false);
+			       DUMP_PREFIX_OFFSET, 16, 1, tx_cmd, cmd_size, false);
 	} else {
 		pr_debug(ALSA_AOC_CMD
 			 " cmd [%s] id %#06x, reply mesg size %d\n",
-			 CMD_CHANNEL(dev), ((struct CMD_HDR *)cmd)->id, err);
+			 CMD_CHANNEL(dev), ((const struct CMD_HDR *)tx_cmd)->id, err);
 	}
 
 	if (response != NULL)
 		memcpy(response, buffer, cmd_size);
 
 exit:
+	kfree(tx_alloc);
 	kfree(buffer);
 	free_aoc_audio_service(cmd_channel, dev);
 
