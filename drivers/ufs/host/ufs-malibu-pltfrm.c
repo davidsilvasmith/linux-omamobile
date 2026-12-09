@@ -266,8 +266,8 @@ static void __iomem *ufs_malibu_map(struct platform_device *pdev, const char *na
 
 static void ufs_malibu_power_down(struct ufs_malibu *ufs)
 {
-	ufs_malibu_device_off(&ufs->device);
 	ufs_malibu_phy_restore_refclk(&ufs->phy);
+	ufs_malibu_device_off(&ufs->device);
 	pm_runtime_put_sync_suspend(ufs->core_pd);
 	pm_runtime_put_sync_suspend(ufs->prep_pd);
 	if (!ufs->clks_suspended) {
@@ -528,13 +528,15 @@ static int ufs_malibu_suspend(struct device *dev)
 	}
 	ufs->phy.initialized = false;
 
+	ufs_malibu_phy_restore_refclk(&ufs->phy);
+
 	ret = ufs_malibu_device_off(&ufs->device);
 	if (ret) {
+		ufs_malibu_phy_post_power_on(&ufs->phy, 0);
 		ufshcd_system_resume(dev);
 		return ret;
 	}
 
-	ufs_malibu_phy_restore_refclk(&ufs->phy);
 	ufs->prep_resume_err = 0;
 	ufs->prep_prepared = false;
 	ufs->suspended = true;
@@ -565,8 +567,24 @@ static int ufs_malibu_resume(struct device *dev)
 	if (ufs->prep_resume_err)
 		return ufs->prep_resume_err;
 	if (!ufs->prep_prepared) {
-		ret = ufs_malibu_phy_prepare(&ufs->phy);
-		if (ret)
+		/*
+		 * pm_test=devices skips noirq genpd power collapse; cycle the
+		 * UFS domains explicitly so HsioSUfs.v re-runs cold PHY init.
+		 */
+		pm_runtime_put_sync_suspend(ufs->core_pd);
+		pm_runtime_put_sync_suspend(ufs->prep_pd);
+		ret = pm_runtime_resume_and_get(ufs->prep_pd);
+		if (ret < 0)
+			return ret;
+		if (ufs->prep_resume_err)
+			return ufs->prep_resume_err;
+		if (!ufs->prep_prepared) {
+			ret = ufs_malibu_phy_prepare(&ufs->phy);
+			if (ret)
+				return ret;
+		}
+		ret = pm_runtime_resume_and_get(ufs->core_pd);
+		if (ret < 0)
 			return ret;
 	}
 

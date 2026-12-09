@@ -175,7 +175,7 @@ int ufs_malibu_phy_wait_power(struct ufs_malibu_phy *phy)
 
 	ret = readl_poll_timeout(phy->psm, status,
 				 (status & MALIBU_UFS_PSM_STATE) == MALIBU_UFS_PSM_ON,
-				 20, 50000);
+				 20, 250000);
 	if (ret)
 		return ret;
 
