@@ -31,6 +31,7 @@ bool _aoc_fw_is_release(const struct firmware *fw);
 bool _aoc_fw_is_signed(const struct firmware *fw);
 
 bool _aoc_fw_is_compatible(const struct firmware *fw);
+bool _aoc_fw_is_compatible_malibu(const struct firmware *fw);
 
 bool _aoc_fw_is_valid(const struct firmware *fw);
 
