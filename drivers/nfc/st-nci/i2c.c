@@ -7,6 +7,7 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include <linux/module.h>
+#include <linux/bitops.h>
 #include <linux/clk.h>
 #include <linux/i2c.h>
 #include <linux/gpio/consumer.h>
@@ -36,11 +37,14 @@
 #define ST_NCI_DRIVER_NAME "st_nci"
 #define ST_NCI_I2C_DRIVER_NAME "st_nci_i2c"
 
+#define ST_NCI_I2C_IRQ_ACTIVE	0
+#define ST_NCI_I2C_REMOVING	1
+
 struct st_nci_i2c_phy {
 	struct i2c_client *i2c_dev;
 	struct llt_ndlc *ndlc;
 
-	bool irq_active;
+	unsigned long flags;
 
 	struct gpio_desc *gpiod_reset;
 	struct clk *clk;
@@ -54,6 +58,9 @@ static int st_nci_i2c_enable(void *phy_id)
 {
 	struct st_nci_i2c_phy *phy = phy_id;
 	int r;
+
+	if (test_bit(ST_NCI_I2C_REMOVING, &phy->flags) && phy->raw)
+		return 0;
 
 	/* The reference clock must run before the controller leaves reset. */
 	if (!phy->clk_on) {
@@ -75,15 +82,16 @@ static int st_nci_i2c_enable(void *phy_id)
 		msleep(20);
 	else
 		usleep_range(10000, 15000);
+	if (!test_bit(ST_NCI_I2C_REMOVING, &phy->flags) &&
+	    !test_and_set_bit(ST_NCI_I2C_IRQ_ACTIVE, &phy->flags))
+		enable_irq(phy->i2c_dev->irq);
 	gpiod_set_value_cansleep(phy->gpiod_reset, 1);
-	usleep_range(80000, 85000);
+	if (phy->raw)
+		msleep(220);
+	else
+		usleep_range(80000, 85000);
 	dev_dbg(&phy->i2c_dev->dev, "reset released%s\n",
 		phy->raw ? " (double pulse)" : "");
-
-	if (!phy->irq_active) {
-		enable_irq(phy->i2c_dev->irq);
-		phy->irq_active = true;
-	}
 
 	return 0;
 }
@@ -92,8 +100,10 @@ static void st_nci_i2c_disable(void *phy_id)
 {
 	struct st_nci_i2c_phy *phy = phy_id;
 
-	disable_irq_nosync(phy->i2c_dev->irq);
-	phy->irq_active = false;
+	if (test_and_clear_bit(ST_NCI_I2C_IRQ_ACTIVE, &phy->flags))
+		disable_irq(phy->i2c_dev->irq);
+	else
+		synchronize_irq(phy->i2c_dev->irq);
 
 	if (phy->clk_on) {
 		clk_disable_unprepare(phy->clk);
@@ -147,10 +157,17 @@ static int st_nci_i2c_read_raw(struct st_nci_i2c_phy *phy,
 {
 	struct i2c_client *client = phy->i2c_dev;
 	u8 hdr[ST_NCI_I2C_RAW_HDR_SIZE];
-	int r, idle;
+	int r, idle, tries;
 	u8 len;
 
-	r = i2c_master_recv(client, hdr, sizeof(hdr));
+	/* Retry briefly if the controller is waking from standby or reset. */
+	for (tries = 0; tries < 8; tries++) {
+		r = i2c_master_recv(client, hdr, sizeof(hdr));
+		if (r >= 0)
+			break;
+		if (tries < 7)
+			usleep_range(4000, 6000);
+	}
 	if (r != sizeof(hdr)) {
 		dev_dbg(&client->dev, "read header: %d\n", r);
 		return -EREMOTEIO;
@@ -266,8 +283,8 @@ static irqreturn_t st_nci_irq_thread_fn(int irq, void *phy_id)
 
 	if (!phy->ndlc->powered) {
 		/* Leave the clock alone: ndlc_open() may be about to power up. */
-		disable_irq_nosync(phy->i2c_dev->irq);
-		phy->irq_active = false;
+		if (test_and_clear_bit(ST_NCI_I2C_IRQ_ACTIVE, &phy->flags))
+			disable_irq_nosync(phy->i2c_dev->irq);
 		return IRQ_HANDLED;
 	}
 
@@ -338,21 +355,20 @@ static int st_nci_i2c_probe(struct i2c_client *client)
 	phy->se_status.is_uicc_present =
 				device_property_read_bool(dev, "uicc-present");
 
-	r = ndlc_probe(phy, &i2c_phy_ops, &client->dev,
-			ST_NCI_FRAME_HEADROOM, ST_NCI_FRAME_TAILROOM,
-			&phy->ndlc, &phy->se_status, phy->raw);
+	r = devm_request_threaded_irq(&client->dev, client->irq, NULL,
+				      st_nci_irq_thread_fn,
+				      IRQF_ONESHOT | IRQF_NO_AUTOEN,
+				      ST_NCI_DRIVER_NAME, phy);
 	if (r < 0) {
-		nfc_err(&client->dev, "Unable to register ndlc layer\n");
+		nfc_err(&client->dev, "Unable to register IRQ handler\n");
 		return r;
 	}
 
-	phy->irq_active = true;
-	r = devm_request_threaded_irq(&client->dev, client->irq, NULL,
-				st_nci_irq_thread_fn,
-				IRQF_ONESHOT,
-				ST_NCI_DRIVER_NAME, phy);
+	r = ndlc_probe(phy, &i2c_phy_ops, &client->dev,
+		       ST_NCI_FRAME_HEADROOM, ST_NCI_FRAME_TAILROOM,
+		       &phy->ndlc, &phy->se_status, phy->raw);
 	if (r < 0)
-		nfc_err(&client->dev, "Unable to register IRQ handler\n");
+		nfc_err(&client->dev, "Unable to register ndlc layer\n");
 
 	return r;
 }
@@ -361,6 +377,11 @@ static void st_nci_i2c_remove(struct i2c_client *client)
 {
 	struct st_nci_i2c_phy *phy = i2c_get_clientdata(client);
 
+	set_bit(ST_NCI_I2C_REMOVING, &phy->flags);
+	if (test_and_clear_bit(ST_NCI_I2C_IRQ_ACTIVE, &phy->flags))
+		disable_irq(client->irq);
+	else
+		synchronize_irq(client->irq);
 	ndlc_remove(phy->ndlc);
 }
 
