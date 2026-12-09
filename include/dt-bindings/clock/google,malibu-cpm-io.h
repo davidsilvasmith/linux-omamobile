@@ -22,5 +22,6 @@
 #define MALIBU_CPM_PD_USB_PSW		2
 #define MALIBU_CPM_PD_LSIOE		3
 #define MALIBU_CPM_PD_LSIOE_CLI		4
+#define MALIBU_CPM_PD_AURDSP		5
 
 #endif
