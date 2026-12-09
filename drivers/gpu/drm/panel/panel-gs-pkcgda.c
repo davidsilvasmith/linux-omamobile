@@ -212,10 +212,54 @@ static void gs_pkcgda_write_rate(struct mipi_dsi_multi_context *dsi_ctx,
 	rate_seq[1] = rate_cmd;
 
 	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0x5a, 0x5a);
-	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xbd, 0x01);
 	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb0, 0x00, 0x03, 0xbd);
 	mipi_dsi_dcs_write_buffer_multi(dsi_ctx, bd_seq, sizeof(bd_seq));
 	mipi_dsi_dcs_write_buffer_multi(dsi_ctx, rate_seq, sizeof(rate_seq));
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf7, 0x2f);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0xa5, 0xa5);
+}
+
+static void gs_pkcgda_update_ffc(struct mipi_dsi_multi_context *dsi_ctx)
+{
+	/* Stock pkcgda_update_ffc(1368 Mbps) HS clock interference mitigation. */
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xfc, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb0, 0x00, 0x3e, 0xc5);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xc5, 0x11, 0x10, 0x50,
+				     0x05, 0x42, 0x33);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xfc, 0xa5, 0xa5);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0xa5, 0xa5);
+}
+
+static void gs_pkcgda_te2_setting(struct mipi_dsi_multi_context *dsi_ctx)
+{
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb0, 0x00, 0x01, 0xb9);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb9, 0x04);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb0, 0x00, 0x11, 0xb9);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb9, 0x02, 0x49, 0x05,
+				     0x02, 0x49, 0x05);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0xa5, 0xa5);
+}
+
+static void gs_pkcgda_set_panel_feat(struct mipi_dsi_multi_context *dsi_ctx)
+{
+	/* Stock pkcgda_set_panel_feat() fixed 120 Hz TE + emission/FD settings. */
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb9, 0x29);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb0, 0x00, 0x08, 0xb9);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb9, 0xb8, 0xa3, 0x02,
+				     0xb8, 0xa3, 0x02);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb0, 0x00, 0x89, 0xb9);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb9, 0x00);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x83, 0x00);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb0, 0x00, 0x05, 0xbd);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xbd, 0x00);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb0, 0x00, 0x03, 0xbd);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xbd, 0x66);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb0, 0x00, 0x54, 0xbd);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xbd, 0x00, 0x00);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x60, 0x00, 0x00);
 	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf7, 0x2f);
 	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0xa5, 0xa5);
 }
@@ -250,8 +294,7 @@ static int gs_pkcgda_prepare(struct drm_panel *panel)
 	u16 hmax = mode->hdisplay - 1;
 	u16 vmax = mode->vdisplay - 1;
 	u8 scaler = (mode->hdisplay == 1080) ? 0x33 : 0x02;
-	u8 pwr_mode = 0;
-	int bta_ret, ret;
+	int ret;
 
 	guard(mutex)(&ctx->lock);
 	if (ctx->prepared)
@@ -302,7 +345,7 @@ static int gs_pkcgda_prepare(struct drm_panel *panel)
 			MIPI_DCS_SET_PAGE_ADDRESS,
 			0x00, 0x00, vmax >> 8, vmax & 0xff,
 		};
-		const u8 wrctrld[] = { MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x28 };
+		const u8 wrctrld[] = { MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x20 };
 		const u8 brt[] = {
 			MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
 			ctx->brightness >> 8, ctx->brightness & 0xff,
@@ -314,7 +357,11 @@ static int gs_pkcgda_prepare(struct drm_panel *panel)
 		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, caset, sizeof(caset));
 		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, paset, sizeof(paset));
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+		gs_pkcgda_update_ffc(&dsi_ctx);
+		gs_pkcgda_te2_setting(&dsi_ctx);
 		gs_pkcgda_write_rate(&dsi_ctx, ctx->hz);
+		if (mode->hdisplay == 1344)
+			gs_pkcgda_set_panel_feat(&dsi_ctx);
 		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, wrctrld,
 						sizeof(wrctrld));
 		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, brt, sizeof(brt));
@@ -323,10 +370,9 @@ static int gs_pkcgda_prepare(struct drm_panel *panel)
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 	}
 
-	bta_ret = mipi_dsi_dcs_get_power_mode(ctx->dsi, &pwr_mode);
 	dev_info(&ctx->dsi->dev,
-		 "%s prepare: tx_err=%d bta_pwr=0x%02x (ret=%d)\n",
-		 ctx->desc->name, dsi_ctx.accum_err, pwr_mode, bta_ret);
+		 "%s prepare: tx_err=%d brt=0x%04x\n",
+		 ctx->desc->name, dsi_ctx.accum_err, ctx->brightness);
 
 	if (dsi_ctx.accum_err) {
 		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
@@ -349,19 +395,14 @@ static int gs_pkcgda_enable(struct drm_panel *panel)
 {
 	struct gs_pkcgda *ctx = to_gs_pkcgda(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
-	u8 pwr_mode = 0;
-	int bta_ret;
 
 	guard(mutex)(&ctx->lock);
 	if (ctx->enabled)
 		return 0;
 
 	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
-	usleep_range(10000, 12000);
-	bta_ret = mipi_dsi_dcs_get_power_mode(ctx->dsi, &pwr_mode);
-	dev_info(&ctx->dsi->dev,
-		 "%s enable: tx_err=%d bta_pwr=0x%02x (ret=%d)\n",
-		 ctx->desc->name, dsi_ctx.accum_err, pwr_mode, bta_ret);
+	dev_info(&ctx->dsi->dev, "%s enable: tx_err=%d\n",
+		 ctx->desc->name, dsi_ctx.accum_err);
 	if (!dsi_ctx.accum_err)
 		ctx->enabled = true;
 
