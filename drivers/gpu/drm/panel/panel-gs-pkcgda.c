@@ -60,7 +60,9 @@ static inline struct gs_pkcgda *to_gs_pkcgda(struct drm_panel *panel)
 	return container_of(panel, struct gs_pkcgda, panel);
 }
 
-#define CGYDA_MODE(hz, flags) {						\
+#define CGYDA_MODE(hz, type_flags) {					\
+	.type = DRM_MODE_TYPE_DRIVER | (type_flags),			\
+	.flags = DRM_MODE_FLAG_PHSYNC | DRM_MODE_FLAG_PVSYNC,		\
 	.clock = (1280 + 80 + 24 + 42) * (2856 + 12 + 4 + 22) * (hz) / 1000, \
 	.hdisplay = 1280,						\
 	.hsync_start = 1280 + 80,					\
@@ -72,10 +74,11 @@ static inline struct gs_pkcgda *to_gs_pkcgda(struct drm_panel *panel)
 	.vtotal = 2856 + 12 + 4 + 22,					\
 	.width_mm = 66,							\
 	.height_mm = 147,						\
-	.type = DRM_MODE_TYPE_DRIVER | (flags),				\
 }
 
-#define PKKDA_MODE(hz, flags) {						\
+#define PKKDA_MODE(hz, type_flags) {					\
+	.type = DRM_MODE_TYPE_DRIVER | (type_flags),			\
+	.flags = DRM_MODE_FLAG_PHSYNC | DRM_MODE_FLAG_PVSYNC,		\
 	.clock = (1344 + 88 + 24 + 44) * (2992 + 12 + 4 + 22) * (hz) / 1000, \
 	.hdisplay = 1344,						\
 	.hsync_start = 1344 + 88,					\
@@ -87,7 +90,6 @@ static inline struct gs_pkcgda *to_gs_pkcgda(struct drm_panel *panel)
 	.vtotal = 2992 + 12 + 4 + 22,					\
 	.width_mm = 70,							\
 	.height_mm = 156,						\
-	.type = DRM_MODE_TYPE_DRIVER | (flags),				\
 }
 
 static const struct drm_display_mode cgyda_modes[] = {
