@@ -102,7 +102,7 @@
 		compatible = "verisilicon,dc9x00-mipi-dsi2h";
 		reg = <0x0 0x0f7d8000 0x0 0x800>;
 		clocks = <&cpm MALIBU_CPM_CLK_DSI0_PIXEL>,
-			 <&cpm MALIBU_CPM_CLK_DISPLAY_BE>,
+			 <&cpm MALIBU_CPM_CLK_DSI_PHY>,
 			 <&cpm MALIBU_CPM_CLK_DSI_PHY>;
 		clock-names = "pix", "sys", "pclk";
 		phys = <&dsi0_phy 0>;
@@ -114,6 +114,7 @@
 		max_data_lanes = <4>;
 		is_cphy = <0>;
 		clk_type = <1>;
+		high_speed = <1>;
 		datarate = <0x558>;
 		ppi_width = <1>;
 		ipi_clk = <0x124f8>;
@@ -130,6 +131,7 @@
 		mode_ctrl = <3>;
 		auto_calc_en = <1>;
 		dynamic_hs_clk_en;
+		hs_link_enable;
 		status = "disabled";
 
 		ports {
