@@ -14,6 +14,7 @@
 #define AOC_FIRMWARE_OFFSET_INVALID 0xffffffff
 
 #define AOC_AUTH_HEADER_SIZE 4096
+#define AOC_PQ_AUTH_HEADER_SIZE 20480
 
 struct iommu_entry {
     uint64_t value;
@@ -53,6 +54,10 @@ struct iommu_entry *_aoc_fw_iommu_entry(const struct firmware *fw);
 struct aoc_image_config *_aoc_fw_image_config(const struct firmware *fw);
 
 u32 _aoc_fw_get_header_version(const struct firmware *fw);
+
+u32 _aoc_fw_header_size(const struct firmware *fw);
+
+bool _aoc_fw_has_pq_header(const struct firmware *fw);
 
 uint16_t _aoc_fw_bl_size(const struct firmware *fw);
 
