@@ -272,19 +272,15 @@ static void ufs_malibu_power_down(struct ufs_malibu *ufs)
 		pm_runtime_put_sync_suspend(ufs->core_pd);
 		ufs->core_pd_active = false;
 	}
-	/*
-	 * Unprepare malibu-ufs-gpio-ref after HsioSUfs.v collapses and before
-	 * HsioSUfsPrep.v powers off so CPM LPCM gating completes cleanly.
-	 */
-	if (ufs->device.refclk_enabled) {
-		clk_disable_unprepare(ufs->device.refclk);
-		ufs->device.refclk_enabled = false;
-	}
 	pm_runtime_put_sync_suspend(ufs->prep_pd);
 	if (!ufs->clks_suspended) {
 		clk_disable_unprepare(ufs->core_clk);
 		/* Keep Deep H8 prepared until the host controller has stopped. */
 		clk_disable_unprepare(ufs->deep_h8);
+	}
+	if (ufs->device.refclk_enabled) {
+		clk_disable_unprepare(ufs->device.refclk);
+		ufs->device.refclk_enabled = false;
 	}
 }
 
@@ -298,12 +294,12 @@ static int ufs_malibu_prep_pd_notify(struct notifier_block *nb,
 	case GENPD_NOTIFY_OFF:
 		if (!ufs->suspended || ufs->clks_suspended)
 			return NOTIFY_OK;
+		clk_disable_unprepare(ufs->core_clk);
+		clk_disable_unprepare(ufs->deep_h8);
 		if (ufs->device.refclk_enabled) {
 			clk_disable_unprepare(ufs->device.refclk);
 			ufs->device.refclk_enabled = false;
 		}
-		clk_disable_unprepare(ufs->core_clk);
-		clk_disable_unprepare(ufs->deep_h8);
 		ufs->clks_suspended = true;
 		return NOTIFY_OK;
 	case GENPD_NOTIFY_PRE_ON:
@@ -563,20 +559,11 @@ static int ufs_malibu_suspend(struct device *dev)
 
 	ufs_malibu_phy_restore_refclk(&ufs->phy);
 
-	if (ufs->core_pd_active) {
-		pm_runtime_put_sync_suspend(ufs->core_pd);
-		ufs->core_pd_active = false;
-	}
 	/*
-	 * Unprepare malibu-ufs-gpio-ref here while HsioSUfsPrep.v is still
-	 * powered and CPM mailbox IRQs are active, rather than in noirq
-	 * GENPD_NOTIFY_OFF after HsioSUfsPrep.v collapses.
+	 * Keep core_clk, deep_h8, and device.refclk until noirq
+	 * GENPD_NOTIFY_OFF collapses HsioSUfsPrep.v; CPM LPCM rejects
+	 * gating gpio-ref while HsioSUfsPrep.v is still powered (-110).
 	 */
-	if (ufs->device.refclk_enabled) {
-		clk_disable_unprepare(ufs->device.refclk);
-		ufs->device.refclk_enabled = false;
-	}
-
 	ufs->prep_resume_err = 0;
 	ufs->prep_prepared = false;
 	ufs->suspended = true;
