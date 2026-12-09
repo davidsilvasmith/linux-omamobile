@@ -570,8 +570,9 @@ static int malibu_lsioe_resume_early(struct device *dev)
 	return 0;
 }
 
-static DEFINE_LATE_DEV_PM_OPS(malibu_lsioe_pm_ops, malibu_lsioe_suspend_late,
-			      malibu_lsioe_resume_early);
+static const struct dev_pm_ops malibu_lsioe_pm_ops = {
+	LATE_SYSTEM_SLEEP_PM_OPS(malibu_lsioe_suspend_late, malibu_lsioe_resume_early)
+};
 
 static const struct of_device_id malibu_lsioe_of_match[] = {
 	{ .compatible = "google,malibu-lsioe-i2c3-pinctrl" },
