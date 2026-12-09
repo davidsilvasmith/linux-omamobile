@@ -10,9 +10,10 @@ maintainers:
   - Peter Griffin <peter.griffin@linaro.org>
 
 description: |
-  Non-queued Google Message Box Architecture (MBA) control mailbox exposing a
-  single mailbox channel backed by client and optional global syscon regmaps
-  (such as the GSA client mailbox on Tensor G6 / Malibu).
+  Google Message Box Architecture (MBA) control mailbox exposing a single
+  payload-backed channel or up to 32 doorbell-mode channels backed by MMIO or
+  client and optional global syscon regmaps (such as the GSA client mailbox
+  and AoC doorbell controllers on Tensor G6 / Malibu).
 
 properties:
   compatible:
@@ -26,6 +27,12 @@ properties:
 
   '#mbox-cells':
     const: 1
+
+  doorbell-mode:
+    type: boolean
+    description:
+      Operate as a multi-channel MBA v3 doorbell controller instead of a
+      single payload-backed control mailbox.
 
   google,syscon-client-phandle:
     $ref: /schemas/types.yaml#/definitions/phandle
