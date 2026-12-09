@@ -268,16 +268,23 @@ static void ufs_malibu_power_down(struct ufs_malibu *ufs)
 {
 	ufs_malibu_device_off(&ufs->device);
 	ufs_malibu_phy_restore_refclk(&ufs->phy);
-	pm_runtime_put_sync_suspend(ufs->core_pd);
+	if (ufs->core_pd_active) {
+		pm_runtime_put_sync_suspend(ufs->core_pd);
+		ufs->core_pd_active = false;
+	}
+	/*
+	 * Unprepare malibu-ufs-gpio-ref after HsioSUfs.v collapses and before
+	 * HsioSUfsPrep.v powers off so CPM LPCM gating completes cleanly.
+	 */
+	if (ufs->device.refclk_enabled) {
+		clk_disable_unprepare(ufs->device.refclk);
+		ufs->device.refclk_enabled = false;
+	}
 	pm_runtime_put_sync_suspend(ufs->prep_pd);
 	if (!ufs->clks_suspended) {
 		clk_disable_unprepare(ufs->core_clk);
 		/* Keep Deep H8 prepared until the host controller has stopped. */
 		clk_disable_unprepare(ufs->deep_h8);
-	}
-	if (ufs->device.refclk_enabled) {
-		clk_disable_unprepare(ufs->device.refclk);
-		ufs->device.refclk_enabled = false;
 	}
 }
 
@@ -448,6 +455,7 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 	ret = pm_runtime_resume_and_get(ufs->core_pd);
 	if (ret < 0)
 		goto put_prep;
+	ufs->core_pd_active = true;
 	ret = ufs_malibu_phy_wait_power(&ufs->phy);
 	if (ret)
 		goto put_cpm;
@@ -486,7 +494,14 @@ device_off:
 	ufs_malibu_device_off(&ufs->device);
 put_core:
 	ufs_malibu_phy_restore_refclk(&ufs->phy);
-	pm_runtime_put_sync_suspend(ufs->core_pd);
+	if (ufs->core_pd_active) {
+		pm_runtime_put_sync_suspend(ufs->core_pd);
+		ufs->core_pd_active = false;
+	}
+	if (ufs->device.refclk_enabled) {
+		clk_disable_unprepare(ufs->device.refclk);
+		ufs->device.refclk_enabled = false;
+	}
 put_prep:
 	pm_runtime_put_sync_suspend(ufs->prep_pd);
 disable_core_clk:
@@ -548,6 +563,20 @@ static int ufs_malibu_suspend(struct device *dev)
 
 	ufs_malibu_phy_restore_refclk(&ufs->phy);
 
+	if (ufs->core_pd_active) {
+		pm_runtime_put_sync_suspend(ufs->core_pd);
+		ufs->core_pd_active = false;
+	}
+	/*
+	 * Unprepare malibu-ufs-gpio-ref here while HsioSUfsPrep.v is still
+	 * powered and CPM mailbox IRQs are active, rather than in noirq
+	 * GENPD_NOTIFY_OFF after HsioSUfsPrep.v collapses.
+	 */
+	if (ufs->device.refclk_enabled) {
+		clk_disable_unprepare(ufs->device.refclk);
+		ufs->device.refclk_enabled = false;
+	}
+
 	ufs->prep_resume_err = 0;
 	ufs->prep_prepared = false;
 	ufs->suspended = true;
@@ -584,7 +613,10 @@ static int ufs_malibu_resume(struct device *dev)
 		 * pm_test=devices skips noirq genpd power collapse; cycle the
 		 * UFS domains explicitly so HsioSUfs.v re-runs cold PHY init.
 		 */
-		pm_runtime_put_sync_suspend(ufs->core_pd);
+		if (ufs->core_pd_active) {
+			pm_runtime_put_sync_suspend(ufs->core_pd);
+			ufs->core_pd_active = false;
+		}
 		pm_runtime_put_sync_suspend(ufs->prep_pd);
 		ret = pm_runtime_resume_and_get(ufs->prep_pd);
 		if (ret < 0) {
@@ -602,11 +634,14 @@ static int ufs_malibu_resume(struct device *dev)
 				return ret;
 			}
 		}
+	}
+	if (!ufs->core_pd_active) {
 		ret = pm_runtime_resume_and_get(ufs->core_pd);
 		if (ret < 0) {
 			dev_err(dev, "resume: core_pd get failed: %d\n", ret);
 			return ret;
 		}
+		ufs->core_pd_active = true;
 	}
 
 	ret = malibu_cpm_ufs_decouple_enable(ufs->cpm);

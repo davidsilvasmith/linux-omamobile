@@ -60,6 +60,7 @@ struct ufs_malibu {
 	struct notifier_block prep_nb;
 	int prep_resume_err;
 	bool prep_prepared;
+	bool core_pd_active;
 	bool suspended;
 	bool clks_suspended;
 };
