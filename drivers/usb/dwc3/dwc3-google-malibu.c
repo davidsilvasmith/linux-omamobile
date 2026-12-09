@@ -42,6 +42,7 @@ struct malibu_dwc3 {
 	enum usb_role role;
 	bool repeater_active;
 	bool suspended;
+	bool powered;
 };
 
 /* Serialize callback entry with clearing a removed switch's private data. */
@@ -237,10 +238,6 @@ static int malibu_dwc3_power_on(struct malibu_dwc3 *malibu)
 	u32 value;
 	int ret;
 
-	value = readl(malibu->top + MALIBU_USB_TOP_CFG1);
-	writel(value | MALIBU_USB_TOP_CFG1_USB2_ONLY,
-	       malibu->top + MALIBU_USB_TOP_CFG1);
-
 	ret = clk_bulk_prepare_enable(ARRAY_SIZE(malibu->clks), malibu->clks);
 	if (ret) {
 		dev_err(malibu->dev, "failed to enable wrapper clocks: %pe\n",
@@ -248,13 +245,24 @@ static int malibu_dwc3_power_on(struct malibu_dwc3 *malibu)
 		return ret;
 	}
 
-	ret = reset_control_bulk_deassert(ARRAY_SIZE(malibu->resets),
-					  malibu->resets);
+	/* Unreset APB/top CSRs before latching USB2-only with core resets held. */
+	ret = reset_control_bulk_deassert(2, &malibu->resets[3]);
 	if (ret) {
-		dev_err(malibu->dev, "failed to release wrapper resets: %pe\n",
+		dev_err(malibu->dev, "failed to release wrapper APB/top resets: %pe\n",
 			ERR_PTR(ret));
-		clk_bulk_disable_unprepare(ARRAY_SIZE(malibu->clks), malibu->clks);
-		return ret;
+		goto disable_clks;
+	}
+
+	value = readl(malibu->top + MALIBU_USB_TOP_CFG1);
+	writel(value | MALIBU_USB_TOP_CFG1_USB2_ONLY,
+	       malibu->top + MALIBU_USB_TOP_CFG1);
+
+	ret = reset_control_bulk_deassert(3, malibu->resets);
+	if (ret) {
+		dev_err(malibu->dev, "failed to release wrapper core resets: %pe\n",
+			ERR_PTR(ret));
+		reset_control_bulk_assert(2, &malibu->resets[3]);
+		goto disable_clks;
 	}
 
 	if (!(readl(malibu->top + MALIBU_USB_TOP_CFG1) &
@@ -262,11 +270,16 @@ static int malibu_dwc3_power_on(struct malibu_dwc3 *malibu)
 		dev_err(malibu->dev, "USB2-only mode did not latch\n");
 		reset_control_bulk_assert(ARRAY_SIZE(malibu->resets),
 					  malibu->resets);
-		clk_bulk_disable_unprepare(ARRAY_SIZE(malibu->clks), malibu->clks);
-		return -EIO;
+		ret = -EIO;
+		goto disable_clks;
 	}
 
+	malibu->powered = true;
 	return 0;
+
+disable_clks:
+	clk_bulk_disable_unprepare(ARRAY_SIZE(malibu->clks), malibu->clks);
+	return ret;
 }
 
 static void malibu_dwc3_power_off(void *data)
@@ -274,6 +287,10 @@ static void malibu_dwc3_power_off(void *data)
 	struct malibu_dwc3 *malibu = data;
 	int ret;
 
+	if (!malibu->powered)
+		return;
+
+	malibu->powered = false;
 	ret = reset_control_bulk_assert(ARRAY_SIZE(malibu->resets), malibu->resets);
 	if (ret)
 		dev_warn(malibu->dev, "failed to assert wrapper resets: %pe\n",
