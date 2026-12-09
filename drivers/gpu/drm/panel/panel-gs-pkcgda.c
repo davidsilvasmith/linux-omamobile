@@ -26,7 +26,7 @@
 #include <drm/drm_panel.h>
 
 #define PKCGDA_MAX_BRIGHTNESS		4095
-#define PKCGDA_DEFAULT_BRIGHTNESS	2048
+#define PKCGDA_DEFAULT_BRIGHTNESS	4095
 
 struct gs_pkcgda_desc {
 	const char *name;
@@ -264,6 +264,19 @@ static void gs_pkcgda_set_panel_feat(struct mipi_dsi_multi_context *dsi_ctx)
 	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0xa5, 0xa5);
 }
 
+static void gs_pkcgda_write_ctrl_brightness(struct gs_pkcgda *ctx,
+					    struct mipi_dsi_multi_context *dsi_ctx)
+{
+	const u8 wrctrld[] = { MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x20 };
+	const u8 brt[] = {
+		MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
+		ctx->brightness >> 8, ctx->brightness & 0xff,
+	};
+
+	mipi_dsi_dcs_write_buffer_multi(dsi_ctx, wrctrld, sizeof(wrctrld));
+	mipi_dsi_dcs_write_buffer_multi(dsi_ctx, brt, sizeof(brt));
+}
+
 static void gs_pkcgda_power_off_rails(struct gs_pkcgda *ctx)
 {
 	regulator_disable(ctx->supplies[2].consumer);
@@ -345,11 +358,6 @@ static int gs_pkcgda_prepare(struct drm_panel *panel)
 			MIPI_DCS_SET_PAGE_ADDRESS,
 			0x00, 0x00, vmax >> 8, vmax & 0xff,
 		};
-		const u8 wrctrld[] = { MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x20 };
-		const u8 brt[] = {
-			MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
-			ctx->brightness >> 8, ctx->brightness & 0xff,
-		};
 
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
 		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, c3_seq,
@@ -359,12 +367,10 @@ static int gs_pkcgda_prepare(struct drm_panel *panel)
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 		gs_pkcgda_update_ffc(&dsi_ctx);
 		gs_pkcgda_te2_setting(&dsi_ctx);
-		gs_pkcgda_write_rate(&dsi_ctx, ctx->hz);
 		if (mode->hdisplay == 1344)
 			gs_pkcgda_set_panel_feat(&dsi_ctx);
-		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, wrctrld,
-						sizeof(wrctrld));
-		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, brt, sizeof(brt));
+		gs_pkcgda_write_rate(&dsi_ctx, ctx->hz);
+		gs_pkcgda_write_ctrl_brightness(ctx, &dsi_ctx);
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf7, 0x2f);
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
@@ -400,6 +406,7 @@ static int gs_pkcgda_enable(struct drm_panel *panel)
 	if (ctx->enabled)
 		return 0;
 
+	gs_pkcgda_write_ctrl_brightness(ctx, &dsi_ctx);
 	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
 	dev_info(&ctx->dsi->dev, "%s enable: tx_err=%d\n",
 		 ctx->desc->name, dsi_ctx.accum_err);
