@@ -94,8 +94,10 @@ static void st_nci_i2c_disable(void *phy_id)
 {
 	struct st_nci_i2c_phy *phy = phy_id;
 
-	disable_irq_nosync(phy->i2c_dev->irq);
-	phy->irq_active = false;
+	if (phy->irq_active) {
+		disable_irq_nosync(phy->i2c_dev->irq);
+		phy->irq_active = false;
+	}
 
 	if (phy->clk_on) {
 		clk_disable_unprepare(phy->clk);
@@ -372,6 +374,8 @@ static void st_nci_i2c_remove(struct i2c_client *client)
 {
 	struct st_nci_i2c_phy *phy = i2c_get_clientdata(client);
 
+	disable_irq(client->irq);
+	phy->irq_active = false;
 	ndlc_remove(phy->ndlc);
 }
 
