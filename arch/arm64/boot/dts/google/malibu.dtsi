@@ -896,6 +896,7 @@
 				  "ltssm_int", "aggr_err";
 		phys = <&pcie_phy>;
 		phy-names = "pcie";
+		power-domains = <&cpm MALIBU_CPM_PD_PCIE_CTRL0>;
 		google,top-psm-state = <&pcie_top_psm_state>;
 		google,pcie-subsystem-general = <&pcie_subsystem_general>;
 		reset-gpios = <&pcie_pinctrl 1 GPIO_ACTIVE_LOW>;
