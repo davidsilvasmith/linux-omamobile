@@ -56,8 +56,9 @@ properties:
       domain 12 is DPU FE0 (child of the back end), domain 13 is DPU FE1
       (child of DPU FE0), domain 14 is DSI1 (child of the back end),
       domain 15 is the PCIe subsystem wrapper (pcie.v), domain 16 is
-      PCIe controller 1 (child of domain 17), and domain 17 is the PCIe
-      top/PHY domain (PcieTop.v, child of domain 15).
+      PCIe controller 1 (child of domain 17), domain 17 is the PCIe
+      top/PHY domain (PcieTop.v, child of domain 15), and domain 18 is
+      the AoC/AURDSP subsystem power domain (aurdsp.v).
 
   regulators:
     type: object
