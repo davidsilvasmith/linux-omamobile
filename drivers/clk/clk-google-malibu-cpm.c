@@ -52,6 +52,8 @@
 #define MALIBU_CPM_DISPLAY_FE1_CLOCK	0x06
 #define MALIBU_CPM_DPU_CHNL_CLOCK	0x00
 #define MALIBU_CPM_CLOCK_GET_STATUS	2
+#define MALIBU_CPM_CLOCK_GET_RATE	3
+#define MALIBU_CPM_CLOCK_SET_RATE	5
 
 #define MALIBU_MBFS_DESTINATION		0x14
 #define MALIBU_MBFS_TIMEOUT_MS		10000
@@ -109,6 +111,8 @@ struct malibu_cpm {
 struct malibu_cpm_clock {
 	struct clk_hw hw;
 	struct malibu_cpm *cpm;
+	const unsigned long *rates;
+	size_t num_rates;
 	u8 domain;
 	u8 resource;
 };
@@ -830,7 +834,7 @@ static unsigned long malibu_cpm_display_clock_rate(struct clk_hw *hw,
 {
 	struct malibu_cpm_clock *clock = container_of(hw, struct malibu_cpm_clock, hw);
 	u32 command = malibu_cpm_command(MALIBU_CPM_CLOCK_SERVICE, clock->domain,
-					clock->resource, 3);
+					clock->resource, MALIBU_CPM_CLOCK_GET_RATE);
 	s32 reply;
 	int ret;
 
@@ -838,6 +842,50 @@ static unsigned long malibu_cpm_display_clock_rate(struct clk_hw *hw,
 	if (!ret && reply >= 0)
 		return reply;
 	return 0;
+}
+
+static int malibu_cpm_display_clock_determine_rate(struct clk_hw *hw,
+						   struct clk_rate_request *req)
+{
+	struct malibu_cpm_clock *clock = container_of(hw, struct malibu_cpm_clock, hw);
+	unsigned long best = 0;
+	size_t i;
+
+	if (!clock->num_rates)
+		return -EINVAL;
+
+	for (i = 0; i < clock->num_rates; i++) {
+		unsigned long r = clock->rates[i];
+
+		if (r < req->min_rate || r > req->max_rate)
+			continue;
+		best = r;
+		if (r >= req->rate)
+			break;
+	}
+	if (!best)
+		return -EINVAL;
+	req->rate = best;
+	return 0;
+}
+
+static int malibu_cpm_display_clock_set_rate(struct clk_hw *hw, unsigned long rate,
+					     unsigned long parent_rate)
+{
+	struct malibu_cpm_clock *clock = container_of(hw, struct malibu_cpm_clock, hw);
+	u32 command = malibu_cpm_command(MALIBU_CPM_CLOCK_SERVICE, clock->domain,
+					 clock->resource, MALIBU_CPM_CLOCK_SET_RATE);
+	s32 reply;
+	int ret;
+
+	if (rate > U32_MAX)
+		return -EINVAL;
+
+	ret = malibu_cpm_lpcm_request(clock->cpm, command, (u32)rate,
+				      MALIBU_CPM_CLOCK_TIMEOUT_MS, &reply);
+	if (ret)
+		return ret;
+	return malibu_cpm_translate_error(reply, true);
 }
 
 static const struct clk_ops malibu_cpm_clock_ops = {
@@ -849,6 +897,8 @@ static const struct clk_ops malibu_cpm_clock_ops = {
 /* CPM sequences DPU LPCM/GPCM clock gating internally with MBFS power_req. */
 static const struct clk_ops malibu_cpm_display_clock_ops = {
 	.recalc_rate = malibu_cpm_display_clock_rate,
+	.determine_rate = malibu_cpm_display_clock_determine_rate,
+	.set_rate = malibu_cpm_display_clock_set_rate,
 };
 
 static unsigned long malibu_cpm_ufs_mphy_rate(struct clk_hw *hw, unsigned long parent_rate)
@@ -1323,11 +1373,22 @@ static int malibu_cpm_register_domains(struct malibu_cpm *cpm)
 
 static int malibu_cpm_register_clocks(struct malibu_cpm *cpm)
 {
+	static const unsigned long dpu_rates[] = {
+		200000000, 356000000, 480000000, 672000000,
+	};
+	static const unsigned long dsi_pixel_rates[] = {
+		50000000, 100000000, 150000000,
+	};
+	static const unsigned long dsi_phy_rates[] = {
+		300000000,
+	};
 	static const struct {
 		const char *name;
 		u8 domain;
 		u8 resource;
 		const struct clk_ops *ops;
+		const unsigned long *rates;
+		size_t num_rates;
 	} gates[] = {
 		[MALIBU_CPM_CLK_USBC_STICKY] = { "malibu-usbc-sticky", MALIBU_CPM_HSION_DOMAIN, 0 },
 		[MALIBU_CPM_CLK_USBC_NON_STICKY] = {
@@ -1354,21 +1415,25 @@ static int malibu_cpm_register_clocks(struct malibu_cpm *cpm)
 			"malibu-dsi0-pixel", MALIBU_CPM_DISPLAY_DOMAIN,
 			MALIBU_CPM_DSI0_PIXEL_CLOCK,
 			&malibu_cpm_display_clock_ops,
+			dsi_pixel_rates, ARRAY_SIZE(dsi_pixel_rates),
 		},
 		[MALIBU_CPM_CLK_DSI_PHY] = {
 			"malibu-dsi-phy", MALIBU_CPM_DISPLAY_DOMAIN,
 			MALIBU_CPM_DSI_PHY_CLOCK,
 			&malibu_cpm_display_clock_ops,
+			dsi_phy_rates, ARRAY_SIZE(dsi_phy_rates),
 		},
 		[MALIBU_CPM_CLK_DISPLAY_BE] = {
 			"malibu-display-be", MALIBU_CPM_DISPLAY_DOMAIN,
 			MALIBU_CPM_DISPLAY_BE_CLOCK,
 			&malibu_cpm_display_clock_ops,
+			dpu_rates, ARRAY_SIZE(dpu_rates),
 		},
 		[MALIBU_CPM_CLK_DISPLAY_FE0] = {
 			"malibu-display-fe0", MALIBU_CPM_DISPLAY_DOMAIN,
 			MALIBU_CPM_DISPLAY_FE0_CLOCK,
 			&malibu_cpm_display_clock_ops,
+			dpu_rates, ARRAY_SIZE(dpu_rates),
 		},
 		[MALIBU_CPM_CLK_I2C4] = { "malibu-i2c4", MALIBU_CPM_LSIOE_DOMAIN, 0x8 },
 		[MALIBU_CPM_CLK_I2C4_APB] = { "malibu-i2c4-apb", MALIBU_CPM_LSIOE_DOMAIN, 0x16 },
@@ -1376,11 +1441,13 @@ static int malibu_cpm_register_clocks(struct malibu_cpm *cpm)
 			"malibu-display-fe1", MALIBU_CPM_DISPLAY_DOMAIN,
 			MALIBU_CPM_DISPLAY_FE1_CLOCK,
 			&malibu_cpm_display_clock_ops,
+			dpu_rates, ARRAY_SIZE(dpu_rates),
 		},
 		[MALIBU_CPM_CLK_DPU_CHNL] = {
 			"malibu-dpu-chnl", MALIBU_CPM_GPCM_DPU_DOMAIN,
 			MALIBU_CPM_DPU_CHNL_CLOCK,
 			&malibu_cpm_display_clock_ops,
+			dpu_rates, ARRAY_SIZE(dpu_rates),
 		},
 	};
 	struct clk_hw_onecell_data *clocks;
@@ -1411,6 +1478,8 @@ static int malibu_cpm_register_clocks(struct malibu_cpm *cpm)
 		if (!clock)
 			return -ENOMEM;
 		clock->cpm = cpm;
+		clock->rates = gates[id].rates;
+		clock->num_rates = gates[id].num_rates;
 		clock->domain = gates[id].domain;
 		clock->resource = gates[id].resource;
 		clock->hw.init = &init;
