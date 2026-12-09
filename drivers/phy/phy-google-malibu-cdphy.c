@@ -978,6 +978,15 @@ static void __iomem *dw_cdphy_ioremap_apb(struct platform_device *pdev)
 	return devm_platform_ioremap_resource(pdev, 1);
 }
 
+static void dw_cdphy_cb_cleanup(void *data)
+{
+	struct dw_mipi_cdphy *cdphy = data;
+
+	guard(mutex)(&dw_cdphy_cb_lock);
+	if (cdphy->is_primary)
+		dw_cdphy_shared_cb_ctrl_val = 0;
+}
+
 static int malibu_cdphy_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -1024,6 +1033,10 @@ static int malibu_cdphy_probe(struct platform_device *pdev)
 	cdphy->non24x_fix = of_property_read_bool(dev->of_node, "non24x_fix");
 
 	platform_set_drvdata(pdev, cdphy);
+
+	ret = devm_add_action_or_reset(dev, dw_cdphy_cb_cleanup, cdphy);
+	if (ret)
+		return ret;
 
 	ret = devm_pm_runtime_enable(dev);
 	if (ret)
