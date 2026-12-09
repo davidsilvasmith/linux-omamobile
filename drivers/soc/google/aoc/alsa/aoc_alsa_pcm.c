@@ -7,6 +7,7 @@
  */
 
 #include <linux/dma-mapping.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/version.h>
@@ -136,45 +137,48 @@ void aoc_timer_stop_sync(struct aoc_alsa_stream *alsa_stream)
 
 bool aoc_pcm_update_pos(struct aoc_alsa_stream *alsa_stream, unsigned long consumed)
 {
-	unsigned long buffer_cnt;
-	unsigned int adjust_pos = 0;
+	u64 total_consumed;
+	u64 prev_total;
+	u64 buffer_cnt;
+	u64 delta;
+	u32 adjust_pos;
+	u32 new_pos;
 
-	/* Update the pcm pointer  */
-	if (unlikely(alsa_stream->n_overflow)) {
-		alsa_stream->pos = (consumed + 0x100000000 * alsa_stream->n_overflow -
-				    alsa_stream->hw_ptr_base) %
-				   alsa_stream->buffer_size;
-		buffer_cnt =  (consumed + 0x100000000 * alsa_stream->n_overflow -
-					alsa_stream->hw_ptr_base) / alsa_stream->buffer_size;
-	} else {
-		alsa_stream->pos = (consumed - alsa_stream->hw_ptr_base) % alsa_stream->buffer_size;
-		buffer_cnt =  (consumed - alsa_stream->hw_ptr_base) / alsa_stream->buffer_size;
+	if (!alsa_stream->buffer_size || !alsa_stream->period_size)
+		return false;
+
+	total_consumed = (u64)consumed + (0x100000000ULL * alsa_stream->n_overflow);
+	if (total_consumed < alsa_stream->hw_ptr_base)
+		return false;
+	total_consumed -= alsa_stream->hw_ptr_base;
+
+	prev_total = (u64)alsa_stream->prev_buffer_cnt * alsa_stream->buffer_size +
+		     alsa_stream->prev_pos;
+	if (total_consumed < prev_total)
+		return false;
+
+	delta = total_consumed - prev_total;
+	if (delta < alsa_stream->period_size)
+		return false;
+
+	/* Align reported ring position to a period boundary before buffer wrap. */
+	div_u64_rem(delta, alsa_stream->period_size, &adjust_pos);
+	if (adjust_pos) {
+		total_consumed -= adjust_pos;
+		delta -= adjust_pos;
 	}
 
-	/* Update hw_ptr if the consumed data is equal to or bigger than one period */
-	if (buffer_cnt == alsa_stream->prev_buffer_cnt)
-		alsa_stream->pos_delta = alsa_stream->pos - alsa_stream->prev_pos;
-	else {
-		alsa_stream->pos_delta = (alsa_stream->pos + alsa_stream->buffer_size *
-					 (buffer_cnt - alsa_stream->prev_buffer_cnt)) -
-					 alsa_stream->prev_pos;
-		if ((buffer_cnt - alsa_stream->prev_buffer_cnt) != 1)
-			pr_warn("idx(%d): buffer_cnt %ld, prev_buffer_cnt %ld, pos_delta = %d\n",
-					alsa_stream->idx, buffer_cnt, alsa_stream->prev_buffer_cnt,
-					alsa_stream->pos_delta);
-		alsa_stream->prev_buffer_cnt = buffer_cnt;
-	}
+	alsa_stream->pos_delta = (unsigned int)delta;
+	buffer_cnt = div_u64_rem(total_consumed, alsa_stream->buffer_size, &new_pos);
+	alsa_stream->pos = new_pos;
+	if (buffer_cnt > alsa_stream->prev_buffer_cnt &&
+	    (buffer_cnt - alsa_stream->prev_buffer_cnt) != 1)
+		pr_warn("idx(%d): buffer_cnt %llu, prev_buffer_cnt %lu, pos_delta = %u\n",
+			alsa_stream->idx, buffer_cnt, alsa_stream->prev_buffer_cnt,
+			alsa_stream->pos_delta);
+	alsa_stream->prev_buffer_cnt = (unsigned long)buffer_cnt;
 
-	/* Update the pos to a multiple of the period size */
-	if (alsa_stream->pos_delta > alsa_stream->period_size) {
-		adjust_pos = alsa_stream->pos_delta % alsa_stream->period_size;
-		if (adjust_pos) {
-			alsa_stream->pos -= adjust_pos;
-			alsa_stream->prev_consumed -= adjust_pos;
-		}
-	}
-
-	return alsa_stream->pos_delta >= alsa_stream->period_size;
+	return true;
 }
 
 /* Hardware definition
