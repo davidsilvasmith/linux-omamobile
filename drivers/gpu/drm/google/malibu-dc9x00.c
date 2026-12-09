@@ -1715,29 +1715,18 @@ static int malibu_dc9x00_probe(struct platform_device *pdev)
 			return ret;
 	}
 
-	if (dev->pm_domain || (dc->pd_list && dc->pd_list->num_pds)) {
-		if (dc->pd_list) {
-			unsigned int i;
+	if (dc->pd_list && dc->pd_list->num_pds) {
+		unsigned int i;
 
-			ret = devm_add_action_or_reset(dev, malibu_dc9x00_pd_put, dc);
-			if (ret)
+		ret = devm_add_action_or_reset(dev, malibu_dc9x00_pd_put, dc);
+		if (ret)
+			return ret;
+		for (i = 0; i < dc->pd_list->num_pds; i++) {
+			ret = pm_runtime_resume_and_get(dc->pd_list->pd_devs[i]);
+			if (ret < 0)
 				return ret;
-			for (i = 0; i < dc->pd_list->num_pds; i++) {
-				ret = pm_runtime_resume_and_get(dc->pd_list->pd_devs[i]);
-				if (ret < 0)
-					return ret;
-				dc->num_pds_active = i + 1;
-			}
+			dc->num_pds_active = i + 1;
 		}
-		ret = devm_pm_runtime_enable(dev);
-		if (ret)
-			return ret;
-		ret = pm_runtime_resume_and_get(dev);
-		if (ret < 0)
-			return ret;
-		ret = devm_add_action_or_reset(dev, malibu_dc9x00_pm_put, dc);
-		if (ret)
-			return ret;
 	}
 
 	clk = devm_clk_get_optional_enabled(dev, "be");
@@ -1755,6 +1744,22 @@ static int malibu_dc9x00_probe(struct platform_device *pdev)
 	clk_chnl = devm_clk_get_optional_enabled(dev, "chnl");
 	if (IS_ERR(clk_chnl))
 		return PTR_ERR(clk_chnl);
+
+	/*
+	 * Register pm_put after the DPU clocks so devm LIFO unwind suspends
+	 * MMIO registers before gating be/fe0/fe1/chnl clocks on rmmod.
+	 */
+	if (dev->pm_domain || (dc->pd_list && dc->pd_list->num_pds)) {
+		ret = devm_pm_runtime_enable(dev);
+		if (ret)
+			return ret;
+		ret = pm_runtime_resume_and_get(dev);
+		if (ret < 0)
+			return ret;
+		ret = devm_add_action_or_reset(dev, malibu_dc9x00_pm_put, dc);
+		if (ret)
+			return ret;
+	}
 
 	be_iso = readl(dc->regs + DC9X00_BE_CLK_ISO);
 	if (be_iso)
