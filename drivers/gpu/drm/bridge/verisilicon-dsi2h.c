@@ -387,6 +387,8 @@ static ssize_t dw_mipi_dsi2h_host_transfer(struct mipi_dsi_host *host,
 	struct mipi_dsi_packet packet;
 	const u8 *tx_buf;
 	u32 hdr_val = 0, rx_hdr = 0, val;
+	u32 cur_mode = 0, restore_mode = 0;
+	bool restore_cmd_mode = false;
 	size_t len, i, j;
 	int ret;
 
@@ -403,14 +405,37 @@ static ssize_t dw_mipi_dsi2h_host_transfer(struct mipi_dsi_host *host,
 	if (ret < 0)
 		return ret;
 
+	if (!(dsi2h->mode_flags & MIPI_DSI_MODE_VIDEO) &&
+	    !regmap_read(dsi2h->regmap, DSI2H_MODE_STATUS, &cur_mode) &&
+	    cur_mode != 2) {
+		u32 core_sts = 0;
+
+		ret = regmap_read_poll_timeout(dsi2h->regmap, DSI2H_CORE_STATUS,
+					       core_sts,
+					       !(core_sts & DSI2H_IPI_BUSY),
+					       DSI2H_CRI_POLL_US, 25000);
+		if (ret) {
+			regmap_update_bits(dsi2h->regmap, DSI2H_SOFT_RESET,
+					   DSI2H_IPI_RSTN, 0);
+			udelay(5);
+			regmap_update_bits(dsi2h->regmap, DSI2H_SOFT_RESET,
+					   DSI2H_IPI_RSTN, DSI2H_IPI_RSTN);
+		}
+		ret = dw_mipi_dsi2h_set_mode(dsi2h, 2);
+		if (ret)
+			goto out_pm;
+		restore_mode = cur_mode;
+		restore_cmd_mode = true;
+	}
+
 	ret = dw_mipi_dsi2h_exit_ulps(dsi2h);
 	if (ret)
-		goto out_pm;
+		goto out_restore_mode;
 
 	ret = dw_dsi2h_wait_cri_not_busy(dsi2h);
 	if (ret) {
 		dw_dsi2h_dump_cri_timeout(dsi2h, 0);
-		goto out_pm;
+		goto out_restore_mode;
 	}
 
 	if (msg->rx_buf && msg->rx_len) {
@@ -420,12 +445,12 @@ static ssize_t dw_mipi_dsi2h_host_transfer(struct mipi_dsi_host *host,
 
 		ret = regmap_write(dsi2h->regmap, DSI2H_CRI_TX_HDR, mrps);
 		if (ret)
-			goto out_pm;
+			goto out_restore_mode;
 		ret = dw_dsi2h_wait_cri_not_busy(dsi2h);
 		if (ret) {
 			dw_dsi2h_dump_cri_timeout(dsi2h, mrps);
 			regmap_write(dsi2h->regmap, DSI2H_CRI_LAUNCH, 0);
-			goto out_pm;
+			goto out_restore_mode;
 		}
 	}
 
@@ -438,7 +463,7 @@ static ssize_t dw_mipi_dsi2h_host_transfer(struct mipi_dsi_host *host,
 		memcpy(&word, tx_buf, chunk);
 		ret = regmap_write(dsi2h->regmap, DSI2H_CRI_TX_PLD, le32_to_cpu(word));
 		if (ret)
-			goto out_pm;
+			goto out_restore_mode;
 		tx_buf += chunk;
 		len -= chunk;
 	}
@@ -453,7 +478,7 @@ static ssize_t dw_mipi_dsi2h_host_transfer(struct mipi_dsi_host *host,
 
 	ret = regmap_write(dsi2h->regmap, DSI2H_CRI_TX_HDR, hdr_val);
 	if (ret)
-		goto out_pm;
+		goto out_restore_mode;
 
 	if (msg->rx_buf && msg->rx_len) {
 		u8 *rx_buf = msg->rx_buf;
@@ -467,7 +492,7 @@ static ssize_t dw_mipi_dsi2h_host_transfer(struct mipi_dsi_host *host,
 			dw_dsi2h_dump_cri_timeout(dsi2h, hdr_val);
 			regmap_write(dsi2h->regmap, DSI2H_CRI_LAUNCH, 0);
 			dw_dsi2h_wait_cri_not_busy(dsi2h);
-			goto out_pm;
+			goto out_restore_mode;
 		}
 
 		data_type = rx_hdr & 0x3f;
@@ -479,7 +504,7 @@ static ssize_t dw_mipi_dsi2h_host_transfer(struct mipi_dsi_host *host,
 			for (i = 0; i < msg->rx_len && i < wc; i += 4) {
 				ret = regmap_read(dsi2h->regmap, DSI2H_CRI_RX_PLD, &val);
 				if (ret)
-					goto out_pm;
+					goto out_restore_mode;
 				for (j = 0; j < 4 && (i + j) < msg->rx_len && (i + j) < wc; j++)
 					rx_buf[i + j] = (val >> (8 * j)) & 0xff;
 			}
@@ -491,11 +516,14 @@ static ssize_t dw_mipi_dsi2h_host_transfer(struct mipi_dsi_host *host,
 			dw_dsi2h_dump_cri_timeout(dsi2h, hdr_val);
 			regmap_write(dsi2h->regmap, DSI2H_CRI_LAUNCH, 0);
 			dw_dsi2h_wait_cri_not_busy(dsi2h);
-			goto out_pm;
+			goto out_restore_mode;
 		}
 		ret = packet.size;
 	}
 
+out_restore_mode:
+	if (restore_cmd_mode)
+		dw_mipi_dsi2h_set_mode(dsi2h, restore_mode);
 out_pm:
 	pm_runtime_put_sync(dsi2h->dev);
 	return ret;
