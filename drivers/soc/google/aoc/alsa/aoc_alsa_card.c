@@ -2080,6 +2080,7 @@ static int aoc_snd_card_probe(struct platform_device *pdev)
 	int ret;
 	struct aoc_service_dev *aoc_dev;
 	struct snd_card_pdata *pdata;
+	struct device_node *malibu_aoc;
 
 	pr_info("%s", __func__);
 	if (!np)
@@ -2119,6 +2120,11 @@ static int aoc_snd_card_probe(struct platform_device *pdev)
 	}
 
 	pdata->g_chip.wakelock = wakeup_source_register(dev, dev_name(dev));
+	malibu_aoc = of_find_compatible_node(NULL, NULL, "google,malibu-aoc");
+	if (malibu_aoc) {
+		pdata->g_chip.malibu_cmd_ids = true;
+		of_node_put(malibu_aoc);
+	}
 
 	card->driver_name = AOC_SND_CARD;
 	card->owner = THIS_MODULE;
