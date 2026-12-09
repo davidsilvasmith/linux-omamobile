@@ -113,12 +113,15 @@
 		lanes = <4>;
 		max_data_lanes = <4>;
 		is_cphy = <0>;
+		clk_type = <1>;
 		datarate = <0x558>;
 		ppi_width = <1>;
 		ipi_clk = <0x124f8>;
 		phy_clk = <0x124f80>;
 		sys_clk = <0x493e0>;
 		lptx_clk = <0x4e20>;
+		lp2hs_time = <0x9b00d4>;
+		hs2lp_time = <0x6a80cc>;
 		eotp = <1>;
 		bta = <1>;
 		tear_effect = <1>;

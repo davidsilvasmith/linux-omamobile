@@ -461,13 +461,21 @@ static int gs_pkcgda_bl_update_status(struct backlight_device *bl)
 {
 	struct gs_pkcgda *ctx = bl_get_data(bl);
 	u16 brightness = backlight_get_brightness(bl);
+	u8 brt[3] = {
+		MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
+		brightness >> 8,
+		brightness & 0xff,
+	};
+	int ret;
 
 	guard(mutex)(&ctx->lock);
-	ctx->brightness = brightness;
+	if (!backlight_is_blank(bl) && bl->props.brightness)
+		ctx->brightness = bl->props.brightness;
 	if (!ctx->prepared)
 		return 0;
 
-	return mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, brightness);
+	ret = mipi_dsi_dcs_write_buffer(ctx->dsi, brt, sizeof(brt));
+	return ret < 0 ? ret : 0;
 }
 
 static const struct backlight_ops gs_pkcgda_bl_ops = {
