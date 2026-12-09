@@ -828,7 +828,9 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 		 * stayed busy; avoid slamming PWR_UP=0/SOFT_RESET=0 mid-traffic
 		 * and simply re-enter target mode cleanly.
 		 */
-		dw_mipi_dsi2h_set_mode(dsi2h, 1);
+		if ((dsi2h->mode_flags & MIPI_DSI_MODE_VIDEO) &&
+		    dsi2h->cfg.auto_calc_en)
+			dw_mipi_dsi2h_set_mode(dsi2h, 1);
 		dw_mipi_dsi2h_set_mode(dsi2h, target);
 		dw_mipi_dsi2h_exit_ulps(dsi2h);
 		regmap_read(dsi2h->regmap, DSI2H_CORE_STATUS, &core_sts);
@@ -868,7 +870,9 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 		dsi2h->phy_powered = true;
 	}
 
-	dw_mipi_dsi2h_set_mode(dsi2h, 1);
+	if ((dsi2h->mode_flags & MIPI_DSI_MODE_VIDEO) &&
+	    dsi2h->cfg.auto_calc_en)
+		dw_mipi_dsi2h_set_mode(dsi2h, 1);
 	dw_mipi_dsi2h_set_mode(dsi2h, target);
 	dw_mipi_dsi2h_exit_ulps(dsi2h);
 	regmap_read(dsi2h->regmap, DSI2H_CORE_STATUS, &core_sts);
