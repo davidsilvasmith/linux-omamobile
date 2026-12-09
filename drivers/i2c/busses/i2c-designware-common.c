@@ -931,6 +931,8 @@ int i2c_dw_probe(struct dw_i2c_dev *dev)
 		irq_flags = IRQF_SHARED;
 	else if (dev->flags & ACCESS_NO_IRQ_SUSPEND)
 		irq_flags = IRQF_NO_SUSPEND;
+	else if (of_device_is_compatible(dev->dev->of_node, "google,malibu-i2c"))
+		irq_flags = 0;
 	else
 		irq_flags = IRQF_SHARED | IRQF_COND_SUSPEND;
 
@@ -996,6 +998,13 @@ static int i2c_dw_runtime_suspend(struct device *device)
 		return 0;
 
 	i2c_dw_disable(dev);
+	if (!(dev->flags & ACCESS_POLLING) && dev->irq > 0 &&
+	    of_device_is_compatible(device->of_node, "google,malibu-i2c") &&
+	    !dev->irq_disabled) {
+		/* Prevent power-domain reset defaults from firing IRQs while off. */
+		disable_irq(dev->irq);
+		dev->irq_disabled = true;
+	}
 	i2c_dw_prepare_clk(dev, false);
 
 	return 0;
@@ -1004,32 +1013,61 @@ static int i2c_dw_runtime_suspend(struct device *device)
 static int i2c_dw_suspend(struct device *device)
 {
 	struct dw_i2c_dev *dev = dev_get_drvdata(device);
+	int ret;
 
 	i2c_mark_adapter_suspended(&dev->adapter);
 
-	return i2c_dw_runtime_suspend(device);
+	if (pm_runtime_status_suspended(device)) {
+		WRITE_ONCE(dev->suspended, false);
+		return 0;
+	}
+
+	WRITE_ONCE(dev->suspended, true);
+	ret = i2c_dw_runtime_suspend(device);
+	if (ret) {
+		WRITE_ONCE(dev->suspended, false);
+		i2c_mark_adapter_resumed(&dev->adapter);
+		return ret;
+	}
+	return 0;
 }
 
 static int i2c_dw_runtime_resume(struct device *device)
 {
 	struct dw_i2c_dev *dev = dev_get_drvdata(device);
+	int ret;
 
-	if (!dev->shared_with_punit)
-		i2c_dw_prepare_clk(dev, true);
+	if (!dev->shared_with_punit) {
+		ret = i2c_dw_prepare_clk(dev, true);
+		if (ret)
+			return ret;
+	}
 
-	i2c_dw_init(dev);
+	ret = i2c_dw_init(dev);
+	if (ret && !dev->shared_with_punit)
+		i2c_dw_prepare_clk(dev, false);
+	if (!ret && dev->irq_disabled) {
+		dev->irq_disabled = false;
+		enable_irq(dev->irq);
+	}
 
-	return 0;
+	return ret;
 }
 
 static int i2c_dw_resume(struct device *device)
 {
 	struct dw_i2c_dev *dev = dev_get_drvdata(device);
+	int ret = 0;
 
-	i2c_dw_runtime_resume(device);
+	if (READ_ONCE(dev->suspended) || !pm_runtime_status_suspended(device)) {
+		ret = i2c_dw_runtime_resume(device);
+		if (ret)
+			pm_runtime_set_suspended(device);
+	}
+	WRITE_ONCE(dev->suspended, false);
 	i2c_mark_adapter_resumed(&dev->adapter);
 
-	return 0;
+	return ret;
 }
 
 EXPORT_GPL_DEV_PM_OPS(i2c_dw_dev_pm_ops) = {
