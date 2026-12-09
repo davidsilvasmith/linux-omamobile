@@ -388,6 +388,7 @@ struct brcmf_otp_params {
 struct brcmf_pciedev_info {
 	bool restricted_dma;
 	enum brcmf_pcie_state state;
+	bool setup_done;
 	bool in_irq;
 	struct pci_dev *pdev;
 	char fw_name[BRCMF_FW_NAME_LEN];
@@ -2198,6 +2199,7 @@ static int brcmf_pcie_reset(struct device *dev)
 	 * interrupt thread and the poll from re-arming. brcmf_pcie_setup()
 	 * sets it UP again.
 	 */
+	WRITE_ONCE(devinfo->setup_done, false);
 	devinfo->state = BRCMFMAC_PCIE_STATE_DOWN;
 	brcmf_pcie_fwcon_timer(devinfo, false);
 	brcmf_pcie_intr_disable(devinfo);
@@ -3091,8 +3093,6 @@ static void brcmf_pcie_setup(struct device *dev, int ret,
 				 BRCMF_PCIE_SHARED_D2H_SYNC_XORCSUM);
 	bus->msgbuf->max_flowrings = devinfo->shared.max_flowrings;
 
-	init_waitqueue_head(&devinfo->mbdata_resp_wait);
-
 	ret = brcmf_attach(&devinfo->pdev->dev);
 	if (ret)
 		goto fail;
@@ -3100,6 +3100,8 @@ static void brcmf_pcie_setup(struct device *dev, int ret,
 	brcmf_pcie_bus_console_read(devinfo, false);
 
 	brcmf_pcie_fwcon_timer(devinfo, true);
+	/* Pairs with smp_load_acquire() in brcmf_pcie_pm_enter_D3(). */
+	smp_store_release(&devinfo->setup_done, true);
 
 	return;
 
@@ -3366,6 +3368,7 @@ brcmf_pcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		of_property_read_bool(pdev->dev.of_node, "brcm,requires-restricted-dma");
 	spin_lock_init(&devinfo->tcm_lock);
 	mutex_init(&devinfo->rx_lock);
+	init_waitqueue_head(&devinfo->mbdata_resp_wait);
 	INIT_DELAYED_WORK(&devinfo->poll_work, brcmf_pcie_poll_worker);
 	pcie_bus_dev = NULL;
 	devinfo->ci = brcmf_chip_attach(devinfo, pdev->device,
@@ -3503,6 +3506,7 @@ brcmf_pcie_remove(struct pci_dev *pdev)
 	brcmf_pcie_bus_console_read(devinfo, false);
 	brcmf_pcie_fwcon_timer(devinfo, false);
 
+	WRITE_ONCE(devinfo->setup_done, false);
 	devinfo->state = BRCMFMAC_PCIE_STATE_DOWN;
 	cancel_delayed_work_sync(&devinfo->poll_work);
 	if (devinfo->ci)
@@ -3574,7 +3578,17 @@ static int brcmf_pcie_pm_enter_D3(struct device *dev)
 	brcmf_dbg(PCIE, "Enter\n");
 
 	bus = dev_get_drvdata(dev);
+	if (!bus || !bus->bus_priv.pcie)
+		return -EBUSY;
 	devinfo = bus->bus_priv.pcie->devinfo;
+	/* Pairs with smp_store_release() in brcmf_pcie_setup(). */
+	if (!devinfo || devinfo->state != BRCMFMAC_PCIE_STATE_UP ||
+	    bus->state != BRCMF_BUS_UP)
+		return -EBUSY;
+
+	/* Ensure async brcmf_pcie_setup() finished ring/attach before D3. */
+	if (!smp_load_acquire(&devinfo->setup_done))
+		return -EBUSY;
 
 	brcmf_pcie_fwcon_timer(devinfo, false);
 	brcmf_bus_change_state(bus, BRCMF_BUS_DOWN);
@@ -3667,7 +3681,11 @@ static int brcmf_pcie_pm_leave_D3(struct device *dev)
 	brcmf_dbg(PCIE, "Enter\n");
 
 	bus = dev_get_drvdata(dev);
+	if (!bus || !bus->bus_priv.pcie)
+		return -ENODEV;
 	devinfo = bus->bus_priv.pcie->devinfo;
+	if (!devinfo)
+		return -ENODEV;
 	brcmf_dbg(PCIE, "Enter, dev=%p, bus=%p\n", dev, bus);
 
 	/* Check if device is still up and running, if so we are ready */
