@@ -29,6 +29,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
+#include <linux/reset.h>
 #include <linux/swab.h>
 #include <linux/types.h>
 #include <linux/units.h>
@@ -1041,6 +1042,15 @@ static int i2c_dw_runtime_resume(struct device *device)
 		ret = i2c_dw_prepare_clk(dev, true);
 		if (ret)
 			return ret;
+	}
+
+	if (dev->rst) {
+		ret = reset_control_deassert(dev->rst);
+		if (ret) {
+			if (!dev->shared_with_punit)
+				i2c_dw_prepare_clk(dev, false);
+			return ret;
+		}
 	}
 
 	ret = i2c_dw_init(dev);
