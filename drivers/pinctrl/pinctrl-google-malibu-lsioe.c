@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include <linux/bitfield.h>
+#include <linux/bitmap.h>
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/gpio/driver.h>
@@ -13,6 +14,7 @@
 #include <linux/pinctrl/pinctrl.h>
 #include <linux/pinctrl/pinmux.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/pm_runtime.h>
 
 #define MALIBU_LSIOE_PAD_STRIDE		0x1000
@@ -50,12 +52,21 @@ enum malibu_lsioe_function {
 	MALIBU_LSIOE_I2C,
 };
 
+struct malibu_lsioe_pad_state {
+	u32 param;
+	u32 dmux;
+	u32 txdata;
+	bool saved;
+};
+
 struct malibu_lsioe {
 	struct device *dev;
 	void __iomem *base;
 	struct mutex lock; /* Serializes pad read-modify-write operations. */
 	struct gpio_chip gc;
 	unsigned int ngpios;
+	DECLARE_BITMAP(active_mask, MALIBU_LSIOE_MAX_GPIOS);
+	struct malibu_lsioe_pad_state saved[MALIBU_LSIOE_MAX_GPIOS];
 };
 
 static const struct pinctrl_pin_desc malibu_lsioe_pins[] = {
@@ -156,6 +167,7 @@ static int malibu_lsioe_set_mux(struct pinctrl_dev *pctldev, unsigned int functi
 		return ret;
 
 	mutex_lock(&lsioe->lock);
+	set_bit(malibu_lsioe_pad_ids[group], lsioe->active_mask);
 	dmux = readl(pad + MALIBU_LSIOE_DMUX);
 	if ((dmux & MALIBU_LSIOE_DMUX_FUNCTION) != select) {
 		/* Prevent a transient driven GPIO when selecting the sleep mux. */
@@ -241,6 +253,7 @@ static int malibu_lsioe_pinconf_set(struct pinctrl_dev *pctldev, unsigned int pi
 		return ret;
 
 	mutex_lock(&lsioe->lock);
+	set_bit(pin, lsioe->active_mask);
 	if (param_set)
 		writel(readl(pad + MALIBU_LSIOE_PARAM) | param_set,
 		       pad + MALIBU_LSIOE_PARAM);
@@ -297,6 +310,7 @@ static int malibu_lsioe_gpio_request(struct gpio_chip *gc, unsigned int offset)
 		return ret;
 
 	mutex_lock(&lsioe->lock);
+	set_bit(offset, lsioe->active_mask);
 	dmux = readl(pad + MALIBU_LSIOE_DMUX);
 	writel((dmux & ~MALIBU_LSIOE_DMUX_FUNCTION) | BIT(MALIBU_LSIOE_GPIO),
 	       pad + MALIBU_LSIOE_DMUX);
@@ -315,6 +329,8 @@ static void malibu_lsioe_gpio_free(struct gpio_chip *gc, unsigned int offset)
 		return;
 
 	mutex_lock(&lsioe->lock);
+	clear_bit(offset, lsioe->active_mask);
+	lsioe->saved[offset].saved = false;
 	tx = readl(pad + MALIBU_LSIOE_TXDATA);
 	writel(tx & ~MALIBU_LSIOE_TX_OUTPUT, pad + MALIBU_LSIOE_TXDATA);
 	mutex_unlock(&lsioe->lock);
@@ -351,6 +367,7 @@ static int malibu_lsioe_gpio_direction_input(struct gpio_chip *gc, unsigned int 
 		return ret;
 
 	mutex_lock(&lsioe->lock);
+	set_bit(offset, lsioe->active_mask);
 	dmux = readl(pad + MALIBU_LSIOE_DMUX);
 	writel((dmux & ~MALIBU_LSIOE_DMUX_FUNCTION) | BIT(MALIBU_LSIOE_GPIO),
 	       pad + MALIBU_LSIOE_DMUX);
@@ -376,6 +393,7 @@ static int malibu_lsioe_gpio_direction_output(struct gpio_chip *gc,
 		return ret;
 
 	mutex_lock(&lsioe->lock);
+	set_bit(offset, lsioe->active_mask);
 	dmux = readl(pad + MALIBU_LSIOE_DMUX);
 	writel((dmux & ~MALIBU_LSIOE_DMUX_FUNCTION) | BIT(MALIBU_LSIOE_GPIO),
 	       pad + MALIBU_LSIOE_DMUX);
@@ -401,6 +419,8 @@ static int malibu_lsioe_gpio_get(struct gpio_chip *gc, unsigned int offset)
 		return ret;
 
 	mutex_lock(&lsioe->lock);
+	clear_bit(offset, lsioe->active_mask);
+	lsioe->saved[offset].saved = false;
 	tx = readl(pad + MALIBU_LSIOE_TXDATA);
 	if (tx & MALIBU_LSIOE_TX_OUTPUT)
 		val = !!(tx & MALIBU_LSIOE_TX_VALUE);
@@ -423,6 +443,8 @@ static int malibu_lsioe_gpio_set(struct gpio_chip *gc, unsigned int offset, int 
 		return ret;
 
 	mutex_lock(&lsioe->lock);
+	clear_bit(offset, lsioe->active_mask);
+	lsioe->saved[offset].saved = false;
 	tx = readl(pad + MALIBU_LSIOE_TXDATA);
 	tx &= ~MALIBU_LSIOE_TX_VALUE;
 	if (value)
@@ -447,6 +469,7 @@ static int malibu_lsioe_probe(struct platform_device *pdev)
 	if (!lsioe)
 		return -ENOMEM;
 	lsioe->dev = dev;
+	platform_set_drvdata(pdev, lsioe);
 	mutex_init(&lsioe->lock);
 	lsioe->base = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
 	if (IS_ERR(lsioe->base))
@@ -492,6 +515,64 @@ static int malibu_lsioe_probe(struct platform_device *pdev)
 	return 0;
 }
 
+static int malibu_lsioe_suspend_late(struct device *dev)
+{
+	struct malibu_lsioe *lsioe = dev_get_drvdata(dev);
+	unsigned int pin;
+	int ret;
+
+	if (!lsioe || bitmap_empty(lsioe->active_mask, lsioe->ngpios))
+		return 0;
+
+	ret = pm_runtime_resume_and_get(dev);
+	if (ret < 0)
+		return ret;
+
+	mutex_lock(&lsioe->lock);
+	for_each_set_bit(pin, lsioe->active_mask, lsioe->ngpios) {
+		void __iomem *pad = lsioe->base + pin * MALIBU_LSIOE_PAD_STRIDE;
+
+		lsioe->saved[pin].param = readl(pad + MALIBU_LSIOE_PARAM);
+		lsioe->saved[pin].dmux = readl(pad + MALIBU_LSIOE_DMUX);
+		lsioe->saved[pin].txdata = readl(pad + MALIBU_LSIOE_TXDATA);
+		lsioe->saved[pin].saved = true;
+	}
+	mutex_unlock(&lsioe->lock);
+	pm_runtime_put_sync_suspend(dev);
+	return 0;
+}
+
+static int malibu_lsioe_resume_early(struct device *dev)
+{
+	struct malibu_lsioe *lsioe = dev_get_drvdata(dev);
+	unsigned int pin;
+	int ret;
+
+	if (!lsioe || bitmap_empty(lsioe->active_mask, lsioe->ngpios))
+		return 0;
+
+	ret = pm_runtime_resume_and_get(dev);
+	if (ret < 0)
+		return ret;
+
+	mutex_lock(&lsioe->lock);
+	for_each_set_bit(pin, lsioe->active_mask, lsioe->ngpios) {
+		void __iomem *pad = lsioe->base + pin * MALIBU_LSIOE_PAD_STRIDE;
+
+		if (!lsioe->saved[pin].saved)
+			continue;
+		writel(lsioe->saved[pin].param, pad + MALIBU_LSIOE_PARAM);
+		writel(lsioe->saved[pin].txdata, pad + MALIBU_LSIOE_TXDATA);
+		writel(lsioe->saved[pin].dmux, pad + MALIBU_LSIOE_DMUX);
+	}
+	mutex_unlock(&lsioe->lock);
+	pm_runtime_put_autosuspend(dev);
+	return 0;
+}
+
+static DEFINE_LATE_DEV_PM_OPS(malibu_lsioe_pm_ops, malibu_lsioe_suspend_late,
+			      malibu_lsioe_resume_early);
+
 static const struct of_device_id malibu_lsioe_of_match[] = {
 	{ .compatible = "google,malibu-lsioe-i2c3-pinctrl" },
 	{ }
@@ -503,6 +584,7 @@ static struct platform_driver malibu_lsioe_driver = {
 	.driver = {
 		.name = "malibu-lsioe-i2c3",
 		.of_match_table = malibu_lsioe_of_match,
+		.pm = pm_sleep_ptr(&malibu_lsioe_pm_ops),
 	},
 };
 module_platform_driver(malibu_lsioe_driver);
