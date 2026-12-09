@@ -298,6 +298,8 @@ static void dw_i2c_plat_shutdown(struct platform_device *pdev)
 	if (!i_dev)
 		return;
 
+	i2c_mark_adapter_suspended(&i_dev->adapter);
+	WRITE_ONCE(i_dev->suspended, true);
 	pm_runtime_disable(&pdev->dev);
 	if (!pm_runtime_status_suspended(&pdev->dev))
 		i2c_dw_shutdown(i_dev);
