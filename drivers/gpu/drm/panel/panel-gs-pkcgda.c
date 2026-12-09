@@ -127,7 +127,7 @@ static const struct gs_pkcgda_desc pkkda_desc = {
 	.num_modes = ARRAY_SIZE(pkkda_modes),
 	.width_mm = 70,
 	.height_mm = 156,
-	.te_hz = 240,
+	.te_hz = 480,
 	.dsc = {
 		.dsc_version_major = 1,
 		.dsc_version_minor = 2,
@@ -191,7 +191,7 @@ static void gs_pkcgda_write_rate(struct mipi_dsi_multi_context *dsi_ctx,
 
 	switch (hz) {
 	case 120:
-		div_val = 0x64;
+		div_val = 0x66;
 		rate_cmd = 0x00;
 		break;
 	case 60:
@@ -299,6 +299,19 @@ static void gs_pkcgda_reset_pulse(struct gs_pkcgda *ctx)
 	usleep_range(10000, 12000);
 }
 
+static void gs_pkcgda_set_mfd_settings(struct mipi_dsi_multi_context *dsi_ctx,
+				       const struct drm_display_mode *mode)
+{
+	const u8 dft_xmit = (mode->hdisplay == 1344) ? 0xd4 : 0x4c;
+	const u8 mfd_cfg[] = { 0x83, 0x08, 0x00, 0x0b, dft_xmit };
+
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb0, 0x00, 0x01, 0x83);
+	mipi_dsi_dcs_write_buffer_multi(dsi_ctx, mfd_cfg, sizeof(mfd_cfg));
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf7, 0x2f);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0xa5, 0xa5);
+}
+
 static int gs_pkcgda_prepare(struct drm_panel *panel)
 {
 	struct gs_pkcgda *ctx = to_gs_pkcgda(panel);
@@ -365,6 +378,7 @@ static int gs_pkcgda_prepare(struct drm_panel *panel)
 		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, caset, sizeof(caset));
 		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, paset, sizeof(paset));
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+		gs_pkcgda_set_mfd_settings(&dsi_ctx, mode);
 		gs_pkcgda_update_ffc(&dsi_ctx);
 		gs_pkcgda_te2_setting(&dsi_ctx);
 		if (mode->hdisplay == 1344)
