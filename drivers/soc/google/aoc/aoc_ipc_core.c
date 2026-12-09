@@ -241,8 +241,11 @@ bool aoc_service_is_buffer(aoc_service *service)
 
 int aoc_service_irq_index(aoc_service *service)
 {
-        struct aoc_ipc_service_header *header = service;
-        return (header->flags & AOC_SERVICE_IRQ_MASK) >> AOC_SERVICE_IRQ_SHIFT;
+	struct aoc_ipc_service_header *header = service;
+	int irq = (header->flags & AOC_SERVICE_IRQ_MASK) >>
+		  AOC_SERVICE_IRQ_SHIFT;
+
+	return irq ? irq : (header->flags & AOC_SERVICE_IRQ_EXT_MASK);
 }
 
 size_t aoc_ring_bytes_read(aoc_service *service, aoc_direction dir)

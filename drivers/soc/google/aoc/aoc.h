@@ -107,6 +107,7 @@ struct aoc_soc_data {
 	bool optional_watchdog;
 	bool optional_chipid;
 	bool skip_interface_check;
+	bool malibu_interface_check;
 	u32 chipid_main_reg;
 	u32 chipid_main_shift;
 	u32 pcu_base;

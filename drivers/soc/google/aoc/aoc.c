@@ -741,7 +741,12 @@ static void aoc_fw_callback(const struct firmware *fw, void *ctx)
 	if (prvdata->force_speaker_ultrasonic)
 		dev_err(dev, "Forcefully enabling Speaker Ultrasonic pipeline\n");
 
-	if (prvdata->soc->skip_interface_check) {
+	if (prvdata->soc->malibu_interface_check) {
+		if (!_aoc_fw_is_compatible_malibu(fw)) {
+			dev_err(dev, "Malibu firmware and drivers are incompatible\n");
+			goto free_fw;
+		}
+	} else if (prvdata->soc->skip_interface_check) {
 		dev_info(dev, "skipping gs201 UUID table check on Malibu firmware %s\n",
 			 version ? version : "unknown");
 	} else if (!_aoc_fw_is_compatible(fw)) {
@@ -1321,7 +1326,7 @@ static const struct aoc_soc_data malibu_aoc_data = {
 	.optional_mboxes = true,
 	.optional_watchdog = true,
 	.optional_chipid = true,
-	.skip_interface_check = true,
+	.malibu_interface_check = true,
 	.pcu_base = 0x1400000,
 	.gpio_base = 0x1c00000,
 	.pcu_db_set = 0x1f004,
