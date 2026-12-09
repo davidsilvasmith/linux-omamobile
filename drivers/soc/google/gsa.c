@@ -54,6 +54,7 @@
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/property.h>
 #include <linux/seq_file.h>
 #include <linux/soc/google/gsa.h>
 #include <linux/spinlock.h>
@@ -134,6 +135,10 @@ struct gsa_tz {
 };
 #endif
 
+struct gsa_variant {
+	bool has_legacy_mbox;
+};
+
 struct gsa {
 	struct device *dev;
 	void __iomem *base;
@@ -144,6 +149,7 @@ struct gsa {
 	struct completion rsp;
 	struct dentry *debugfs;
 	unsigned int wake_count;
+	bool has_legacy_mbox;
 	bool wedged;
 #if IS_ENABLED(CONFIG_GOOGLE_GSA_TRUSTY)
 	struct gsa_tz tz;
@@ -217,6 +223,9 @@ static int gsa_cmd_timeout(struct gsa *gsa, u32 cmd, const u32 *req_args,
 		return -EINVAL;
 
 	*gsa_err = 0;
+
+	if (!gsa->has_legacy_mbox)
+		return -EOPNOTSUPP;
 
 	mutex_lock(&gsa->cmd_lock);
 
@@ -360,6 +369,9 @@ int gsa_load_aoc_fw_image(struct device *dev, dma_addr_t header,
 	struct gsa *gsa = dev_get_drvdata(dev);
 	u32 req[4], err, ctrl0;
 	int ret;
+
+	if (!gsa->has_legacy_mbox)
+		return -EOPNOTSUPP;
 
 	req[0] = lower_32_bits(header);
 	req[1] = upper_32_bits(header);
@@ -722,6 +734,11 @@ static int gsa_aoc_state_show(struct seq_file *s, void *unused)
 	u32 err;
 	int ret;
 
+	if (!gsa->has_legacy_mbox) {
+		seq_puts(s, "unsupported on Malibu (requires google,mba-ctrl; use aoc_state_tz)\n");
+		return 0;
+	}
+
 	ret = gsa_cmd(gsa, GSA_MB_CMD_AOC_CMD, &req, 1, rsp, ARRAY_SIZE(rsp), &err);
 	if (ret < 0) {
 		seq_printf(s, "error %d (gsa err %u)\n", ret, err);
@@ -771,15 +788,17 @@ DEFINE_SHOW_ATTRIBUTE(gsa_s2mpu_ctrl0);
 static int gsa_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
+	const struct gsa_variant *variant = device_get_match_data(dev);
 	struct resource *res;
 	struct gsa *gsa;
-	int irq, ret;
+	int irq = -ENXIO, ret;
 
 	gsa = devm_kzalloc(dev, sizeof(*gsa), GFP_KERNEL);
 	if (!gsa)
 		return -ENOMEM;
 
 	gsa->dev = dev;
+	gsa->has_legacy_mbox = !variant || variant->has_legacy_mbox;
 	spin_lock_init(&gsa->irq_lock);
 	mutex_init(&gsa->cmd_lock);
 	mutex_init(&gsa->wake_lock);
@@ -791,54 +810,65 @@ static int gsa_probe(struct platform_device *pdev)
 	init_completion(&gsa->tz.reply);
 #endif
 
-	gsa->base = devm_platform_ioremap_resource(pdev, 0);
-	if (IS_ERR(gsa->base))
-		return PTR_ERR(gsa->base);
+	if (gsa->has_legacy_mbox) {
+		gsa->base = devm_platform_ioremap_resource(pdev, 0);
+		if (IS_ERR(gsa->base))
+			return PTR_ERR(gsa->base);
 
-	/* Optional second range: mapped, but only touched under a wakelock */
-	res = platform_get_resource(pdev, IORESOURCE_MEM, 1);
-	if (res) {
-		gsa->s2mpu = devm_ioremap_resource(dev, res);
-		if (IS_ERR(gsa->s2mpu))
-			return PTR_ERR(gsa->s2mpu);
+		/* Optional second range: mapped, but only touched under a wakelock */
+		res = platform_get_resource(pdev, IORESOURCE_MEM, 1);
+		if (res) {
+			gsa->s2mpu = devm_ioremap_resource(dev, res);
+			if (IS_ERR(gsa->s2mpu))
+				return PTR_ERR(gsa->s2mpu);
+		}
+
+		irq = platform_get_irq(pdev, 0);
+		if (irq < 0)
+			return irq;
 	}
-
-	irq = platform_get_irq(pdev, 0);
-	if (irq < 0)
-		return irq;
 
 	/* Image headers for the GSA are kept below 4 GiB, to be safe */
 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
 	if (ret)
 		return ret;
 
-	/* Known state: all 16 GSA -> AP interrupts masked, as Google does */
-	writel(0xffff, gsa->base + MBOX_INTMR0);
+	if (gsa->has_legacy_mbox) {
+		/* Known state: all 16 GSA -> AP interrupts masked, as Google does */
+		writel(0xffff, gsa->base + MBOX_INTMR0);
 
-	ret = devm_request_irq(dev, irq, gsa_irq, 0, dev_name(dev), gsa);
-	if (ret)
-		return dev_err_probe(dev, ret, "failed to request IRQ\n");
+		ret = devm_request_irq(dev, irq, gsa_irq, 0, dev_name(dev), gsa);
+		if (ret)
+			return dev_err_probe(dev, ret, "failed to request IRQ\n");
+	}
 
 	gsa->debugfs = debugfs_create_dir(dev_name(dev), NULL);
-	debugfs_create_file("sjtag_status", 0400, gsa->debugfs, gsa,
-			    &gsa_sjtag_status_fops);
+	if (gsa->has_legacy_mbox) {
+		debugfs_create_file("sjtag_status", 0400, gsa->debugfs, gsa,
+				    &gsa_sjtag_status_fops);
+		if (s2mpu_probe && gsa->s2mpu)
+			debugfs_create_file("s2mpu_ctrl0", 0400, gsa->debugfs, gsa,
+					    &gsa_s2mpu_ctrl0_fops);
+	}
 	if (aoc_query)
 		debugfs_create_file("aoc_state", 0400, gsa->debugfs, gsa,
 				    &gsa_aoc_state_fops);
 	if (IS_ENABLED(CONFIG_GOOGLE_GSA_TRUSTY))
 		debugfs_create_file("aoc_state_tz", 0400, gsa->debugfs, gsa,
 				    &gsa_aoc_state_tz_fops);
-	if (s2mpu_probe && gsa->s2mpu)
-		debugfs_create_file("s2mpu_ctrl0", 0400, gsa->debugfs, gsa,
-				    &gsa_s2mpu_ctrl0_fops);
 
 	/* Last: gsa_get_device() treats drvdata as "probed" */
 	platform_set_drvdata(pdev, gsa);
 
-	dev_info(dev, "mailbox ready, irq %d%s%s%s\n", irq,
-		 gsa->s2mpu ? ", S2MPU" : "",
-		 IS_ENABLED(CONFIG_GOOGLE_GSA_TRUSTY) ? ", Trusty" : "",
-		 aoc_query ? ", aoc_state query enabled" : "");
+	if (gsa->has_legacy_mbox)
+		dev_info(dev, "mailbox ready, irq %d%s%s%s\n", irq,
+			 gsa->s2mpu ? ", S2MPU" : "",
+			 IS_ENABLED(CONFIG_GOOGLE_GSA_TRUSTY) ? ", Trusty" : "",
+			 aoc_query ? ", aoc_state query enabled" : "");
+	else
+		dev_info(dev, "Malibu GSA ready (Trusty-only%s%s)\n",
+			 IS_ENABLED(CONFIG_GOOGLE_GSA_TRUSTY) ? "" : ", no Trusty",
+			 aoc_query ? ", aoc_state query guarded" : "");
 	return 0;
 }
 
@@ -852,12 +882,22 @@ static void gsa_remove(struct platform_device *pdev)
 	gsa_tz_close(&gsa->tz);
 	mutex_unlock(&gsa->tz.req_lock);
 #endif
-	writel(0xffff, gsa->base + MBOX_INTMR0);
+	if (gsa->has_legacy_mbox)
+		writel(0xffff, gsa->base + MBOX_INTMR0);
 }
 
+static const struct gsa_variant gsa_legacy_variant = {
+	.has_legacy_mbox = true,
+};
+
+static const struct gsa_variant gsa_malibu_variant = {
+	.has_legacy_mbox = false,
+};
+
 static const struct of_device_id gsa_of_match[] = {
-	{ .compatible = "google,gs201-gsa" },
-	{ .compatible = "google,zumapro-gsa" },
+	{ .compatible = "google,gs201-gsa", .data = &gsa_legacy_variant },
+	{ .compatible = "google,zumapro-gsa", .data = &gsa_legacy_variant },
+	{ .compatible = "google,malibu-gsa", .data = &gsa_malibu_variant },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, gsa_of_match);
