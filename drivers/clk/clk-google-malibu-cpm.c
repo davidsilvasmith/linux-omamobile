@@ -52,7 +52,7 @@
 #define MALIBU_MBFS_READ			0x70000000
 #define MALIBU_MBFS_WRITE		0x80000000
 #define MALIBU_MBFS_NAME_SIZE		16
-#define MALIBU_MBFS_DOMAIN_COUNT	(MALIBU_CPM_PD_LSIOE_CLI + 1)
+#define MALIBU_MBFS_DOMAIN_COUNT	(MALIBU_CPM_PD_AURDSP + 1)
 #define MALIBU_MBFS_NO_PARENT		-1
 
 struct malibu_cpm {
@@ -739,6 +739,7 @@ static int malibu_cpm_register_domains(struct malibu_cpm *cpm)
 		[MALIBU_CPM_PD_USB_PSW] = { "HsioNUsbPsw.v", 0x211, MALIBU_CPM_PD_USB_TOP, true },
 		[MALIBU_CPM_PD_LSIOE] = { "lsio_e.v", 0x1d, MALIBU_MBFS_NO_PARENT },
 		[MALIBU_CPM_PD_LSIOE_CLI] = { "LsioECli.v", 0x230, MALIBU_CPM_PD_LSIOE },
+		[MALIBU_CPM_PD_AURDSP] = { "aurdsp.v", 0x03, MALIBU_MBFS_NO_PARENT },
 	};
 	struct device *dev = cpm->dev;
 	struct malibu_cpm_domains *provider;
