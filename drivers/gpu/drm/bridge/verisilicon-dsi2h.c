@@ -828,8 +828,7 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 		 * stayed busy; avoid slamming PWR_UP=0/SOFT_RESET=0 mid-traffic
 		 * and simply re-enter target mode cleanly.
 		 */
-		if (dsi2h->mode_flags & MIPI_DSI_MODE_VIDEO)
-			dw_mipi_dsi2h_set_mode(dsi2h, 1);
+		dw_mipi_dsi2h_set_mode(dsi2h, 1);
 		dw_mipi_dsi2h_set_mode(dsi2h, target);
 		dw_mipi_dsi2h_exit_ulps(dsi2h);
 		regmap_read(dsi2h->regmap, DSI2H_CORE_STATUS, &core_sts);
@@ -844,8 +843,6 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 				      NULL, false, false);
 	regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET, 0);
 	usleep_range(10, 20);
-	regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET,
-		     DSI2H_SYS_RSTN | DSI2H_PHY_RSTN | DSI2H_IPI_RSTN);
 	dw_mipi_dsi2h_program_timings(dsi2h);
 
 	ret = dw_mipi_dsi2h_prepare_phy(dsi2h);
@@ -854,6 +851,8 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 		goto err_clks;
 	}
 
+	regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET,
+		     DSI2H_SYS_RSTN | DSI2H_PHY_RSTN | DSI2H_IPI_RSTN);
 	regmap_field_update_bits_base(dsi2h->fld_pwr_up, 1, 1,
 				      NULL, false, false);
 
@@ -869,8 +868,7 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 		dsi2h->phy_powered = true;
 	}
 
-	if (dsi2h->mode_flags & MIPI_DSI_MODE_VIDEO)
-		dw_mipi_dsi2h_set_mode(dsi2h, 1);
+	dw_mipi_dsi2h_set_mode(dsi2h, 1);
 	dw_mipi_dsi2h_set_mode(dsi2h, target);
 	dw_mipi_dsi2h_exit_ulps(dsi2h);
 	regmap_read(dsi2h->regmap, DSI2H_CORE_STATUS, &core_sts);
@@ -956,23 +954,18 @@ static void dw_mipi_dsi2h_bridge_post_atomic_disable(struct drm_bridge *bridge,
 	dsi2h->ulps_active = false;
 	dsi2h->host_enabled = false;
 
+	if (!dsi2h->handoff_active) {
+		regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET, 0);
+		regmap_field_update_bits_base(dsi2h->fld_pwr_up, 1, 0,
+					      NULL, false, false);
+	}
+
 	if (dsi2h->phy_powered) {
-		if (dsi2h->phy)
-			phy_set_mode_ext(dsi2h->phy, PHY_MODE_MIPI_DPHY, 2);
-		if (!dsi2h->handoff_active && !ret) {
-			regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET, 0);
-			regmap_field_update_bits_base(dsi2h->fld_pwr_up, 1, 0,
-						      NULL, false, false);
-		}
 		dev_info(dsi2h->dev, "DSI2H phy_power_off\n");
 		phy_power_off(dsi2h->phy);
 		dev_info(dsi2h->dev, "DSI2H phy_exit\n");
 		phy_exit(dsi2h->phy);
 		dsi2h->phy_powered = false;
-	} else if (!dsi2h->handoff_active && !ret) {
-		regmap_write(dsi2h->regmap, DSI2H_SOFT_RESET, 0);
-		regmap_field_update_bits_base(dsi2h->fld_pwr_up, 1, 0,
-					      NULL, false, false);
 	}
 
 	dw_mipi_dsi2h_release_clks_pm(dsi2h);
