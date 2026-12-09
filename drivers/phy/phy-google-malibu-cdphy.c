@@ -262,7 +262,7 @@ struct dw_mipi_cdphy {
 	unsigned long pllref_hz;
 	u32 lanes;
 	u32 ext_ctrl1;
-	u32 ready_sts;
+	bool is_primary;
 	bool is_cphy;
 	bool non24x_fix;
 	bool configured;
@@ -273,6 +273,9 @@ struct dw_mipi_cdphy {
 	struct dw_cdphy_pll_cfg pll;
 	struct dw_cdphy_lane_timing timing;
 };
+
+static u32 dw_cdphy_shared_cb_ctrl_val;
+static DEFINE_MUTEX(dw_cdphy_cb_lock);
 
 static const struct regmap_config dw_cdphy_tx_regmap_cfg = {
 	.name = "cdphy-tx",
@@ -784,11 +787,13 @@ static int dw_dphy_configure_g301(struct phy *phy, union phy_configure_opts *opt
 	cdphy->ext_ctrl1 = ext1;
 	regmap_write(cdphy->apb_regmap, CDPHY_APB_PHY_EXT_CTRL1, ext1);
 
-	if (cdphy->ready_sts) {
-		regmap_write(cdphy->tx_regmap, CDPHY_TX_READY_OVR,
-			     cdphy->ready_sts);
-		regmap_update_bits(cdphy->tx_regmap, CDPHY_TX_CB_7,
-				   GENMASK(14, 11), GENMASK(14, 11));
+	scoped_guard(mutex, &dw_cdphy_cb_lock) {
+		if (!cdphy->is_primary && dw_cdphy_shared_cb_ctrl_val) {
+			regmap_write(cdphy->tx_regmap, CDPHY_TX_READY_OVR,
+				     dw_cdphy_shared_cb_ctrl_val);
+			regmap_update_bits(cdphy->tx_regmap, CDPHY_TX_CB_7,
+					   GENMASK(14, 11), GENMASK(14, 11));
+		}
 	}
 
 	if (cdphy->non24x_fix) {
@@ -894,11 +899,16 @@ static int dw_dphy_power_on_g301(struct phy *phy)
 		return ret;
 
 	cdphy->powered = true;
-	if (!cdphy->ready_sts) {
-		u32 rdy_sts = 0;
+	scoped_guard(mutex, &dw_cdphy_cb_lock) {
+		if (!dw_cdphy_shared_cb_ctrl_val) {
+			u32 rdy_sts = 0;
 
-		regmap_read(cdphy->tx_regmap, CDPHY_G301_READY_STS, &rdy_sts);
-		cdphy->ready_sts = rdy_sts;
+			regmap_read(cdphy->tx_regmap, CDPHY_G301_READY_STS, &rdy_sts);
+			if (rdy_sts) {
+				dw_cdphy_shared_cb_ctrl_val = rdy_sts;
+				cdphy->is_primary = true;
+			}
+		}
 	}
 	regmap_read(cdphy->apb_regmap, CDPHY_APB_PHY_EXT_CTRL1, &ext1);
 	regmap_read(cdphy->tx_regmap, CDPHY_TX_GLB_ULPS, &ulps);
