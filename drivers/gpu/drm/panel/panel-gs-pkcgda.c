@@ -26,7 +26,12 @@
 #include <drm/drm_panel.h>
 
 #define PKCGDA_MAX_BRIGHTNESS		4095
-#define PKCGDA_DEFAULT_BRIGHTNESS	2048
+#define PKCGDA_DEFAULT_BRIGHTNESS	4095
+#define PKCGDA_DCS_ALL_PIXELS_ON	0x23
+
+static bool test_all_pixels_on;
+module_param(test_all_pixels_on, bool, 0644);
+MODULE_PARM_DESC(test_all_pixels_on, "Send MIPI_DCS 0x23 ALL_PIXELS_ON during enable");
 
 struct gs_pkcgda_desc {
 	const char *name;
@@ -359,9 +364,9 @@ static int gs_pkcgda_prepare(struct drm_panel *panel)
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 		gs_pkcgda_update_ffc(&dsi_ctx);
 		gs_pkcgda_te2_setting(&dsi_ctx);
-		gs_pkcgda_write_rate(&dsi_ctx, ctx->hz);
 		if (mode->hdisplay == 1344)
 			gs_pkcgda_set_panel_feat(&dsi_ctx);
+		gs_pkcgda_write_rate(&dsi_ctx, ctx->hz);
 		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, wrctrld,
 						sizeof(wrctrld));
 		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, brt, sizeof(brt));
@@ -391,6 +396,31 @@ err_vci:
 	return ret;
 }
 
+static void gs_pkcgda_log_bta(struct gs_pkcgda *ctx, const char *stage)
+{
+	u8 pwr = 0, err_cnt = 0, sig = 0, diag = 0, ctrl = 0;
+	u8 brt[2] = { 0, 0 };
+	u8 id[3] = { 0, 0, 0 };
+	int r_pwr, r_err, r_sig, r_diag, r_brt, r_ctrl, r_id0, r_id1, r_id2;
+
+	r_pwr = mipi_dsi_dcs_read(ctx->dsi, MIPI_DCS_GET_POWER_MODE, &pwr, 1);
+	r_err = mipi_dsi_dcs_read(ctx->dsi, 0x05, &err_cnt, 1);
+	r_sig = mipi_dsi_dcs_read(ctx->dsi, MIPI_DCS_GET_SIGNAL_MODE, &sig, 1);
+	r_diag = mipi_dsi_dcs_read(ctx->dsi, MIPI_DCS_GET_DIAGNOSTIC_RESULT, &diag, 1);
+	r_brt = mipi_dsi_dcs_read(ctx->dsi, MIPI_DCS_GET_DISPLAY_BRIGHTNESS, brt, 2);
+	r_ctrl = mipi_dsi_dcs_read(ctx->dsi, MIPI_DCS_GET_CONTROL_DISPLAY, &ctrl, 1);
+	r_id0 = mipi_dsi_dcs_read(ctx->dsi, 0xda, &id[0], 1);
+	r_id1 = mipi_dsi_dcs_read(ctx->dsi, 0xdb, &id[1], 1);
+	r_id2 = mipi_dsi_dcs_read(ctx->dsi, 0xdc, &id[2], 1);
+
+	dev_info(&ctx->dsi->dev,
+		 "%s BTA[%s]: 0a=0x%02x(%d) 05=0x%02x(%d) 0e=0x%02x(%d) 0f=0x%02x(%d) 52=0x%02x%02x(%d) 54=0x%02x(%d) id=%02x.%02x.%02x(%d/%d/%d) rst=%d\n",
+		 ctx->desc->name, stage, pwr, r_pwr, err_cnt, r_err,
+		 sig, r_sig, diag, r_diag, brt[0], brt[1], r_brt,
+		 ctrl, r_ctrl, id[0], id[1], id[2], r_id0, r_id1, r_id2,
+		 ctx->reset_gpio ? gpiod_get_value_cansleep(ctx->reset_gpio) : -1);
+}
+
 static int gs_pkcgda_enable(struct drm_panel *panel)
 {
 	struct gs_pkcgda *ctx = to_gs_pkcgda(panel);
@@ -400,9 +430,26 @@ static int gs_pkcgda_enable(struct drm_panel *panel)
 	if (ctx->enabled)
 		return 0;
 
+	gs_pkcgda_log_bta(ctx, "pre_dispon");
+	{
+		const u8 wrctrld[] = { MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x20 };
+		const u8 brt[] = {
+			MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
+			ctx->brightness >> 8, ctx->brightness & 0xff,
+		};
+
+		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, wrctrld,
+						sizeof(wrctrld));
+		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, brt, sizeof(brt));
+	}
 	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
-	dev_info(&ctx->dsi->dev, "%s enable: tx_err=%d\n",
-		 ctx->desc->name, dsi_ctx.accum_err);
+	if (test_all_pixels_on)
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx,
+					     PKCGDA_DCS_ALL_PIXELS_ON);
+	mipi_dsi_msleep(&dsi_ctx, 20);
+	gs_pkcgda_log_bta(ctx, test_all_pixels_on ? "post_0x23" : "post_dispon");
+	dev_info(&ctx->dsi->dev, "%s enable: tx_err=%d all_px=%d\n",
+		 ctx->desc->name, dsi_ctx.accum_err, test_all_pixels_on);
 	if (!dsi_ctx.accum_err)
 		ctx->enabled = true;
 
