@@ -169,6 +169,7 @@ static void brcmf_feat_wlc_version_overrides(struct brcmf_pub *drv)
 	 */
 	if ((drv->bus_if->chip == BRCM_CC_4389_CHIP_ID ||
 	     drv->bus_if->chip == BRCM_CC_4383_CHIP_ID ||
+	     drv->bus_if->chip == BRCM_CC_4390_CHIP_ID ||
 	     drv->bus_if->chip == BRCM_CC_4398_CHIP_ID) &&
 	    ((major == 14 && (minor == 2 || minor == 4)) ||
 	     (major == 16 && minor >= 1) || major >= 17))
@@ -380,8 +381,9 @@ void brcmf_feat_attach(struct brcmf_pub *drvr)
 
 	brcmf_fwvid_feat_attach(ifp);
 
-	/* Host-built 802.3 + LLC/SNAP TX headers: the BCM4389 and BCM4398 for now */
+	/* Host-built 802.3 + LLC/SNAP TX headers: BCM4389, BCM4390, and BCM4398 */
 	if (drvr->bus_if->chip != BRCM_CC_4389_CHIP_ID &&
+	    drvr->bus_if->chip != BRCM_CC_4390_CHIP_ID &&
 	    drvr->bus_if->chip != BRCM_CC_4398_CHIP_ID)
 		drvr->feat_flags &= ~BIT(BRCMF_FEAT_HOST_SFHLLC);
 
@@ -393,9 +395,17 @@ void brcmf_feat_attach(struct brcmf_pub *drvr)
 	 * authentication. Leave the handshakes to the host.
 	 */
 	if (drvr->bus_if->chip == BRCM_CC_4383_CHIP_ID ||
+	    drvr->bus_if->chip == BRCM_CC_4390_CHIP_ID ||
 	    drvr->bus_if->chip == BRCM_CC_4398_CHIP_ID)
 		drvr->feat_flags &= ~(BIT(BRCMF_FEAT_FWSUP) | BIT(BRCMF_FEAT_SAE) |
 				      BIT(BRCMF_FEAT_FWAUTH));
+
+	/*
+	 * BCM4390 firmware reports "p2p" in cap but never emits BRCMF_E_IF_ADD
+	 * for p2p_disc=1, stalling wpa_supplicant interface setup for 3s (-EIO).
+	 */
+	if (drvr->bus_if->chip == BRCM_CC_4390_CHIP_ID)
+		drvr->feat_flags &= ~BIT(BRCMF_FEAT_P2P);
 
 	if (drvr->settings->feature_disable) {
 		brcmf_dbg(INFO, "Features: 0x%02x, disable: 0x%02x\n",
