@@ -33,6 +33,10 @@ static bool test_all_pixels_on;
 module_param(test_all_pixels_on, bool, 0644);
 MODULE_PARM_DESC(test_all_pixels_on, "Send MIPI_DCS 0x23 ALL_PIXELS_ON during enable");
 
+static bool debug_bta;
+module_param(debug_bta, bool, 0644);
+MODULE_PARM_DESC(debug_bta, "Read diagnostic panel DCS registers via CRI BTA on enable");
+
 struct gs_pkcgda_desc {
 	const char *name;
 	const struct drm_display_mode *modes;
@@ -132,7 +136,7 @@ static const struct gs_pkcgda_desc pkkda_desc = {
 	.num_modes = ARRAY_SIZE(pkkda_modes),
 	.width_mm = 70,
 	.height_mm = 156,
-	.te_hz = 240,
+	.te_hz = 480,
 	.dsc = {
 		.dsc_version_major = 1,
 		.dsc_version_minor = 2,
@@ -196,7 +200,7 @@ static void gs_pkcgda_write_rate(struct mipi_dsi_multi_context *dsi_ctx,
 
 	switch (hz) {
 	case 120:
-		div_val = 0x64;
+		div_val = 0x66;
 		rate_cmd = 0x00;
 		break;
 	case 60:
@@ -291,6 +295,19 @@ static void gs_pkcgda_reset_pulse(struct gs_pkcgda *ctx)
 	usleep_range(10000, 12000);
 }
 
+static void gs_pkcgda_set_mfd_settings(struct mipi_dsi_multi_context *dsi_ctx,
+				       const struct drm_display_mode *mode)
+{
+	const u8 dft_xmit = (mode->hdisplay == 1344) ? 0xd4 : 0x4c;
+	const u8 mfd_cfg[] = { 0x83, 0x08, 0x00, 0x0b, dft_xmit };
+
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb0, 0x00, 0x01, 0x83);
+	mipi_dsi_dcs_write_buffer_multi(dsi_ctx, mfd_cfg, sizeof(mfd_cfg));
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf7, 0x2f);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0xa5, 0xa5);
+}
+
 static int gs_pkcgda_prepare(struct drm_panel *panel)
 {
 	struct gs_pkcgda *ctx = to_gs_pkcgda(panel);
@@ -362,6 +379,7 @@ static int gs_pkcgda_prepare(struct drm_panel *panel)
 		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, caset, sizeof(caset));
 		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, paset, sizeof(paset));
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+		gs_pkcgda_set_mfd_settings(&dsi_ctx, mode);
 		gs_pkcgda_update_ffc(&dsi_ctx);
 		gs_pkcgda_te2_setting(&dsi_ctx);
 		if (mode->hdisplay == 1344)
@@ -430,7 +448,8 @@ static int gs_pkcgda_enable(struct drm_panel *panel)
 	if (ctx->enabled)
 		return 0;
 
-	gs_pkcgda_log_bta(ctx, "pre_dispon");
+	if (debug_bta)
+		gs_pkcgda_log_bta(ctx, "pre_dispon");
 	{
 		const u8 wrctrld[] = { MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x20 };
 		const u8 brt[] = {
@@ -447,7 +466,8 @@ static int gs_pkcgda_enable(struct drm_panel *panel)
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx,
 					     PKCGDA_DCS_ALL_PIXELS_ON);
 	mipi_dsi_msleep(&dsi_ctx, 20);
-	gs_pkcgda_log_bta(ctx, test_all_pixels_on ? "post_0x23" : "post_dispon");
+	if (debug_bta || test_all_pixels_on)
+		gs_pkcgda_log_bta(ctx, test_all_pixels_on ? "post_0x23" : "post_dispon");
 	dev_info(&ctx->dsi->dev, "%s enable: tx_err=%d all_px=%d\n",
 		 ctx->desc->name, dsi_ctx.accum_err, test_all_pixels_on);
 	if (!dsi_ctx.accum_err)
