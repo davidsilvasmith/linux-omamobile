@@ -6,6 +6,7 @@
 #include <linux/cleanup.h>
 #include <linux/clk-provider.h>
 #include <linux/completion.h>
+#include <linux/delay.h>
 #include <linux/errno.h>
 #include <linux/irq.h>
 #include <linux/irqdomain.h>
@@ -18,11 +19,13 @@
 #include <linux/of.h>
 #include <linux/of_irq.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/pm_domain.h>
 #include <linux/regulator/driver.h>
 #include <linux/regulator/machine.h>
 #include <linux/reset-controller.h>
 #include <linux/spinlock.h>
+#include <linux/suspend.h>
 #include <linux/unaligned.h>
 
 #include <dt-bindings/clock/google,malibu-cpm-io.h>
@@ -100,6 +103,8 @@ struct malibu_cpm {
 	bool running;
 	bool remote_reset;
 	bool stalled;
+	bool suspended;
+	bool shutting_down;
 };
 
 struct malibu_cpm_clock {
@@ -156,7 +161,10 @@ static void malibu_cpm_rx(struct mbox_client *client, void *msg)
 	const u32 *words = msg;
 	u32 header = words[0];
 	u32 type = FIELD_GET(MALIBU_CPM_MSG_TYPE, header);
+	u32 dest = FIELD_GET(MALIBU_CPM_DESTINATION, header);
+	bool is_irq_notif = false;
 	bool dispatch_irq = false;
+	bool wakeup = false;
 	u32 notif_hwirq = 0;
 
 	scoped_guard(spinlock_irqsave, &cpm->response_lock) {
@@ -166,17 +174,19 @@ static void malibu_cpm_rx(struct mbox_client *client, void *msg)
 			cpm->awaiting_transition = false;
 			complete(&cpm->rx_done);
 			complete(&cpm->transition_done);
-			return;
-		}
-		if ((type == MALIBU_CPM_NOTIFICATION || type == MALIBU_CPM_NOTIFICATION_ALT) &&
-		    FIELD_GET(MALIBU_CPM_DESTINATION, header) == MALIBU_CPM_GENPD_CLIENT &&
-		    cpm->awaiting_transition && words[1] == cpm->transition_id) {
+			if (READ_ONCE(cpm->suspended))
+				wakeup = true;
+		} else if ((type == MALIBU_CPM_NOTIFICATION ||
+			    type == MALIBU_CPM_NOTIFICATION_ALT) &&
+			   dest == MALIBU_CPM_GENPD_CLIENT &&
+			   cpm->awaiting_transition &&
+			   words[1] == cpm->transition_id) {
 			cpm->awaiting_transition = false;
 			complete(&cpm->transition_done);
-			return;
-		}
-		if ((type == MALIBU_CPM_NOTIFICATION || type == MALIBU_CPM_NOTIFICATION_ALT) &&
-		    FIELD_GET(MALIBU_CPM_DESTINATION, header) == MALIBU_CPM_IRQ_DESTINATION) {
+		} else if ((type == MALIBU_CPM_NOTIFICATION ||
+			    type == MALIBU_CPM_NOTIFICATION_ALT) &&
+			   dest == MALIBU_CPM_IRQ_DESTINATION) {
+			is_irq_notif = true;
 			notif_hwirq = words[1];
 			if (notif_hwirq < MALIBU_CPM_NUM_IRQS &&
 			    !test_bit(notif_hwirq, cpm->irq_hw_masked))
@@ -187,12 +197,31 @@ static void malibu_cpm_rx(struct mbox_client *client, void *msg)
 			memcpy(cpm->response, words + 1, sizeof(cpm->response));
 			cpm->awaiting_reply = false;
 			complete(&cpm->rx_done);
+		} else if ((type == MALIBU_CPM_NOTIFICATION ||
+			    type == MALIBU_CPM_NOTIFICATION_ALT) &&
+			   dest != MALIBU_CPM_GENPD_CLIENT &&
+			   READ_ONCE(cpm->suspended)) {
+			wakeup = true;
 		}
 	}
 
 	/* Dispatch after releasing response_lock to avoid lock inversion. */
-	if (dispatch_irq && cpm->irq_domain)
-		generic_handle_domain_irq(cpm->irq_domain, notif_hwirq);
+	if (is_irq_notif) {
+		unsigned int virq = (cpm->irq_domain &&
+				     notif_hwirq < MALIBU_CPM_NUM_IRQS) ?
+			irq_find_mapping(cpm->irq_domain, notif_hwirq) : 0;
+
+		if (virq) {
+			if (dispatch_irq)
+				generic_handle_domain_irq_safe(cpm->irq_domain,
+							       notif_hwirq);
+		} else if (READ_ONCE(cpm->suspended)) {
+			wakeup = true;
+		}
+	}
+
+	if (wakeup)
+		pm_system_wakeup();
 }
 
 static int malibu_cpm_transmit(struct malibu_cpm *cpm, unsigned long *remaining,
@@ -225,9 +254,12 @@ static int malibu_cpm_request(struct malibu_cpm *cpm, u8 destination, const u32 
 			      unsigned int timeout_ms, u32 transition_id, u32 *reply)
 {
 	unsigned long remaining = msecs_to_jiffies(timeout_ms);
+	bool tx_sent;
 	int ret;
 
 	guard(mutex)(&cpm->request_lock);
+	if (READ_ONCE(cpm->shutting_down))
+		return -ESHUTDOWN;
 	if (cpm->stalled)
 		return -ETIMEDOUT;
 
@@ -243,9 +275,12 @@ static int malibu_cpm_request(struct malibu_cpm *cpm, u8 destination, const u32 
 	cpm->sequence = cpm->sequence % MALIBU_CPM_SEQ_LAST + 1;
 
 	ret = malibu_cpm_transmit(cpm, &remaining, transition_id);
-	if (!ret && !wait_for_completion_timeout(&cpm->rx_done, remaining))
+	tx_sent = (ret == 0);
+	if (tx_sent && !wait_for_completion_timeout(&cpm->rx_done, remaining))
 		ret = -ETIMEDOUT;
 	scoped_guard(spinlock_irqsave, &cpm->response_lock) {
+		if (ret == -ETIMEDOUT && tx_sent && !cpm->awaiting_reply)
+			ret = 0;
 		cpm->awaiting_reply = false;
 		if (!ret && cpm->remote_reset)
 			ret = -EPROTO;
@@ -872,6 +907,8 @@ static int malibu_mbfs_set_domain(struct malibu_cpm_domain *domain, bool on)
 	int ret;
 
 	guard(mutex)(&cpm->transition_lock);
+	if (READ_ONCE(cpm->shutting_down))
+		return -ESHUTDOWN;
 	if (cpm->transition_stalled)
 		return -ETIMEDOUT;
 	if (READ_ONCE(cpm->remote_reset))
@@ -889,11 +926,13 @@ static int malibu_mbfs_set_domain(struct malibu_cpm_domain *domain, bool on)
 		}
 	}
 	scoped_guard(spinlock_irqsave, &cpm->response_lock) {
+		if (ret == -ETIMEDOUT && !cpm->awaiting_transition)
+			ret = 0;
 		cpm->awaiting_transition = false;
 		if (!ret && cpm->remote_reset)
 			ret = -EPROTO;
 	}
-	if (ret == -ETIMEDOUT)
+	if (ret == -ETIMEDOUT && READ_ONCE(cpm->stalled))
 		cpm->transition_stalled = true;
 	if (ret)
 		return ret;
@@ -902,7 +941,7 @@ static int malibu_mbfs_set_domain(struct malibu_cpm_domain *domain, bool on)
 	ret = malibu_mbfs_read_domain(domain, &actual);
 	if (!ret && actual != on)
 		ret = -EIO;
-	if (ret)
+	if (ret && (ret != -ETIMEDOUT || READ_ONCE(cpm->stalled)))
 		cpm->transition_stalled = true;
 	return ret;
 }
@@ -1356,6 +1395,103 @@ static int malibu_cpm_probe(struct platform_device *pdev)
 	return 0;
 }
 
+static int malibu_cpm_check_quiescent(struct malibu_cpm *cpm)
+{
+	if (READ_ONCE(cpm->stalled) || cpm->transition_stalled ||
+	    READ_ONCE(cpm->remote_reset)) {
+		dev_warn_ratelimited(cpm->dev,
+				     "vetoing s2idle: stalled=%u trans=%u reset=%u\n",
+				     READ_ONCE(cpm->stalled),
+				     cpm->transition_stalled,
+				     READ_ONCE(cpm->remote_reset));
+		return -EBUSY;
+	}
+	return 0;
+}
+
+static int malibu_cpm_pm_prepare(struct device *dev)
+{
+	struct malibu_cpm *cpm = dev_get_drvdata(dev);
+
+	if (!cpm)
+		return 0;
+	guard(mutex)(&cpm->request_lock);
+	return malibu_cpm_check_quiescent(cpm);
+}
+
+static int malibu_cpm_pm_suspend(struct device *dev)
+{
+	struct malibu_cpm *cpm = dev_get_drvdata(dev);
+	int ret;
+
+	if (!cpm)
+		return 0;
+	guard(mutex)(&cpm->request_lock);
+	ret = malibu_cpm_check_quiescent(cpm);
+	if (!ret)
+		WRITE_ONCE(cpm->suspended, true);
+	return ret;
+}
+
+static int malibu_cpm_pm_resume(struct device *dev)
+{
+	struct malibu_cpm *cpm = dev_get_drvdata(dev);
+
+	if (cpm)
+		WRITE_ONCE(cpm->suspended, false);
+	return 0;
+}
+
+static int malibu_cpm_pm_suspend_noirq(struct device *dev)
+{
+	struct malibu_cpm *cpm = dev_get_drvdata(dev);
+	int ret;
+
+	if (!cpm)
+		return 0;
+	if (!mutex_trylock(&cpm->request_lock))
+		return -EBUSY;
+	ret = malibu_cpm_check_quiescent(cpm);
+	mutex_unlock(&cpm->request_lock);
+	if (ret)
+		WRITE_ONCE(cpm->suspended, false);
+	return ret;
+}
+
+static const struct dev_pm_ops malibu_cpm_pm_ops = {
+	.prepare = pm_sleep_ptr(malibu_cpm_pm_prepare),
+	SYSTEM_SLEEP_PM_OPS(malibu_cpm_pm_suspend, malibu_cpm_pm_resume)
+	.suspend_noirq = pm_sleep_ptr(malibu_cpm_pm_suspend_noirq),
+};
+
+static void malibu_cpm_shutdown(struct platform_device *pdev)
+{
+	struct malibu_cpm *cpm = platform_get_drvdata(pdev);
+	unsigned int i;
+	bool locked = false;
+
+	if (!cpm)
+		return;
+
+	WRITE_ONCE(cpm->shutting_down, true);
+	for (i = 0; i < 250; i++) {
+		if (!locked)
+			locked = mutex_trylock(&cpm->request_lock);
+		if (locked)
+			break;
+		usleep_range(1000, 1500);
+	}
+	if (READ_ONCE(cpm->awaiting_transition)) {
+		for (i = 0; i < 100; i++) {
+			if (!READ_ONCE(cpm->awaiting_transition))
+				break;
+			usleep_range(1000, 1500);
+		}
+	}
+	if (locked)
+		mutex_unlock(&cpm->request_lock);
+}
+
 static const struct of_device_id malibu_cpm_of_match[] = {
 	{ .compatible = "google,malibu-cpm-io" },
 	{ }
@@ -1364,9 +1500,11 @@ MODULE_DEVICE_TABLE(of, malibu_cpm_of_match);
 
 static struct platform_driver malibu_cpm_driver = {
 	.probe = malibu_cpm_probe,
+	.shutdown = malibu_cpm_shutdown,
 	.driver = {
 		.name = "google-malibu-cpm-io",
 		.of_match_table = malibu_cpm_of_match,
+		.pm = pm_sleep_ptr(&malibu_cpm_pm_ops),
 		.suppress_bind_attrs = true,
 	},
 };
