@@ -880,6 +880,14 @@ i2c_dw_xfer_common(struct dw_i2c_dev *dev, struct i2c_msg msgs[], int num)
 	if (PM_RUNTIME_ACQUIRE_ERR(&pm))
 		return -ENXIO;
 
+	/*
+	 * PM_RUNTIME_ACQUIRE_AUTOSUSPEND() uses RPM_TRANSPARENT, which returns
+	 * 0 even when runtime PM has been disabled while suspended (such as
+	 * during shutdown); refuse MMIO access if still suspended.
+	 */
+	if (READ_ONCE(dev->suspended) || pm_runtime_status_suspended(dev->dev))
+		return -ESHUTDOWN;
+
 	ret = i2c_dw_acquire_lock(dev);
 	if (ret)
 		return ret;
