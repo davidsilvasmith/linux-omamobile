@@ -658,6 +658,8 @@ static void dw_mipi_dsi2h_program_timings(struct dw_mipi_dsi2h *dsi2h)
 	const struct drm_display_mode *mode = &dsi2h->mode;
 	bool cmd_mode = !(dsi2h->mode_flags & MIPI_DSI_MODE_VIDEO);
 	u32 txbyte_khz, ratio_q16, div_raw, lptx_div, clk_cfg;
+	u32 ipi_clk_khz, sys_clk_khz;
+	unsigned long pix_hz, sys_hz;
 	u32 gen_cfg = 0, vid_tx_cfg = 0, ipi_fmt;
 
 	regmap_write(dsi2h->regmap, DSI2H_TIMEOUT_HSTX_CFG, 0);
@@ -692,7 +694,12 @@ static void dw_mipi_dsi2h_program_timings(struct dw_mipi_dsi2h *dsi2h)
 	if (!txbyte_khz)
 		txbyte_khz = dsi2h->cfg.phy_clk_khz;
 
-	div_raw = dsi2h->cfg.sys_clk_khz / max_t(u32, dsi2h->cfg.lptx_clk_khz, 1);
+	pix_hz = clk_get_rate(dsi2h->pix_clk);
+	sys_hz = clk_get_rate(dsi2h->sys_clk);
+	ipi_clk_khz = pix_hz ? (u32)(pix_hz / 1000UL) : dsi2h->cfg.ipi_clk_khz;
+	sys_clk_khz = sys_hz ? (u32)(sys_hz / 1000UL) : dsi2h->cfg.sys_clk_khz;
+
+	div_raw = sys_clk_khz / max_t(u32, dsi2h->cfg.lptx_clk_khz, 1);
 	if (div_raw < 4)
 		lptx_div = 1;
 	else if (div_raw > 125)
@@ -714,15 +721,15 @@ static void dw_mipi_dsi2h_program_timings(struct dw_mipi_dsi2h *dsi2h)
 	regmap_write(dsi2h->regmap, DSI2H_PHY_LP2HS_AUTO, 0x0083e9d4);
 	regmap_write(dsi2h->regmap, DSI2H_PHY_HS2LP_AUTO, 0x0047f3e8);
 
-	if (dsi2h->cfg.ipi_clk_khz) {
+	if (ipi_clk_khz) {
 		ratio_q16 = (u32)div_u64((u64)txbyte_khz << 16,
-					 dsi2h->cfg.ipi_clk_khz);
+					 ipi_clk_khz);
 		regmap_write(dsi2h->regmap, DSI2H_PHY_IPI_RATIO_MAN_CFG,
 			     ratio_q16 & DSI2H_PHY_IPI_RATIO_MASK);
 	}
-	if (dsi2h->cfg.sys_clk_khz) {
+	if (sys_clk_khz) {
 		ratio_q16 = (u32)div_u64((u64)txbyte_khz << 16,
-					 dsi2h->cfg.sys_clk_khz);
+					 sys_clk_khz);
 		regmap_write(dsi2h->regmap, DSI2H_PHY_SYS_RATIO_MAN_CFG,
 			     ratio_q16 & DSI2H_PHY_SYS_RATIO_MASK);
 	}
