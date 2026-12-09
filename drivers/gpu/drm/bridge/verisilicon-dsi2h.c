@@ -781,9 +781,20 @@ static void dw_mipi_dsi2h_release_clks_pm(struct dw_mipi_dsi2h *dsi2h)
 	pm_runtime_put_sync(dsi2h->dev);
 }
 
+static void dw_dsi2h_clear_latched_errors(struct dw_mipi_dsi2h *dsi2h)
+{
+	u32 val;
+
+	/* INT_ST_{PHY,TO,ACK,IPI} clear on read after panel reset/mode change. */
+	regmap_read(dsi2h->regmap, 0x0420, &val);
+	regmap_read(dsi2h->regmap, 0x0424, &val);
+	regmap_read(dsi2h->regmap, 0x0428, &val);
+	regmap_read(dsi2h->regmap, 0x042c, &val);
+}
+
 static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 {
-	u32 core_sts = 0, phy_sts = 0, target;
+	u32 core_sts = 0, phy_sts = 0, target, pre_mode;
 	int ret;
 
 	guard(mutex)(&dsi2h->lock);
@@ -791,6 +802,7 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 	dw_dsi2h_import_device_config(dsi2h);
 	dsi2h->handoff_active = false;
 	target = dw_mipi_dsi2h_target_mode(dsi2h);
+	pre_mode = (dsi2h->mode_flags & MIPI_DSI_MODE_VIDEO) ? target : 2;
 
 	if (!dsi2h->clks_pm_held) {
 		ret = pm_runtime_resume_and_get(dsi2h->dev);
@@ -831,13 +843,14 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 		if ((dsi2h->mode_flags & MIPI_DSI_MODE_VIDEO) &&
 		    dsi2h->cfg.auto_calc_en)
 			dw_mipi_dsi2h_set_mode(dsi2h, 1);
-		dw_mipi_dsi2h_set_mode(dsi2h, target);
+		dw_mipi_dsi2h_set_mode(dsi2h, pre_mode);
 		dw_mipi_dsi2h_exit_ulps(dsi2h);
+		dw_dsi2h_clear_latched_errors(dsi2h);
 		regmap_read(dsi2h->regmap, DSI2H_CORE_STATUS, &core_sts);
 		regmap_read(dsi2h->regmap, DSI2H_PHY_STATUS, &phy_sts);
 		dev_info(dsi2h->dev,
 			 "DSI2H re-enabled with held PHY (mode=%u sts=0x%08x psts=0x%08x)\n",
-			 target, core_sts, phy_sts);
+			 pre_mode, core_sts, phy_sts);
 		return;
 	}
 
@@ -876,13 +889,14 @@ static void dw_mipi_dsi2h_enable(struct dw_mipi_dsi2h *dsi2h)
 	if ((dsi2h->mode_flags & MIPI_DSI_MODE_VIDEO) &&
 	    dsi2h->cfg.auto_calc_en)
 		dw_mipi_dsi2h_set_mode(dsi2h, 1);
-	dw_mipi_dsi2h_set_mode(dsi2h, target);
+	dw_mipi_dsi2h_set_mode(dsi2h, pre_mode);
 	dw_mipi_dsi2h_exit_ulps(dsi2h);
+	dw_dsi2h_clear_latched_errors(dsi2h);
 	regmap_read(dsi2h->regmap, DSI2H_CORE_STATUS, &core_sts);
 	regmap_read(dsi2h->regmap, DSI2H_PHY_STATUS, &phy_sts);
 	dev_info(dsi2h->dev,
 		 "DSI2H cold enabled (mode=%u lanes=%u rate=%uMbps sts=0x%08x psts=0x%08x)\n",
-		 target,
+		 pre_mode,
 		 dsi2h->cfg.lanes, dsi2h->cfg.datarate_mbps,
 		 core_sts, phy_sts);
 	return;
@@ -910,12 +924,18 @@ static void dw_mipi_dsi2h_bridge_atomic_enable(struct drm_bridge *bridge,
 {
 	struct dw_mipi_dsi2h *dsi2h = bridge_to_dsi2h(bridge);
 	u32 target = dw_mipi_dsi2h_target_mode(dsi2h);
+	u32 core_sts = 0, phy_sts = 0;
 
 	if (dsi2h->handoff_active)
 		return;
 
 	guard(mutex)(&dsi2h->lock);
+	dw_dsi2h_clear_latched_errors(dsi2h);
 	dw_mipi_dsi2h_set_mode(dsi2h, target);
+	regmap_read(dsi2h->regmap, DSI2H_CORE_STATUS, &core_sts);
+	regmap_read(dsi2h->regmap, DSI2H_PHY_STATUS, &phy_sts);
+	dev_info(dsi2h->dev, "DSI2H atomic_enable (mode=%u sts=0x%08x psts=0x%08x)\n",
+		 target, core_sts, phy_sts);
 }
 
 static void dw_mipi_dsi2h_bridge_atomic_disable(struct drm_bridge *bridge,
@@ -923,14 +943,26 @@ static void dw_mipi_dsi2h_bridge_atomic_disable(struct drm_bridge *bridge,
 {
 	struct dw_mipi_dsi2h *dsi2h = bridge_to_dsi2h(bridge);
 	u32 sts = 0;
+	int ret;
 
 	if (dsi2h->handoff_active)
 		return;
 
 	guard(mutex)(&dsi2h->lock);
-	regmap_read_poll_timeout(dsi2h->regmap, DSI2H_CORE_STATUS, sts,
-				 !(sts & (DSI2H_CORE_BUSY | DSI2H_IPI_BUSY)),
-				 DSI2H_CRI_POLL_US, 25000);
+	ret = regmap_read_poll_timeout(dsi2h->regmap, DSI2H_CORE_STATUS, sts,
+				       !(sts & (DSI2H_CORE_BUSY | DSI2H_IPI_BUSY)),
+				       DSI2H_CRI_POLL_US, 25000);
+	if (!(dsi2h->mode_flags & MIPI_DSI_MODE_VIDEO)) {
+		if (ret || (sts & DSI2H_IPI_BUSY)) {
+			regmap_update_bits(dsi2h->regmap, DSI2H_SOFT_RESET,
+					   DSI2H_IPI_RSTN, 0);
+			udelay(5);
+			regmap_update_bits(dsi2h->regmap, DSI2H_SOFT_RESET,
+					   DSI2H_IPI_RSTN, DSI2H_IPI_RSTN);
+		}
+		/* Return to CRI Command Mode 2 before panel disable sends 0x28/0x10. */
+		dw_mipi_dsi2h_set_mode(dsi2h, 2);
+	}
 }
 
 static void dw_mipi_dsi2h_bridge_post_atomic_disable(struct drm_bridge *bridge,
