@@ -48,6 +48,16 @@
 		interrupt-controller;
 		#interrupt-cells = <2>;
 		status = "disabled";
+
+		disp0_2_ap_te: disp0-2-ap-te-pins {
+			te-cfg {
+				pins = "PAD0";
+				function = "func1";
+				bias-pull-down;
+				input-enable;
+				output-disable;
+			};
+		};
 	};
 
 	/* Allow the bootloader to set the console UART status via serial0. */
@@ -1432,6 +1442,11 @@
 	usb-role-switch;
 	phys = <&eusb2_repeater>;
 	phy-names = "repeater";
+};
+
+&dc9x00 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&disp0_2_ap_te>;
 };
 
 &dsi2h0 {
