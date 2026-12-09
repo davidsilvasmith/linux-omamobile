@@ -264,15 +264,29 @@ static void __iomem *ufs_malibu_map(struct platform_device *pdev, const char *na
 	return devm_ioremap_resource(&pdev->dev, res);
 }
 
+static void ufs_malibu_pd_power_off(struct device *pd_dev)
+{
+	pm_runtime_put_sync_suspend(pd_dev);
+	/*
+	 * device_shutdown() holds a pm_runtime_get_noresume() reference on the
+	 * virtual genpd devices before calling ufs_malibu_shutdown(), leaving
+	 * HsioSUfsPrep.v powered across pm_runtime_put_sync_suspend(). Force
+	 * suspend so HsioSUfs.v and HsioSUfsPrep.v collapse before gating
+	 * malibu-ufs-gpio-ref.
+	 */
+	if (!pm_runtime_status_suspended(pd_dev))
+		pm_runtime_force_suspend(pd_dev);
+}
+
 static void ufs_malibu_power_down(struct ufs_malibu *ufs)
 {
 	ufs_malibu_device_off(&ufs->device);
 	ufs_malibu_phy_restore_refclk(&ufs->phy);
 	if (ufs->core_pd_active) {
-		pm_runtime_put_sync_suspend(ufs->core_pd);
+		ufs_malibu_pd_power_off(ufs->core_pd);
 		ufs->core_pd_active = false;
 	}
-	pm_runtime_put_sync_suspend(ufs->prep_pd);
+	ufs_malibu_pd_power_off(ufs->prep_pd);
 	if (!ufs->clks_suspended) {
 		clk_disable_unprepare(ufs->core_clk);
 		/* Keep Deep H8 prepared until the host controller has stopped. */
