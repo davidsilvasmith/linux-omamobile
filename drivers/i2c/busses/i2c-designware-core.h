@@ -241,6 +241,7 @@ struct dw_i2c_dev {
 	bool			clk_freq_optimized;
 	bool			emptyfifo_hold_master;
 	bool			suspended;
+	bool			irq_disabled;
 };
 
 #define ACCESS_INTR_MASK			BIT(0)
