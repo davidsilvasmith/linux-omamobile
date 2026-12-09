@@ -20,6 +20,7 @@
 #include "aoc.h"
 #include "aoc_firmware.h"
 #include "aoc-interface.h"
+#include "aoc-interface-malibu.h"
 
 struct aoc_auth_header {
 	u8 signature[512];
@@ -287,6 +288,41 @@ bool _aoc_fw_is_compatible(const struct firmware *fw)
 	if (AocInterfaceCheck(fw->data + aoc_img_header_size(fw) + uuid_offset, uuid_size) != 0) {
 		pr_err("failed to validate method signature table\n");
 		return false;
+	}
+
+	return true;
+}
+
+bool _aoc_fw_is_compatible_malibu(const struct firmware *fw)
+{
+	const struct aoc_superbin_header *header = superbin_header(fw);
+	const u8 *table;
+	u32 uuid_offset, uuid_size;
+	size_t table_entries, i, j;
+
+	if (!_aoc_fw_is_release(fw))
+		return true;
+
+	uuid_offset = le32_to_cpu(header->uuid_table_offset);
+	uuid_size = le32_to_cpu(header->uuid_table_size);
+	table = fw->data + aoc_img_header_size(fw) + uuid_offset;
+	table_entries = uuid_size / AOC_MALIBU_UUID_SIZE;
+
+	for (i = 0; i < ARRAY_SIZE(aoc_malibu_uuids); i++) {
+		bool found = false;
+
+		for (j = 0; j < table_entries; j++) {
+			if (!memcmp(aoc_malibu_uuids[i],
+				    table + j * AOC_MALIBU_UUID_SIZE,
+				    AOC_MALIBU_UUID_SIZE)) {
+				found = true;
+				break;
+			}
+		}
+		if (!found) {
+			pr_err("failed to validate Malibu method signature table\n");
+			return false;
+		}
 	}
 
 	return true;
