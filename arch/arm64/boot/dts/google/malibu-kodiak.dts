@@ -1294,6 +1294,8 @@
 	bluetooth {
 		compatible = "brcm,bcm4390-bt", "brcm,bcm4389-bt";
 		max-speed = <3000000>;
+		/* sco-routing 1 = Transport (SCO over HCI), 512KBps, short frame, PCM master */
+		brcm,bt-pcm-int-params = [01 02 00 01 01];
 		pinctrl-names = "default";
 		pinctrl-0 = <&bt_hci_default>;
 		vbat-supply = <&wlan_reg_on>;
