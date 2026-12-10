@@ -1395,22 +1395,28 @@ static void brcmf_pcie_rx_process(struct brcmf_pciedev_info *devinfo)
 }
 
 /*
- * BCM4389 on INTx: completions were seen to go unprocessed until a later
- * interrupt (ioctl timeouts, a control ring that looks stuck). Broadcom's
- * driver re-runs its interrupt work after INTx with DMA'd indices
- * (dhd_bus_handle_intx_ahead_dma_indices()). Do the same, more often: after
- * each interrupt and each doorbell, look at the D2H rings every 10 ms for
- * the next 500 ms.
+ * BCM4389/BCM4390/BCM4398: completions can go unprocessed until a later
+ * interrupt or stall during long full-band scans (>500 ms) without
+ * intermediate partial-result MSIs. Broadcom's driver re-runs its interrupt
+ * work with DMA'd indices (dhd_bus_handle_intx_ahead_dma_indices()). Poll
+ * every 10 ms for the first 500 ms, then every 25 ms up to 4.5 s on
+ * BCM4390/4398 so full-band escan completions are harvested promptly.
  */
-#define BRCMF_PCIE_POLL_MS	10
-#define BRCMF_PCIE_POLL_COUNT	50
+#define BRCMF_PCIE_POLL_MS		10
+#define BRCMF_PCIE_POLL_SLOW_MS		25
+#define BRCMF_PCIE_POLL_COUNT		50
+#define BRCMF_PCIE_POLL_EXT_COUNT	210
 
 static void brcmf_pcie_kick_poll(struct brcmf_pciedev_info *devinfo)
 {
+	unsigned int count;
+
 	if (!devinfo->poll_enabled ||
 	    devinfo->state != BRCMFMAC_PCIE_STATE_UP)
 		return;
-	WRITE_ONCE(devinfo->poll_left, BRCMF_PCIE_POLL_COUNT);
+	count = brcmf_pcie_is_4398_family(devinfo) ?
+		BRCMF_PCIE_POLL_EXT_COUNT : BRCMF_PCIE_POLL_COUNT;
+	WRITE_ONCE(devinfo->poll_left, count);
 	mod_delayed_work(system_wq, &devinfo->poll_work,
 			 msecs_to_jiffies(BRCMF_PCIE_POLL_MS));
 }
@@ -1422,21 +1428,33 @@ static void brcmf_pcie_poll_worker(struct work_struct *work)
 			     poll_work);
 	u32 status;
 	unsigned int left;
+	unsigned int delay_ms;
 
 	if (devinfo->state != BRCMFMAC_PCIE_STATE_UP)
 		return;
 
 	status = brcmf_pcie_read_reg32(devinfo, devinfo->reginfo->mailboxint);
-	if (status & devinfo->reginfo->int_d2h_db)
-		brcmf_dbg(PCIE, "poll: mailboxint 0x%08x pending without an interrupt\n",
-			  status);
+	if (status) {
+		if (status & devinfo->reginfo->int_d2h_db)
+			brcmf_dbg(PCIE, "poll: mailboxint 0x%08x pending without an interrupt\n",
+				  status);
+		brcmf_pcie_write_reg32(devinfo, devinfo->reginfo->mailboxint,
+				       status);
+		if (status & devinfo->reginfo->int_fn0)
+			brcmf_pcie_handle_mb_data(devinfo);
+	}
 	brcmf_pcie_rx_process(devinfo);
 
 	left = READ_ONCE(devinfo->poll_left);
 	if (left) {
 		WRITE_ONCE(devinfo->poll_left, left - 1);
+		if (!brcmf_pcie_is_4398_family(devinfo) ||
+		    left > (BRCMF_PCIE_POLL_EXT_COUNT - BRCMF_PCIE_POLL_COUNT))
+			delay_ms = BRCMF_PCIE_POLL_MS;
+		else
+			delay_ms = BRCMF_PCIE_POLL_SLOW_MS;
 		queue_delayed_work(system_wq, &devinfo->poll_work,
-				   msecs_to_jiffies(BRCMF_PCIE_POLL_MS));
+				   msecs_to_jiffies(delay_ms));
 	}
 }
 
@@ -1444,33 +1462,50 @@ static irqreturn_t brcmf_pcie_isr_thread(int irq, void *arg)
 {
 	struct brcmf_pciedev_info *devinfo = (struct brcmf_pciedev_info *)arg;
 	u32 status;
+	int budget = 16;
 
 	devinfo->in_irq = true;
-	status = brcmf_pcie_read_reg32(devinfo, devinfo->reginfo->mailboxint);
-	brcmf_dbg(PCIE, "Enter %x\n", status);
-	if (status) {
-		brcmf_pcie_write_reg32(devinfo, devinfo->reginfo->mailboxint,
-				       status);
-		if (status & devinfo->reginfo->int_fn0)
-			brcmf_pcie_handle_mb_data(devinfo);
-		if (status & devinfo->reginfo->int_d2h_db) {
-			brcmf_pcie_rx_process(devinfo);
-			/* With INTx and DMA'd indices the interrupt can
-			 * overtake the index update it announces; Broadcom's
-			 * driver looks again later
-			 * (dhd_bus_handle_intx_ahead_dma_indices()).
-			 */
-			if (devinfo->dma_idx_sz &&
-			    brcmf_pcie_is_4389_family(devinfo) &&
-			    devinfo->state == BRCMFMAC_PCIE_STATE_UP) {
-				usleep_range(500, 1000);
+	do {
+		status = brcmf_pcie_read_reg32(devinfo,
+					       devinfo->reginfo->mailboxint);
+		brcmf_dbg(PCIE, "Enter %x\n", status);
+		if (status) {
+			brcmf_pcie_write_reg32(devinfo,
+					       devinfo->reginfo->mailboxint,
+					       status);
+			if (status & devinfo->reginfo->int_fn0)
+				brcmf_pcie_handle_mb_data(devinfo);
+			if (status & devinfo->reginfo->int_d2h_db) {
 				brcmf_pcie_rx_process(devinfo);
+				/*
+				 * With INTx/MSI and DMA'd indices the
+				 * interrupt can overtake the index update it
+				 * announces; Broadcom's driver looks again
+				 * later (dhd_bus_handle_intx_ahead_dma_indices()).
+				 */
+				if (devinfo->dma_idx_sz &&
+				    brcmf_pcie_is_4389_family(devinfo) &&
+				    devinfo->state == BRCMFMAC_PCIE_STATE_UP) {
+					usleep_range(500, 1000);
+					brcmf_pcie_rx_process(devinfo);
+				}
 			}
 		}
-	}
-	brcmf_pcie_bus_console_read(devinfo, false);
-	if (devinfo->state == BRCMFMAC_PCIE_STATE_UP)
+		brcmf_pcie_bus_console_read(devinfo, false);
+		if (devinfo->state != BRCMFMAC_PCIE_STATE_UP)
+			break;
+		/*
+		 * Unmask before re-checking mailboxint so edge-triggered MSI
+		 * cannot stay latched with a missed edge after return.
+		 */
 		brcmf_pcie_intr_enable(devinfo);
+		if (!brcmf_pcie_read_reg32(devinfo,
+					   devinfo->reginfo->mailboxint) ||
+		    --budget <= 0)
+			break;
+		brcmf_pcie_intr_disable(devinfo);
+	} while (true);
+
 	brcmf_pcie_kick_poll(devinfo);
 	devinfo->in_irq = false;
 	return IRQ_HANDLED;
