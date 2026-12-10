@@ -702,9 +702,11 @@ int btbcm_initialize(struct hci_dev *hdev, bool *fw_load_done, bool use_autobaud
 	if (*fw_load_done) {
 		err = btbcm_patchram(hdev, fw);
 		if (err)
-			bt_dev_info(hdev, "BCM: Patch failed (%d)", err);
+			bt_dev_err(hdev, "BCM: Patch failed (%d)", err);
 
 		release_firmware(fw);
+		kfree(fw_name);
+		return err;
 	} else {
 		bt_dev_err(hdev, "BCM: firmware Patch file not found, tried:");
 		for (i = 0; i < fw_name_count; i++)
