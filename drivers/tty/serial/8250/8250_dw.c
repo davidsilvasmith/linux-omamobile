@@ -18,6 +18,7 @@
 #include <linux/io.h>
 #include <linux/lockdep.h>
 #include <linux/module.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/property.h>
@@ -502,20 +503,22 @@ static void dw8250_set_termios(struct uart_port *p, struct ktermios *termios,
 	 */
 	dw8250_sync_uartclk(p, d);
 
-	rate = clk_round_rate(d->clk, newrate);
-	if (rate > 0 && rate != p->uartclk) {
-		clk_disable_unprepare(d->clk);
-		ret = clk_set_rate(d->clk, newrate);
-		if (!ret)
-			p->uartclk = rate;
-		ret = clk_prepare_enable(d->clk);
-		if (ret) {
-			dev_err_ratelimited(p->dev,
-					    "failed to re-enable UART clock: %d\n",
-					    ret);
-			return;
+	if (!old || tty_termios_baud_rate(termios) != tty_termios_baud_rate(old)) {
+		rate = clk_round_rate(d->clk, newrate);
+		if (rate > 0 && rate != p->uartclk) {
+			clk_disable_unprepare(d->clk);
+			ret = clk_set_rate(d->clk, newrate);
+			if (!ret)
+				p->uartclk = rate;
+			ret = clk_prepare_enable(d->clk);
+			if (ret) {
+				dev_err_ratelimited(p->dev,
+						    "failed to re-enable UART clock: %d\n",
+						    ret);
+				return;
+			}
+			dw8250_sync_uartclk(p, d);
 		}
-		dw8250_sync_uartclk(p, d);
 	}
 
 	dw8250_do_set_termios(p, termios, old);
@@ -832,6 +835,8 @@ static int dw8250_runtime_suspend(struct device *dev)
 
 	clk_disable_unprepare(data->pclk);
 
+	pinctrl_pm_select_sleep_state(dev);
+
 	return 0;
 }
 
@@ -840,13 +845,20 @@ static int dw8250_runtime_resume(struct device *dev)
 	int ret;
 	struct dw8250_data *data = dev_get_drvdata(dev);
 
-	ret = clk_prepare_enable(data->pclk);
+	ret = pinctrl_pm_select_default_state(dev);
 	if (ret)
 		return ret;
+
+	ret = clk_prepare_enable(data->pclk);
+	if (ret) {
+		pinctrl_pm_select_sleep_state(dev);
+		return ret;
+	}
 
 	ret = clk_prepare_enable(data->clk);
 	if (ret) {
 		clk_disable_unprepare(data->pclk);
+		pinctrl_pm_select_sleep_state(dev);
 		return ret;
 	}
 
@@ -854,6 +866,7 @@ static int dw8250_runtime_resume(struct device *dev)
 	if (ret) {
 		clk_disable_unprepare(data->clk);
 		clk_disable_unprepare(data->pclk);
+		pinctrl_pm_select_sleep_state(dev);
 		return ret;
 	}
 
@@ -870,7 +883,10 @@ static int dw8250_runtime_resume(struct device *dev)
 static int dw8250_suspend(struct device *dev)
 {
 	struct dw8250_data *data = dev_get_drvdata(dev);
-	struct uart_8250_port *up = serial8250_get_port(data->data.line);
+	struct uart_8250_port *up = NULL;
+
+	if (data->data.line >= 0)
+		up = serial8250_get_port(data->data.line);
 
 	serial8250_suspend_port(data->data.line);
 	if (!pm_runtime_status_suspended(dev) && up && up->port.suspended) {
@@ -886,7 +902,6 @@ static int dw8250_suspend(struct device *dev)
 static int dw8250_resume(struct device *dev)
 {
 	struct dw8250_data *data = dev_get_drvdata(dev);
-	struct uart_8250_port *up = serial8250_get_port(data->data.line);
 	int ret;
 
 	if (data->sys_suspended) {
@@ -900,8 +915,12 @@ static int dw8250_resume(struct device *dev)
 		}
 	}
 
-	if (up)
-		dw8250_sync_uartclk(&up->port, data);
+	if (data->data.line >= 0) {
+		struct uart_8250_port *up = serial8250_get_port(data->data.line);
+
+		if (up)
+			dw8250_sync_uartclk(&up->port, data);
+	}
 
 	serial8250_resume_port(data->data.line);
 
