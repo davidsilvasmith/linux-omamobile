@@ -288,25 +288,28 @@ static void malibu_pcie_pm_put(void *data)
 	pm_runtime_put_sync(data);
 }
 
-static int malibu_pcie_link_supply_gpio(struct device *dev,
-					struct device_node *port,
-					const char *supply_prop)
+static const char * const malibu_pcie_supply_props[] = {
+	"vpcie3v3-supply",
+	"vpcie12v-supply",
+	"vpcie1v5-supply",
+};
+
+static const char * const malibu_pcie_gpio_props[] = {
+	"pmic-en-gpios",
+	"pmic-reset-gpios",
+};
+
+static int malibu_pcie_link_gpio_provider(struct device *dev,
+					  struct device_node *np,
+					  const char *prop)
 {
-	struct device_node *reg_np __free(device_node) =
-		of_parse_phandle(port, supply_prop, 0);
 	struct of_phandle_args gpio_args;
 	struct platform_device *gpio_pdev;
 	struct device_link *link;
 	int ret;
 
-	if (!reg_np || !of_device_is_available(reg_np))
-		return 0;
-
-	ret = of_parse_phandle_with_args(reg_np, "gpio", "#gpio-cells", 0,
+	ret = of_parse_phandle_with_args(np, prop, "#gpio-cells", 0,
 					 &gpio_args);
-	if (ret)
-		ret = of_parse_phandle_with_args(reg_np, "enable-gpios",
-						 "#gpio-cells", 0, &gpio_args);
 	if (ret)
 		return 0;
 
@@ -327,8 +330,8 @@ static int malibu_pcie_link_supply_gpio(struct device *dev,
 
 	/*
 	 * Keep the pwrctrl GPIO provider runtime-active and ordered as a
-	 * supplier across noirq system sleep so slot power cycling cannot
-	 * fail with -EACCES while runtime PM is disabled.
+	 * supplier across noirq system sleep so slot/modem power cycling
+	 * cannot fail with -EACCES while runtime PM is disabled.
 	 */
 	link = device_link_add(dev, &gpio_pdev->dev,
 			       DL_FLAG_PM_RUNTIME | DL_FLAG_AUTOREMOVE_CONSUMER);
@@ -336,25 +339,53 @@ static int malibu_pcie_link_supply_gpio(struct device *dev,
 	return link ? 0 : -EINVAL;
 }
 
-static int malibu_pcie_link_pwrctrl_suppliers(struct device *dev)
+static int malibu_pcie_link_supply_gpio(struct device *dev,
+					struct device_node *port,
+					const char *supply_prop)
 {
-	static const char * const supplies[] = {
-		"vpcie3v3-supply",
-		"vpcie12v-supply",
-		"vpcie1v5-supply",
-	};
+	struct device_node *reg_np __free(device_node) =
+		of_parse_phandle(port, supply_prop, 0);
+	int ret;
+
+	if (!reg_np || !of_device_is_available(reg_np))
+		return 0;
+
+	ret = malibu_pcie_link_gpio_provider(dev, reg_np, "gpio");
+	if (ret)
+		return ret;
+
+	return malibu_pcie_link_gpio_provider(dev, reg_np, "enable-gpios");
+}
+
+static int malibu_pcie_link_node_suppliers(struct device *dev,
+					   struct device_node *parent)
+{
 	int i, ret;
 
-	for_each_available_child_of_node_scoped(dev->of_node, port) {
-		for (i = 0; i < ARRAY_SIZE(supplies); i++) {
-			ret = malibu_pcie_link_supply_gpio(dev, port,
-							   supplies[i]);
+	for_each_available_child_of_node_scoped(parent, child) {
+		for (i = 0; i < ARRAY_SIZE(malibu_pcie_supply_props); i++) {
+			ret = malibu_pcie_link_supply_gpio(dev, child,
+							   malibu_pcie_supply_props[i]);
 			if (ret)
 				return ret;
 		}
+		for (i = 0; i < ARRAY_SIZE(malibu_pcie_gpio_props); i++) {
+			ret = malibu_pcie_link_gpio_provider(dev, child,
+							     malibu_pcie_gpio_props[i]);
+			if (ret)
+				return ret;
+		}
+		ret = malibu_pcie_link_node_suppliers(dev, child);
+		if (ret)
+			return ret;
 	}
 
 	return 0;
+}
+
+static int malibu_pcie_link_pwrctrl_suppliers(struct device *dev)
+{
+	return malibu_pcie_link_node_suppliers(dev, dev->of_node);
 }
 
 static int malibu_pcie_probe(struct platform_device *pdev)
