@@ -120,6 +120,7 @@ struct bcm_device_data {
  * @max_autobaud_speed: max baudrate supported by device in autobaud mode
  * @power_on_delay_ms: time to hold the shutdown line low, UART open, before
  *	raising it
+ * @setup_dirty: previous setup failed while device remained powered
  */
 struct bcm_device {
 	/* Must be the first member, hci_serdev.c expects this. */
@@ -164,6 +165,7 @@ struct bcm_device {
 	u8			pcm_int_params[5];
 	u32			max_autobaud_speed;
 	u32			power_on_delay_ms;
+	bool			setup_dirty;
 };
 
 /* generic bcm uart resources */
@@ -414,6 +416,25 @@ static irqreturn_t bcm_host_wake(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+static void __bcm_release_irq(struct bcm_device *bdev)
+{
+	if (!bdev || !bdev->irq_acquired)
+		return;
+
+	devm_free_irq(bdev->dev, bdev->irq, bdev);
+	bdev->irq_acquired = false;
+	device_init_wakeup(bdev->dev, false);
+	pm_runtime_dont_use_autosuspend(bdev->dev);
+	pm_runtime_disable(bdev->dev);
+}
+
+static void bcm_release_irq(struct bcm_device *bdev)
+{
+	mutex_lock(&bcm_device_lock);
+	__bcm_release_irq(bdev);
+	mutex_unlock(&bcm_device_lock);
+}
+
 static int bcm_request_irq(struct bcm_data *bcm)
 {
 	struct bcm_device *bdev = bcm->dev;
@@ -422,6 +443,11 @@ static int bcm_request_irq(struct bcm_data *bcm)
 	mutex_lock(&bcm_device_lock);
 	if (!bcm_device_exists(bdev)) {
 		err = -ENODEV;
+		goto unlock;
+	}
+
+	if (bdev->irq_acquired) {
+		err = 0;
 		goto unlock;
 	}
 
@@ -482,6 +508,15 @@ static int bcm_setup_sleep(struct hci_uart *hu)
 
 	skb = __hci_cmd_sync(hu->hdev, 0xfc27, sizeof(sleep_params),
 			     &sleep_params, HCI_INIT_TIMEOUT);
+	if (IS_ERR(skb) && PTR_ERR(skb) == -ETIMEDOUT) {
+		bt_dev_warn(hu->hdev,
+			    "Sleep VSC timed out, flushing and retrying");
+		if (hu->hdev->flush)
+			hu->hdev->flush(hu->hdev);
+		msleep(50);
+		skb = __hci_cmd_sync(hu->hdev, 0xfc27, sizeof(sleep_params),
+				     &sleep_params, HCI_INIT_TIMEOUT);
+	}
 	if (IS_ERR(skb)) {
 		int err = PTR_ERR(skb);
 		bt_dev_err(hu->hdev, "Sleep VSC failed (%d)", err);
@@ -494,6 +529,8 @@ static int bcm_setup_sleep(struct hci_uart *hu)
 	return 0;
 }
 #else
+static inline void __bcm_release_irq(struct bcm_device *bdev) { }
+static inline void bcm_release_irq(struct bcm_device *bdev) { }
 static inline int bcm_request_irq(struct bcm_data *bcm) { return 0; }
 static inline int bcm_setup_sleep(struct hci_uart *hu) { return 0; }
 #endif
@@ -648,16 +685,11 @@ static int bcm_close(struct hci_uart *hu)
 	}
 
 	if (bdev) {
-		if (IS_ENABLED(CONFIG_PM) && bdev->irq_acquired) {
-			devm_free_irq(bdev->dev, bdev->irq, bdev);
-			bdev->irq_acquired = false;
-			device_init_wakeup(bdev->dev, false);
-			pm_runtime_dont_use_autosuspend(bdev->dev);
-			pm_runtime_disable(bdev->dev);
-		}
+		__bcm_release_irq(bdev);
 #ifdef CONFIG_PM
 		bdev->is_suspended = false;
 #endif
+		bdev->setup_dirty = false;
 
 		err = bcm_gpio_set_power(bdev, false);
 		if (err)
@@ -722,6 +754,7 @@ static int bcm_power_cycle_to_init(struct hci_uart *hu, unsigned int init_speed)
 		serdev_device_wait_until_sent(hu->serdev,
 					      msecs_to_jiffies(50));
 
+	bcm_release_irq(bcm->dev);
 	bcm_gpio_set_power(bcm->dev, false);
 	if (hu->serdev)
 		serdev_device_close(hu->serdev);
@@ -736,15 +769,17 @@ static int bcm_power_cycle_to_init(struct hci_uart *hu, unsigned int init_speed)
 		err = serdev_device_open(hu->serdev);
 		if (err)
 			return err;
-		set_bit(HCI_UART_PROTO_READY, &hu->flags);
 		serdev_device_set_baudrate(hu->serdev,
 					   init_speed ?: BCM_INIT_SPEED);
 	}
 	hci_uart_set_flow_control(hu, false);
 
 	err = bcm_gpio_set_power(bcm->dev, true);
-	if (err)
+	if (err) {
+		if (hu->serdev)
+			serdev_device_close(hu->serdev);
 		return err;
+	}
 
 	/*
 	 * Reprogram host baudrate after BT_REG_ON rises so RXD is no longer
@@ -763,6 +798,9 @@ static int bcm_power_cycle_to_init(struct hci_uart *hu, unsigned int init_speed)
 	}
 	if (hu->hdev->flush)
 		hu->hdev->flush(hu->hdev);
+	bcm_flush(hu);
+	if (hu->serdev)
+		set_bit(HCI_UART_PROTO_READY, &hu->flags);
 
 	return 0;
 }
@@ -869,41 +907,18 @@ static int bcm_prepare_prebaud_speed(struct hci_uart *hu, bool use_autobaud_mode
 	return 0;
 }
 
-static int bcm_setup(struct hci_uart *hu)
+static int bcm_setup_once(struct hci_uart *hu, bool use_autobaud_mode,
+			  unsigned int prebaud_cap)
 {
 	struct bcm_data *bcm = hu->priv;
 	bool fw_load_done = false;
-	bool use_autobaud_mode = (bcm->dev ? bcm->dev->use_autobaud_mode : 0);
-	unsigned int init_speed = hu->init_speed ?: hu->proto->init_speed;
 	unsigned int speed;
-	int attempt, err;
+	int err;
 
-	bt_dev_dbg(hu->hdev, "hu %p", hu);
-
-	hu->hdev->set_diag = bcm_set_diag;
-	hu->hdev->set_bdaddr = btbcm_set_bdaddr;
-
-	for (attempt = 0; attempt <= 2; attempt++) {
-		unsigned int prebaud_cap = attempt ? 1500000 : 0;
-
-		fw_load_done = false;
-		err = bcm_prepare_prebaud_speed(hu, use_autobaud_mode,
-						prebaud_cap);
-		if (!err)
-			err = btbcm_initialize(hu->hdev, &fw_load_done,
-					       use_autobaud_mode);
-		if (err != -ETIMEDOUT || attempt == 2 || !bcm->dev ||
-		    !bcm->dev->shutdown)
-			break;
-
-		bt_dev_warn(hu->hdev,
-			    "BCM: Initialize timed out (%d), power-cycling and retrying (%d/2)",
-			    err, attempt + 1);
-		err = bcm_power_cycle_to_init(hu, init_speed);
-		if (err)
-			return err;
-		msleep(100);
-	}
+	err = bcm_prepare_prebaud_speed(hu, use_autobaud_mode, prebaud_cap);
+	if (!err)
+		err = btbcm_initialize(hu->hdev, &fw_load_done,
+				       use_autobaud_mode);
 	if (err)
 		return err;
 
@@ -969,6 +984,60 @@ static int bcm_setup(struct hci_uart *hu)
 		err = bcm_setup_sleep(hu);
 		if (!err && bcm->dev)
 			pm_runtime_mark_last_busy(bcm->dev->dev);
+	}
+
+	return err;
+}
+
+static int bcm_setup(struct hci_uart *hu)
+{
+	struct bcm_data *bcm = hu->priv;
+	bool use_autobaud_mode = (bcm->dev ? bcm->dev->use_autobaud_mode : 0);
+	unsigned int init_speed = hu->init_speed ?: hu->proto->init_speed;
+	int attempt, err;
+
+	bt_dev_dbg(hu->hdev, "hu %p", hu);
+
+	hu->hdev->set_diag = bcm_set_diag;
+	hu->hdev->set_bdaddr = btbcm_set_bdaddr;
+
+	/*
+	 * If a previous setup attempt failed while the controller stayed
+	 * powered (for example at oper_speed or in minidrv), cycle BT_REG_ON
+	 * before sending 115200-baud commands on the next open.
+	 */
+	if (bcm->dev && bcm->dev->setup_dirty && bcm->dev->res_enabled &&
+	    bcm->dev->shutdown) {
+		bt_dev_warn(hu->hdev,
+			    "BCM: Previous setup failed with power on, power-cycling BT_REG_ON");
+		err = bcm_power_cycle_to_init(hu, init_speed);
+		if (err)
+			return err;
+		msleep(100);
+	}
+	if (bcm->dev)
+		bcm->dev->setup_dirty = true;
+
+	for (attempt = 0; attempt <= 2; attempt++) {
+		unsigned int prebaud_cap = attempt ? 1500000 : 0;
+
+		err = bcm_setup_once(hu, use_autobaud_mode, prebaud_cap);
+		if (!err) {
+			if (bcm->dev)
+				bcm->dev->setup_dirty = false;
+			return 0;
+		}
+		if (err != -ETIMEDOUT || attempt == 2 || !bcm->dev ||
+		    !bcm->dev->shutdown)
+			break;
+
+		bt_dev_warn(hu->hdev,
+			    "BCM: Setup timed out (%d), power-cycling and retrying (%d/2)",
+			    err, attempt + 1);
+		err = bcm_power_cycle_to_init(hu, init_speed);
+		if (err)
+			return err;
+		msleep(100);
 	}
 
 	return err;

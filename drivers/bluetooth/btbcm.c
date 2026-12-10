@@ -82,6 +82,15 @@ int btbcm_check_bdaddr(struct hci_dev *hdev)
 
 	skb = __hci_cmd_sync(hdev, HCI_OP_READ_BD_ADDR, 0, NULL,
 			     HCI_INIT_TIMEOUT);
+	if (IS_ERR(skb) && PTR_ERR(skb) == -ETIMEDOUT) {
+		bt_dev_warn(hdev,
+			    "BCM: Reading device address timed out, flushing and retrying");
+		if (hdev->flush)
+			hdev->flush(hdev);
+		msleep(50);
+		skb = __hci_cmd_sync(hdev, HCI_OP_READ_BD_ADDR, 0, NULL,
+				     HCI_INIT_TIMEOUT);
+	}
 	if (IS_ERR(skb)) {
 		int err = PTR_ERR(skb);
 
