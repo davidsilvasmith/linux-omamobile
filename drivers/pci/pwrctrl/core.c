@@ -165,6 +165,11 @@ static bool pci_pwrctrl_is_required(struct device_node *np)
 	if (of_pci_supply_present(np))
 		return true;
 
+	if (of_device_is_compatible(np, "pci14c3,0900") &&
+	    (of_property_present(np, "pmic-en-gpios") ||
+	     of_property_present(np, "pmic-reset-gpios")))
+		return true;
+
 	if (of_graph_is_present(np)) {
 		for_each_endpoint_of_node(np, endpoint) {
 			struct device_node *remote __free(device_node) =

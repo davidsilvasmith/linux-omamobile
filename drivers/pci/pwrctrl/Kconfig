@@ -39,6 +39,18 @@ config PCI_PWRCTRL_TC9563
 	  MAC is connected as endpoint device. Other two downstream ports are
 	  supposed to connect to external device.
 
+config PCI_PWRCTRL_MTK_A900A
+	tristate "PCI Power Control driver for MediaTek A900A cellular modems"
+	depends on OF && GPIOLIB
+	select PCI_PWRCTRL
+	help
+	  Say Y here to enable the PCI Power Control driver for MediaTek
+	  A900A cellular modems (pci14c3,0900), which sequences the modem
+	  PMIC enable and reset GPIOs prior to root-port PERST# deassertion.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called pci-pwrctrl-mtk-a900a.
+
 # deprecated
 config HAVE_PWRCTL
 	bool
