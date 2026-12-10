@@ -291,6 +291,7 @@ static void ufs_malibu_power_down(struct ufs_malibu *ufs)
 		clk_disable_unprepare(ufs->core_clk);
 		/* Keep Deep H8 prepared until the host controller has stopped. */
 		clk_disable_unprepare(ufs->deep_h8);
+		ufs->clks_suspended = true;
 	}
 	if (ufs->device.refclk_enabled) {
 		clk_disable_unprepare(ufs->device.refclk);
@@ -541,7 +542,27 @@ static void ufs_malibu_remove(struct platform_device *pdev)
 
 static void ufs_malibu_shutdown(struct platform_device *pdev)
 {
-	ufs_malibu_remove(pdev);
+	struct ufs_hba *hba = platform_get_drvdata(pdev);
+	struct ufs_malibu *ufs;
+
+	if (!hba)
+		return;
+
+	/*
+	 * ufshcd_wl_shutdown() already quiesced the SCSI host and suspended the
+	 * controller during device_shutdown(). Avoid calling ufshcd_remove()
+	 * here, as tearing down tmf_queue/scsi_host during shutdown triggers a
+	 * free_percpu oops; instead perform Malibu PHY, clock, and genpd
+	 * power-down only.
+	 */
+	ufs = ufshcd_get_variant(hba);
+	if (hba->is_powered) {
+		ufshcd_hba_stop(hba);
+		ufshcd_disable_irq(hba);
+		hba->is_powered = false;
+	}
+	dev_pm_genpd_remove_notifier(ufs->prep_pd);
+	ufs_malibu_power_down(ufs);
 }
 
 static int ufs_malibu_suspend(struct device *dev)
