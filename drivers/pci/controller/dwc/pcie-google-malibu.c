@@ -210,8 +210,6 @@ static void malibu_pcie_host_deinit(struct dw_pcie_rp *pp)
 	phy_exit(pcie->phy);
 	if (!pp->skip_pwrctrl_off)
 		pci_pwrctrl_power_off_devices(pci->dev);
-	if (!pci->suspended)
-		pci_pwrctrl_destroy_devices(pci->dev);
 }
 
 static const struct dw_pcie_host_ops malibu_pcie_host_ops = {
@@ -376,6 +374,7 @@ static void malibu_pcie_remove(struct platform_device *pdev)
 	struct malibu_pcie *pcie = platform_get_drvdata(pdev);
 
 	dw_pcie_host_deinit(&pcie->pci.pp);
+	pci_pwrctrl_destroy_devices(&pdev->dev);
 }
 
 static int malibu_pcie_suspend_noirq(struct device *dev)
