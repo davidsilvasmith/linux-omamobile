@@ -44,6 +44,7 @@ struct malibu_pcie {
 	int link_down_irq;
 	int ltssm_irq;
 	int aggr_err_irq;
+	bool suspending;
 };
 
 #define to_malibu_pcie(dw_pcie) \
@@ -220,7 +221,12 @@ static void malibu_pcie_host_deinit(struct dw_pcie_rp *pp)
 	phy_exit(pcie->phy);
 	if (!pp->skip_pwrctrl_off)
 		pci_pwrctrl_power_off_devices(pci->dev);
-	if (!pci->suspended)
+	/*
+	 * dw_pcie_suspend_noirq() invokes deinit() before setting
+	 * pci->suspended = true; keep pwrctrl child devices registered across
+	 * system sleep so resume_noirq() can power them back on.
+	 */
+	if (!pcie->suspending && !pci->suspended)
 		pci_pwrctrl_destroy_devices(pci->dev);
 	pinctrl_pm_select_sleep_state(pci->dev);
 }
@@ -469,7 +475,9 @@ static int malibu_pcie_suspend_noirq(struct device *dev)
 	struct malibu_pcie *pcie = dev_get_drvdata(dev);
 	int ret;
 
+	pcie->suspending = true;
 	ret = dw_pcie_suspend_noirq(&pcie->pci);
+	pcie->suspending = false;
 	if (ret)
 		return ret;
 
