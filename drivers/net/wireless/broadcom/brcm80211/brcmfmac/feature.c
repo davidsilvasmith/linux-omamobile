@@ -400,6 +400,13 @@ void brcmf_feat_attach(struct brcmf_pub *drvr)
 		drvr->feat_flags &= ~(BIT(BRCMF_FEAT_FWSUP) | BIT(BRCMF_FEAT_SAE) |
 				      BIT(BRCMF_FEAT_FWAUTH));
 
+	/*
+	 * BCM4390 firmware reports "p2p" in cap but never emits BRCMF_E_IF_ADD
+	 * for p2p_disc=1, stalling wpa_supplicant interface setup for 3s (-EIO).
+	 */
+	if (drvr->bus_if->chip == BRCM_CC_4390_CHIP_ID)
+		drvr->feat_flags &= ~BIT(BRCMF_FEAT_P2P);
+
 	if (drvr->settings->feature_disable) {
 		brcmf_dbg(INFO, "Features: 0x%02x, disable: 0x%02x\n",
 			  ifp->drvr->feat_flags,
