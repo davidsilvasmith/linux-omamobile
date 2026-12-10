@@ -429,13 +429,13 @@ static int dw_spi_mmio_probe(struct platform_device *pdev)
 			goto out_reset;
 	}
 
+	platform_set_drvdata(pdev, dwsmmio);
 	pm_runtime_enable(&pdev->dev);
 
 	ret = dw_spi_add_controller(&pdev->dev, dws);
 	if (ret)
 		goto out;
 
-	platform_set_drvdata(pdev, dwsmmio);
 	return 0;
 
 out:
@@ -444,6 +444,38 @@ out_reset:
 	reset_control_assert(dwsmmio->rstc);
 
 	return ret;
+}
+
+static void dw_spi_mmio_sync_clk(struct dw_spi_mmio *dwsmmio)
+{
+	unsigned long rate;
+
+	if (!dwsmmio || !dwsmmio->clk)
+		return;
+
+	/*
+	 * Refresh uncached input clock rate (e.g. Malibu aoss-spi2 switched by
+	 * AoC firmware from 38.4 MHz to 192 MHz after probe) so BAUDR and
+	 * RX_SAMPLE_DLY match the live bus clock.
+	 */
+	rate = clk_get_rate(dwsmmio->clk);
+	if (!rate || rate > U32_MAX || rate == dwsmmio->dws.max_freq)
+		return;
+
+	if (dwsmmio->dws.max_mem_freq == dwsmmio->dws.max_freq)
+		dwsmmio->dws.max_mem_freq = rate;
+	dwsmmio->dws.max_freq = rate;
+	if (dwsmmio->dws.ctlr)
+		dwsmmio->dws.ctlr->max_speed_hz = rate;
+	dwsmmio->dws.current_freq = 0;
+}
+
+static int dw_spi_mmio_runtime_resume(struct device *dev)
+{
+	struct dw_spi_mmio *dwsmmio = dev_get_drvdata(dev);
+
+	dw_spi_mmio_sync_clk(dwsmmio);
+	return 0;
 }
 
 static int dw_spi_mmio_suspend(struct device *dev)
@@ -498,14 +530,17 @@ static int dw_spi_mmio_resume(struct device *dev)
 		}
 	}
 
+	dw_spi_mmio_sync_clk(dwsmmio);
 	ret = dw_spi_resume_controller(&dwsmmio->dws);
 out_put:
 	pm_runtime_put(dev);
 	return ret;
 }
 
-static DEFINE_SIMPLE_DEV_PM_OPS(dw_spi_mmio_pm_ops,
-				dw_spi_mmio_suspend, dw_spi_mmio_resume);
+static const struct dev_pm_ops dw_spi_mmio_pm_ops = {
+	SYSTEM_SLEEP_PM_OPS(dw_spi_mmio_suspend, dw_spi_mmio_resume)
+	RUNTIME_PM_OPS(NULL, dw_spi_mmio_runtime_resume, NULL)
+};
 
 static void dw_spi_mmio_remove(struct platform_device *pdev)
 {
@@ -553,7 +588,7 @@ static struct platform_driver dw_spi_mmio_driver = {
 		.name	= DRIVER_NAME,
 		.of_match_table = dw_spi_mmio_of_match,
 		.acpi_match_table = ACPI_PTR(dw_spi_mmio_acpi_match),
-		.pm	= pm_sleep_ptr(&dw_spi_mmio_pm_ops),
+		.pm	= pm_ptr(&dw_spi_mmio_pm_ops),
 	},
 };
 module_platform_driver(dw_spi_mmio_driver);
