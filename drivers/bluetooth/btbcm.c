@@ -277,11 +277,13 @@ int btbcm_patchram(struct hci_dev *hdev, const struct firmware *fw)
 		if (IS_ERR(skb) && PTR_ERR(skb) == -ETIMEDOUT && opcode == 0xfc4c) {
 			int retry;
 
-			for (retry = 1; retry <= 2; retry++) {
+			for (retry = 1; retry <= 4; retry++) {
 				bt_dev_warn(hdev,
-					    "BCM: Patch command %04x timed out, retrying (%d/2)",
+					    "BCM: Patch command %04x timed out, flushing and retrying (%d/4)",
 					    opcode, retry);
-				msleep(20);
+				if (hdev->flush)
+					hdev->flush(hdev);
+				msleep(50 * retry);
 				skb = __hci_cmd_sync(hdev, opcode, cmd->plen,
 						     cmd_param,
 						     HCI_INIT_TIMEOUT);
@@ -308,11 +310,17 @@ EXPORT_SYMBOL(btbcm_patchram);
 static int btbcm_reset(struct hci_dev *hdev)
 {
 	struct sk_buff *skb;
+	int retry;
 
 	skb = __hci_cmd_sync(hdev, HCI_OP_RESET, 0, NULL, HCI_INIT_TIMEOUT);
-	if (IS_ERR(skb) && PTR_ERR(skb) == -ETIMEDOUT) {
-		bt_dev_warn(hdev, "BCM: Reset timed out, retrying");
-		msleep(50);
+	for (retry = 1; retry <= 2 && IS_ERR(skb) && PTR_ERR(skb) == -ETIMEDOUT;
+	     retry++) {
+		bt_dev_warn(hdev,
+			    "BCM: Reset timed out, flushing and retrying (%d/2)",
+			    retry);
+		if (hdev->flush)
+			hdev->flush(hdev);
+		msleep(50 * retry);
 		skb = __hci_cmd_sync(hdev, HCI_OP_RESET, 0, NULL,
 				     HCI_INIT_TIMEOUT);
 	}
