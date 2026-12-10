@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#include <dt-bindings/clock/google,malibu-cpm-io.h>
+
+/ {
+	usb_ref_clk: clock-usb-ref {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <19200000>;
+	};
+
+	usb_bus_clk: clock-usb-bus {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <250000000>;
+	};
+
+	usb_suspend_clk: clock-usb-suspend {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <200000>;
+	};
+
+	usb2_cfg: syscon@a200014 {
+		compatible = "google,malibu-usb2-config", "syscon";
+		reg = <0x0 0x0a200014 0x0 0xc>;
+		status = "disabled";
+	};
+
+	usb: usb@a200028 {
+		compatible = "google,malibu-dwc3";
+		reg = <0x0 0x0a200028 0x0 0x8>;
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		dma-ranges = <0x0 0x0 0x0 0x0 0x1 0x0>;
+		clocks = <&cpm MALIBU_CPM_CLK_USBC_NON_STICKY>,
+			 <&cpm MALIBU_CPM_CLK_USBC_STICKY>,
+			 <&cpm MALIBU_CPM_CLK_USB2_APB>;
+		clock-names = "non-sticky", "sticky", "usb2-apb";
+		resets = <&cpm MALIBU_CPM_RST_USBC_NON_STICKY>,
+			 <&cpm MALIBU_CPM_RST_USBC_STICKY>,
+			 <&cpm MALIBU_CPM_RST_USB_DRD_BUS>,
+			 <&cpm MALIBU_CPM_RST_USB2_APB>,
+			 <&cpm MALIBU_CPM_RST_USB_TOP>;
+		reset-names = "non-sticky", "sticky", "drd-bus", "usb2-apb", "top";
+		power-domains = <&cpm MALIBU_CPM_PD_USB_PSW>, <&cpm MALIBU_CPM_PD_USB_TOP>;
+		power-domain-names = "psw", "top";
+		status = "disabled";
+
+		dwc3: usb@a210000 {
+			compatible = "snps,dwc3";
+			reg = <0x0 0x0a210000 0x0 0xd060>;
+			interrupts-extended = <&hsion_sgia 0x17>;
+			clocks = <&usb_ref_clk>, <&usb_bus_clk>, <&usb_suspend_clk>;
+			clock-names = "ref", "bus_early", "suspend";
+			phys = <&usb2_phy 0>;
+			phy-names = "usb2-phy";
+			iommus = <&amb_smmu 0x8200>;
+			dma-coherent;
+			dr_mode = "peripheral";
+			maximum-speed = "high-speed";
+			snps,gfladj-refclk-lpm-sel-quirk;
+			snps,incr-burst-type-adjustment = <4>;
+			snps,quirk-frame-length-adjustment = <0x20>;
+			snps,usb2-gadget-lpm-disable;
+		};
+	};
+
+	usb2_phy: phy@a2b3000 {
+		compatible = "google,malibu-usb2-phy";
+		reg = <0x0 0x0a2b3000 0x0 0x80>;
+		reg-names = "usbdp_top";
+		#phy-cells = <1>;
+		clocks = <&cpm MALIBU_CPM_CLK_USB2_PHY>;
+		clock-names = "usb2";
+		resets = <&cpm MALIBU_CPM_RST_USB2_PHY>;
+		reset-names = "usb2";
+		power-domains = <&cpm MALIBU_CPM_PD_USB_TOP>;
+		usb-role-switch;
+		google,usb-cfg-csr = <&usb2_cfg 0>;
+		status = "disabled";
+	};
+
+	spmi_cpm: spmi@ebf1000 {
+		compatible = "google,malibu-smartdv-spmi";
+		reg = <0x0 0x0ebf1000 0x0 0x100>;
+		#address-cells = <2>;
+		#size-cells = <0>;
+		status = "disabled";
+	};
+
+	lsioe_pinctrl: pinctrl@3a0e0000 {
+		compatible = "google,malibu-lsioe-i2c3-pinctrl";
+		reg = <0x0 0x3a0e0000 0x0 0x25000>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		gpio-reserved-ranges = <0x1e 4>;
+		power-domains = <&cpm MALIBU_CPM_PD_LSIOE_CLI>;
+		power-domain-names = "csr_access_pd";
+		status = "disabled";
+
+		i2c0_default: i2c0-default-pins {
+			pins = "XLSIOE_I23C5_SCL", "XLSIOE_I23C5_SDA";
+			function = "lsioe_i2c";
+			input-enable;
+			output-enable;
+			output-high;
+			bias-disable;
+		};
+
+		i2c0_sleep: i2c0-sleep-pins {
+			pins = "XLSIOE_I23C5_SCL", "XLSIOE_I23C5_SDA";
+			function = "lsioe_gpio";
+			input-enable;
+			output-disable;
+			bias-pull-up;
+		};
+
+		i2c3_default: i2c3-default-pins {
+			pins = "XLSIOE_I23C8_SCL", "XLSIOE_I23C8_SDA";
+			function = "lsioe_i2c";
+			input-enable;
+			output-enable;
+			output-high;
+			bias-disable;
+		};
+
+		i2c3_sleep: i2c3-sleep-pins {
+			pins = "XLSIOE_I23C8_SCL", "XLSIOE_I23C8_SDA";
+			function = "lsioe_gpio";
+			input-enable;
+			output-disable;
+			bias-pull-up;
+		};
+
+		i2c4_default: i2c4-default-pins {
+			pins = "XLSIOE_I23C9_SCL", "XLSIOE_I23C9_SDA";
+			function = "lsioe_i2c";
+			input-enable;
+			output-enable;
+			output-high;
+			bias-disable;
+		};
+
+		i2c4_sleep: i2c4-sleep-pins {
+			pins = "XLSIOE_I23C9_SCL", "XLSIOE_I23C9_SDA";
+			function = "lsioe_gpio";
+			input-enable;
+			output-disable;
+			bias-pull-up;
+		};
+	};
+
+	lsioe_i2c3: i2c@3a1cd000 {
+		compatible = "google,malibu-i2c", "snps,designware-i2c";
+		reg = <0x0 0x3a1cd000 0x0 0x100>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		interrupts-extended = <&lsioe_sgia 0x17>;
+		clocks = <&cpm MALIBU_CPM_CLK_I2C3>, <&cpm MALIBU_CPM_CLK_I2C3_APB>;
+		clock-names = "ref", "pclk";
+		resets = <&cpm MALIBU_CPM_RST_I2C3>;
+		power-domains = <&cpm MALIBU_CPM_PD_LSIOE_CLI>;
+		clock-frequency = <1000000>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&i2c3_default>;
+		pinctrl-1 = <&i2c3_sleep>;
+		i2c-scl-falling-time-ns = <100>;
+		i2c-sda-falling-time-ns = <100>;
+		i2c-sda-hold-time-ns = <5>;
+		status = "disabled";
+	};
+
+	lsioe_i2c4: i2c@3a1ce000 {
+		compatible = "google,malibu-i2c", "snps,designware-i2c";
+		reg = <0x0 0x3a1ce000 0x0 0x100>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		interrupts-extended = <&lsioe_sgia 0x18>;
+		clocks = <&cpm MALIBU_CPM_CLK_I2C4>, <&cpm MALIBU_CPM_CLK_I2C4_APB>;
+		clock-names = "ref", "pclk";
+		resets = <&cpm MALIBU_CPM_RST_I2C4>;
+		power-domains = <&cpm MALIBU_CPM_PD_LSIOE_CLI>;
+		clock-frequency = <400000>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&i2c4_default>;
+		pinctrl-1 = <&i2c4_sleep>;
+		i2c-scl-falling-time-ns = <100>;
+		i2c-sda-falling-time-ns = <100>;
+		i2c-sda-hold-time-ns = <5>;
+		status = "disabled";
+	};
+};
