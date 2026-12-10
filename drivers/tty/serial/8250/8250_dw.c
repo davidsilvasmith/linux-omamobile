@@ -470,6 +470,18 @@ dw8250_do_pm(struct uart_port *port, unsigned int state, unsigned int old)
 		pm_runtime_put_sync_suspend(port->dev);
 }
 
+static void dw8250_sync_uartclk(struct uart_port *p, struct dw8250_data *d)
+{
+	unsigned long cur;
+
+	if (!d->clk)
+		return;
+
+	cur = clk_get_rate(d->clk);
+	if (cur)
+		p->uartclk = cur;
+}
+
 static void dw8250_set_termios(struct uart_port *p, struct ktermios *termios,
 			       const struct ktermios *old)
 {
@@ -477,6 +489,13 @@ static void dw8250_set_termios(struct uart_port *p, struct ktermios *termios,
 	struct dw8250_data *d = to_dw8250_data(p->private_data);
 	long rate;
 	int ret;
+
+	/*
+	 * Refresh uncached baudclk (e.g., CPM AOSS UART0 switched by AoC or
+	 * across s2idle) because clk_round_rate() returns cached core->rate
+	 * when the clock has no .determine_rate/.set_rate implementation.
+	 */
+	dw8250_sync_uartclk(p, d);
 
 	clk_disable_unprepare(d->clk);
 	rate = clk_round_rate(d->clk, newrate);
@@ -486,6 +505,7 @@ static void dw8250_set_termios(struct uart_port *p, struct ktermios *termios,
 			p->uartclk = rate;
 	}
 	clk_prepare_enable(d->clk);
+	dw8250_sync_uartclk(p, d);
 
 	dw8250_do_set_termios(p, termios, old);
 }
@@ -803,6 +823,13 @@ static int dw8250_resume(struct device *dev)
 {
 	struct dw8250_data *data = dev_get_drvdata(dev);
 
+	if (data->data.line >= 0) {
+		struct uart_8250_port *up = serial8250_get_port(data->data.line);
+
+		if (up)
+			dw8250_sync_uartclk(&up->port, data);
+	}
+
 	serial8250_resume_port(data->data.line);
 
 	return 0;
@@ -839,6 +866,13 @@ static int dw8250_runtime_resume(struct device *dev)
 		clk_disable_unprepare(data->clk);
 		clk_disable_unprepare(data->pclk);
 		return ret;
+	}
+
+	if (data->data.line >= 0) {
+		struct uart_8250_port *up = serial8250_get_port(data->data.line);
+
+		if (up)
+			dw8250_sync_uartclk(&up->port, data);
 	}
 
 	return 0;
