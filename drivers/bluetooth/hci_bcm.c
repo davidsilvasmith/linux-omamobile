@@ -22,6 +22,7 @@
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/gpio/machine.h>
+#include <linux/spinlock.h>
 #include <linux/tty.h>
 #include <linux/interrupt.h>
 #include <linux/dmi.h>
@@ -169,6 +170,7 @@ struct bcm_device {
 struct bcm_data {
 	struct sk_buff		*rx_skb;
 	struct sk_buff_head	txq;
+	spinlock_t		rx_lock;	/* protects rx_skb */
 
 	struct bcm_device	*dev;
 };
@@ -521,6 +523,7 @@ static int bcm_open(struct hci_uart *hu)
 		return -ENOMEM;
 
 	skb_queue_head_init(&bcm->txq);
+	spin_lock_init(&bcm->rx_lock);
 
 	hu->priv = bcm;
 
@@ -640,7 +643,10 @@ static int bcm_close(struct hci_uart *hu)
 	mutex_unlock(&bcm_device_lock);
 
 	skb_queue_purge(&bcm->txq);
+	spin_lock_irq(&bcm->rx_lock);
 	kfree_skb(bcm->rx_skb);
+	bcm->rx_skb = NULL;
+	spin_unlock_irq(&bcm->rx_lock);
 	kfree(bcm);
 
 	hu->priv = NULL;
@@ -650,10 +656,88 @@ static int bcm_close(struct hci_uart *hu)
 static int bcm_flush(struct hci_uart *hu)
 {
 	struct bcm_data *bcm = hu->priv;
+	unsigned long flags;
 
 	bt_dev_dbg(hu->hdev, "hu %p", hu);
 
 	skb_queue_purge(&bcm->txq);
+
+	spin_lock_irqsave(&bcm->rx_lock, flags);
+	kfree_skb(bcm->rx_skb);
+	bcm->rx_skb = NULL;
+	spin_unlock_irqrestore(&bcm->rx_lock, flags);
+
+	return 0;
+}
+
+static int bcm_wait_cts_and_reset(struct hci_uart *hu)
+{
+	struct bcm_data *bcm = hu->priv;
+	struct sk_buff *skb;
+	int err;
+
+	if (hu->serdev && bcm->dev && bcm->dev->shutdown) {
+		err = serdev_device_wait_for_cts(hu->serdev, true, 1000);
+		if (err && bcm->dev->set_device_wakeup) {
+			bt_dev_warn(hu->hdev,
+				    "BCM: pre-baud CTS wait timed out (%d), toggling DEV_WAKE",
+				    err);
+			bcm->dev->set_device_wakeup(bcm->dev, false);
+			msleep(20);
+			bcm->dev->set_device_wakeup(bcm->dev, true);
+			msleep(50);
+			err = serdev_device_wait_for_cts(hu->serdev, true, 500);
+			if (err)
+				bt_dev_warn(hu->hdev,
+					    "BCM: CTS still deasserted (%d)",
+					    err);
+		}
+	}
+
+	if (hu->hdev->flush)
+		hu->hdev->flush(hu->hdev);
+
+	skb = __hci_cmd_sync(hu->hdev, HCI_OP_RESET, 0, NULL, HCI_INIT_TIMEOUT);
+	if (IS_ERR(skb) && PTR_ERR(skb) == -ETIMEDOUT) {
+		bt_dev_warn(hu->hdev,
+			    "BCM: Pre-baud reset timed out, flushing and retrying");
+		if (hu->hdev->flush)
+			hu->hdev->flush(hu->hdev);
+		if (hu->serdev)
+			serdev_device_wait_for_cts(hu->serdev, true, 500);
+		msleep(50);
+		skb = __hci_cmd_sync(hu->hdev, HCI_OP_RESET, 0, NULL,
+				     HCI_INIT_TIMEOUT);
+	}
+	if (IS_ERR(skb) && PTR_ERR(skb) == -ETIMEDOUT && bcm->dev &&
+	    bcm->dev->shutdown) {
+		unsigned int init_speed = hu->init_speed ?: BCM_INIT_SPEED;
+
+		bt_dev_warn(hu->hdev,
+			    "BCM: Pre-baud reset still timed out, power-cycling BT_REG_ON");
+		bcm_gpio_set_power(bcm->dev, false);
+		msleep(50);
+		if (hu->serdev) {
+			bcm_host_set_baudrate_settled(hu, init_speed);
+			hci_uart_set_flow_control(hu, false);
+		}
+		err = bcm_gpio_set_power(bcm->dev, true);
+		if (err)
+			return err;
+		if (hu->serdev)
+			serdev_device_wait_for_cts(hu->serdev, true, 1000);
+		if (hu->hdev->flush)
+			hu->hdev->flush(hu->hdev);
+		skb = __hci_cmd_sync(hu->hdev, HCI_OP_RESET, 0, NULL,
+				     HCI_INIT_TIMEOUT);
+	}
+	if (IS_ERR(skb)) {
+		err = PTR_ERR(skb);
+		bt_dev_err(hu->hdev, "BCM: Pre-baud reset failed (%d)", err);
+		return err;
+	}
+	kfree_skb(skb);
+	msleep(100);
 
 	return 0;
 }
@@ -682,40 +766,22 @@ static int bcm_setup(struct hci_uart *hu)
 
 		speed = bcm->dev->oper_speed ?: hu->proto->oper_speed;
 		if (speed && speed != init_speed) {
-			struct sk_buff *skb;
-
-			if (hu->serdev && bcm->dev->shutdown) {
-				err = serdev_device_wait_for_cts(hu->serdev,
-								 true, 500);
-				if (err)
-					bt_dev_dbg(hu->hdev,
-						   "BCM: pre-baud CTS wait (%d)",
-						   err);
-			}
-
-			skb = __hci_cmd_sync(hu->hdev, HCI_OP_RESET, 0, NULL,
-					     HCI_INIT_TIMEOUT);
-			if (IS_ERR(skb) && PTR_ERR(skb) == -ETIMEDOUT) {
-				bt_dev_warn(hu->hdev,
-					    "BCM: Pre-baud reset timed out, retrying");
-				msleep(50);
-				skb = __hci_cmd_sync(hu->hdev, HCI_OP_RESET, 0,
-						     NULL, HCI_INIT_TIMEOUT);
-			}
-			if (IS_ERR(skb)) {
-				err = PTR_ERR(skb);
-				bt_dev_err(hu->hdev,
-					   "BCM: Pre-baud reset failed (%d)",
-					   err);
+			err = bcm_wait_cts_and_reset(hu);
+			if (err)
 				return err;
-			}
-			kfree_skb(skb);
-			msleep(100);
 
 			err = bcm_set_baudrate(hu, speed);
 			if (err)
 				return err;
 			bcm_host_set_baudrate_settled(hu, speed);
+			if (hu->serdev) {
+				err = serdev_device_wait_for_cts(hu->serdev,
+								 true, 500);
+				if (err)
+					bt_dev_dbg(hu->hdev,
+						   "BCM: post-baud CTS wait (%d)",
+						   err);
+			}
 		}
 	}
 
@@ -826,29 +892,36 @@ static const struct h4_recv_pkt bcm_recv_pkts[] = {
 static int bcm_recv(struct hci_uart *hu, const void *data, int count)
 {
 	struct bcm_data *bcm = hu->priv;
+	unsigned long flags;
+	bool rx_idle;
 
 	if (!test_bit(HCI_UART_REGISTERED, &hu->flags))
 		return -EUNATCH;
 
+	spin_lock_irqsave(&bcm->rx_lock, flags);
 	bcm->rx_skb = h4_recv_buf(hu, bcm->rx_skb, data, count,
 				  bcm_recv_pkts, ARRAY_SIZE(bcm_recv_pkts));
 	if (IS_ERR(bcm->rx_skb)) {
 		int err = PTR_ERR(bcm->rx_skb);
-		bt_dev_err(hu->hdev, "Frame reassembly failed (%d)", err);
+
 		bcm->rx_skb = NULL;
+		spin_unlock_irqrestore(&bcm->rx_lock, flags);
+		bt_dev_err(hu->hdev, "Frame reassembly failed (%d)", err);
 		return err;
-	} else {
-		/* Delay auto-suspend while receiving packets */
-		mutex_lock(&bcm_device_lock);
-		if (bcm->dev && bcm_device_exists(bcm->dev)) {
-			if (!bcm->rx_skb)
-				pm_runtime_get(bcm->dev->dev);
-			pm_runtime_mark_last_busy(bcm->dev->dev);
-			if (!bcm->rx_skb)
-				pm_runtime_put_autosuspend(bcm->dev->dev);
-		}
-		mutex_unlock(&bcm_device_lock);
 	}
+	rx_idle = !bcm->rx_skb;
+	spin_unlock_irqrestore(&bcm->rx_lock, flags);
+
+	/* Delay auto-suspend while receiving packets */
+	mutex_lock(&bcm_device_lock);
+	if (bcm->dev && bcm_device_exists(bcm->dev)) {
+		if (rx_idle)
+			pm_runtime_get(bcm->dev->dev);
+		pm_runtime_mark_last_busy(bcm->dev->dev);
+		if (rx_idle)
+			pm_runtime_put_autosuspend(bcm->dev->dev);
+	}
+	mutex_unlock(&bcm_device_lock);
 
 	return count;
 }
