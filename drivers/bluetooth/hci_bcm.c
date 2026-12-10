@@ -636,6 +636,35 @@ static int bcm_setup(struct hci_uart *hu)
 	hu->hdev->set_diag = bcm_set_diag;
 	hu->hdev->set_bdaddr = btbcm_set_bdaddr;
 
+	/*
+	 * Controllers with no_early_set_baudrate (e.g. bcm4390) still need
+	 * HCI_OP_RESET at init_speed before switching to oper_speed, but should
+	 * raise the baud rate before btbcm_patchram() transfers ~824 KiB.
+	 */
+	if (bcm->dev && bcm->dev->no_early_set_baudrate && !use_autobaud_mode &&
+	    !hu->oper_speed) {
+		speed = bcm->dev->oper_speed ?: hu->proto->oper_speed;
+		if (speed && speed != hu->init_speed) {
+			struct sk_buff *skb;
+
+			skb = __hci_cmd_sync(hu->hdev, HCI_OP_RESET, 0, NULL,
+					     HCI_INIT_TIMEOUT);
+			if (IS_ERR(skb)) {
+				err = PTR_ERR(skb);
+				bt_dev_err(hu->hdev,
+					   "BCM: Pre-baud reset failed (%d)",
+					   err);
+				return err;
+			}
+			kfree_skb(skb);
+			msleep(100);
+
+			err = bcm_set_baudrate(hu, speed);
+			if (!err)
+				host_set_baudrate(hu, speed);
+		}
+	}
+
 	err = btbcm_initialize(hu->hdev, &fw_load_done, use_autobaud_mode);
 	if (err)
 		return err;
