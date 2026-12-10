@@ -277,9 +277,9 @@ int btbcm_patchram(struct hci_dev *hdev, const struct firmware *fw)
 		if (IS_ERR(skb) && PTR_ERR(skb) == -ETIMEDOUT && opcode == 0xfc4c) {
 			int retry;
 
-			for (retry = 1; retry <= 4; retry++) {
+			for (retry = 1; retry <= 2; retry++) {
 				bt_dev_warn(hdev,
-					    "BCM: Patch command %04x timed out, flushing and retrying (%d/4)",
+					    "BCM: Patch command %04x timed out, flushing and retrying (%d/2)",
 					    opcode, retry);
 				if (hdev->flush)
 					hdev->flush(hdev);
