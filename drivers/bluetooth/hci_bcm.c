@@ -50,6 +50,9 @@
 
 #define BCM_NUM_SUPPLIES 2
 
+#define BCM_INIT_SPEED		115200
+#define BCM_BAUD_SETTLE_MS	20
+
 /**
  * struct bcm_device_data - device specific data
  * @no_early_set_baudrate: Disallow set baudrate before driver setup()
@@ -184,6 +187,16 @@ static inline void host_set_baudrate(struct hci_uart *hu, unsigned int speed)
 		serdev_device_set_baudrate(hu->serdev, speed);
 	else
 		hci_uart_set_baudrate(hu, speed);
+}
+
+static void bcm_host_set_baudrate_settled(struct hci_uart *hu,
+					  unsigned int speed)
+{
+	if (hu->serdev)
+		serdev_device_wait_until_sent(hu->serdev,
+					      msecs_to_jiffies(200));
+	host_set_baudrate(hu, speed);
+	msleep(BCM_BAUD_SETTLE_MS);
 }
 
 static int bcm_set_baudrate(struct hci_uart *hu, unsigned int speed)
@@ -529,15 +542,23 @@ static int bcm_open(struct hci_uart *hu)
 
 out:
 	if (bcm->dev) {
-		if (bcm->dev->use_autobaud_mode)
-			hci_uart_set_flow_control(hu, false);	/* Assert BT_UART_CTS_N */
-		else if (bcm->dev->drive_rts_on_open)
-			hci_uart_set_flow_control(hu, true);
-
+#ifdef CONFIG_PM
+		bcm->dev->is_suspended = false;
+#endif
 		if (bcm->dev->use_autobaud_mode && bcm->dev->max_autobaud_speed)
 			hu->init_speed = min(bcm->dev->oper_speed, bcm->dev->max_autobaud_speed);
 		else
 			hu->init_speed = bcm->dev->init_speed;
+
+		if (bcm->dev->use_autobaud_mode) {
+			hci_uart_set_flow_control(hu, false);	/* Assert BT_UART_CTS_N */
+		} else if (bcm->dev->drive_rts_on_open) {
+			hci_uart_set_flow_control(hu, true);
+		} else if (hu->serdev) {
+			serdev_device_set_baudrate(hu->serdev,
+						   hu->init_speed ?: BCM_INIT_SPEED);
+			hci_uart_set_flow_control(hu, false);
+		}
 
 		/* If oper_speed is set, ldisc/serdev will set the baudrate
 		 * before calling setup()
@@ -591,10 +612,14 @@ static int bcm_close(struct hci_uart *hu)
 	if (bdev) {
 		if (IS_ENABLED(CONFIG_PM) && bdev->irq_acquired) {
 			devm_free_irq(bdev->dev, bdev->irq, bdev);
+			bdev->irq_acquired = false;
 			device_init_wakeup(bdev->dev, false);
 			pm_runtime_dont_use_autosuspend(bdev->dev);
 			pm_runtime_disable(bdev->dev);
 		}
+#ifdef CONFIG_PM
+		bdev->is_suspended = false;
+#endif
 
 		err = bcm_gpio_set_power(bdev, false);
 		if (err)
@@ -643,8 +668,10 @@ static int bcm_setup(struct hci_uart *hu)
 	 */
 	if (bcm->dev && bcm->dev->no_early_set_baudrate && !use_autobaud_mode &&
 	    !hu->oper_speed) {
+		unsigned int init_speed = hu->init_speed ?: hu->proto->init_speed;
+
 		speed = bcm->dev->oper_speed ?: hu->proto->oper_speed;
-		if (speed && speed != hu->init_speed) {
+		if (speed && speed != init_speed) {
 			struct sk_buff *skb;
 
 			skb = __hci_cmd_sync(hu->hdev, HCI_OP_RESET, 0, NULL,
@@ -660,8 +687,9 @@ static int bcm_setup(struct hci_uart *hu)
 			msleep(100);
 
 			err = bcm_set_baudrate(hu, speed);
-			if (!err)
-				host_set_baudrate(hu, speed);
+			if (err)
+				return err;
+			bcm_host_set_baudrate_settled(hu, speed);
 		}
 	}
 
@@ -681,7 +709,7 @@ static int bcm_setup(struct hci_uart *hu)
 		speed = 0;
 
 	if (speed)
-		host_set_baudrate(hu, speed);
+		bcm_host_set_baudrate_settled(hu, speed);
 
 	/* Operational speed if any */
 	if (hu->oper_speed)
@@ -695,8 +723,9 @@ static int bcm_setup(struct hci_uart *hu)
 
 	if (speed) {
 		err = bcm_set_baudrate(hu, speed);
-		if (!err)
-			host_set_baudrate(hu, speed);
+		if (err)
+			return err;
+		bcm_host_set_baudrate_settled(hu, speed);
 	}
 
 	/* PCM parameters if provided */
@@ -1431,7 +1460,7 @@ static const struct hci_uart_proto bcm_proto = {
 	.id		= HCI_UART_BCM,
 	.name		= "Broadcom",
 	.manufacturer	= 15,
-	.init_speed	= 115200,
+	.init_speed	= BCM_INIT_SPEED,
 	.open		= bcm_open,
 	.close		= bcm_close,
 	.flush		= bcm_flush,
