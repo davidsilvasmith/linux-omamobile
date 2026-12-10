@@ -201,6 +201,20 @@ static void bcm_host_set_baudrate_settled(struct hci_uart *hu,
 	msleep(BCM_BAUD_SETTLE_MS);
 }
 
+static void bcm_force_host_baudrate(struct hci_uart *hu, unsigned int speed)
+{
+	if (!hu->serdev || !speed)
+		return;
+
+	/*
+	 * uart_set_termios() skips hardware updates when the requested speed
+	 * already equals tty->termios.c_ospeed. Bounce through another speed so
+	 * the DW UART divisor registers are rewritten once BT_REG_ON releases RXD.
+	 */
+	serdev_device_set_baudrate(hu->serdev, speed == 38400 ? 115200 : 38400);
+	bcm_host_set_baudrate_settled(hu, speed);
+}
+
 static int bcm_set_baudrate(struct hci_uart *hu, unsigned int speed)
 {
 	struct hci_dev *hdev = hu->hdev;
@@ -586,6 +600,17 @@ out:
 
 		if (err)
 			goto err_unset_hu;
+
+		if (!bcm->dev->use_autobaud_mode &&
+		    !bcm->dev->drive_rts_on_open && hu->serdev) {
+			/*
+			 * Re-apply init_speed after BT_REG_ON is high so RXD is
+			 * no longer held in BREAK during DW UART divisor writes.
+			 */
+			bcm_force_host_baudrate(hu,
+						hu->init_speed ?: BCM_INIT_SPEED);
+			hci_uart_set_flow_control(hu, false);
+		}
 	}
 
 	mutex_unlock(&bcm_device_lock);
@@ -718,7 +743,7 @@ static int bcm_wait_cts_and_reset(struct hci_uart *hu)
 		bcm_gpio_set_power(bcm->dev, false);
 		msleep(50);
 		if (hu->serdev) {
-			bcm_host_set_baudrate_settled(hu, init_speed);
+			bcm_force_host_baudrate(hu, init_speed);
 			hci_uart_set_flow_control(hu, false);
 		}
 		err = bcm_gpio_set_power(bcm->dev, true);
@@ -742,6 +767,43 @@ static int bcm_wait_cts_and_reset(struct hci_uart *hu)
 	return 0;
 }
 
+static int bcm_prepare_prebaud_speed(struct hci_uart *hu, bool use_autobaud_mode)
+{
+	struct bcm_data *bcm = hu->priv;
+	unsigned int init_speed, speed;
+	int err;
+
+	/*
+	 * Controllers with no_early_set_baudrate (e.g. bcm4390) still need
+	 * HCI_OP_RESET at init_speed before switching to oper_speed, but should
+	 * raise the baud rate before btbcm_patchram() transfers ~824 KiB.
+	 */
+	if (!bcm->dev || !bcm->dev->no_early_set_baudrate || use_autobaud_mode ||
+	    hu->oper_speed)
+		return 0;
+
+	init_speed = hu->init_speed ?: hu->proto->init_speed;
+	speed = bcm->dev->oper_speed ?: hu->proto->oper_speed;
+	if (!speed || speed == init_speed)
+		return 0;
+
+	err = bcm_wait_cts_and_reset(hu);
+	if (err)
+		return err;
+
+	err = bcm_set_baudrate(hu, speed);
+	if (err)
+		return err;
+	bcm_host_set_baudrate_settled(hu, speed);
+	if (hu->serdev) {
+		err = serdev_device_wait_for_cts(hu->serdev, true, 500);
+		if (err)
+			bt_dev_dbg(hu->hdev, "BCM: post-baud CTS wait (%d)", err);
+	}
+
+	return 0;
+}
+
 static int bcm_setup(struct hci_uart *hu)
 {
 	struct bcm_data *bcm = hu->priv;
@@ -755,37 +817,36 @@ static int bcm_setup(struct hci_uart *hu)
 	hu->hdev->set_diag = bcm_set_diag;
 	hu->hdev->set_bdaddr = btbcm_set_bdaddr;
 
-	/*
-	 * Controllers with no_early_set_baudrate (e.g. bcm4390) still need
-	 * HCI_OP_RESET at init_speed before switching to oper_speed, but should
-	 * raise the baud rate before btbcm_patchram() transfers ~824 KiB.
-	 */
-	if (bcm->dev && bcm->dev->no_early_set_baudrate && !use_autobaud_mode &&
-	    !hu->oper_speed) {
-		unsigned int init_speed = hu->init_speed ?: hu->proto->init_speed;
-
-		speed = bcm->dev->oper_speed ?: hu->proto->oper_speed;
-		if (speed && speed != init_speed) {
-			err = bcm_wait_cts_and_reset(hu);
-			if (err)
-				return err;
-
-			err = bcm_set_baudrate(hu, speed);
-			if (err)
-				return err;
-			bcm_host_set_baudrate_settled(hu, speed);
-			if (hu->serdev) {
-				err = serdev_device_wait_for_cts(hu->serdev,
-								 true, 500);
-				if (err)
-					bt_dev_dbg(hu->hdev,
-						   "BCM: post-baud CTS wait (%d)",
-						   err);
-			}
-		}
-	}
+	err = bcm_prepare_prebaud_speed(hu, use_autobaud_mode);
+	if (err)
+		return err;
 
 	err = btbcm_initialize(hu->hdev, &fw_load_done, use_autobaud_mode);
+	if (err == -ETIMEDOUT && bcm->dev && bcm->dev->shutdown) {
+		unsigned int init_speed = hu->init_speed ?: hu->proto->init_speed;
+
+		bt_dev_warn(hu->hdev,
+			    "BCM: Initialize timed out (%d), power-cycling and retrying",
+			    err);
+		fw_load_done = false;
+		bcm_gpio_set_power(bcm->dev, false);
+		msleep(50);
+		if (hu->serdev) {
+			bcm_force_host_baudrate(hu,
+						init_speed ?: BCM_INIT_SPEED);
+			hci_uart_set_flow_control(hu, false);
+		}
+		err = bcm_gpio_set_power(bcm->dev, true);
+		if (err)
+			return err;
+		if (hu->hdev->flush)
+			hu->hdev->flush(hu->hdev);
+		err = bcm_prepare_prebaud_speed(hu, use_autobaud_mode);
+		if (err)
+			return err;
+		err = btbcm_initialize(hu->hdev, &fw_load_done,
+				       use_autobaud_mode);
+	}
 	if (err)
 		return err;
 
