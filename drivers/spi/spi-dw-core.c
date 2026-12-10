@@ -30,6 +30,8 @@
 struct dw_spi_chip_data {
 	u32 cr0;
 	u32 rx_sample_dly;	/* RX sample delay */
+	u32 rx_sample_dly_ns;
+	u32 rx_sample_dly_freq;
 };
 
 #ifdef CONFIG_DEBUG_FS
@@ -391,7 +393,16 @@ void dw_spi_update_config(struct dw_spi *dws, struct spi_device *spi,
 		dws->current_freq = speed_hz;
 	}
 
-	/* Update RX sample delay if required */
+	/* Update RX sample delay if bus max_freq changed or if register differs */
+	if (chip->rx_sample_dly_freq != dws->max_freq && dws->max_freq) {
+		u32 period_ns = NSEC_PER_SEC / dws->max_freq;
+
+		if (period_ns)
+			chip->rx_sample_dly = DIV_ROUND_CLOSEST(chip->rx_sample_dly_ns,
+								period_ns);
+		chip->rx_sample_dly_freq = dws->max_freq;
+	}
+
 	if (dws->cur_rx_sample_dly != chip->rx_sample_dly) {
 		dw_writel(dws, DW_SPI_RX_SAMPLE_DLY, chip->rx_sample_dly);
 		dws->cur_rx_sample_dly = chip->rx_sample_dly;
@@ -1110,6 +1121,8 @@ static int dw_spi_setup(struct spi_device *spi)
 					     &rx_sample_dly_ns) != 0)
 			/* Use default controller value */
 			rx_sample_dly_ns = dws->def_rx_sample_dly_ns;
+		chip->rx_sample_dly_ns = rx_sample_dly_ns;
+		chip->rx_sample_dly_freq = dws->max_freq;
 		chip->rx_sample_dly = DIV_ROUND_CLOSEST(rx_sample_dly_ns,
 							NSEC_PER_SEC /
 							dws->max_freq);
