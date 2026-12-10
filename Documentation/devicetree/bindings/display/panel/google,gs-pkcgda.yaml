@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/panel/google,gs-pkcgda.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Google Pixel 11 family AMOLED DSI panels (CGYDA / PKKDA)
+
+maintainers:
+  - Peter Griffin <peter.griffin@linaro.org>
+
+description:
+  Command-mode AMOLED DSI panels used across the Google Pixel 11 family,
+  covering google,gs-cgyda (1280x2856, Pixel 11 Pro / grizzly) and
+  google,gs-pkkda (1344x2992, Pixel 11 Pro XL / kodiak) with DSC 1.2
+  compression and 30/60/120 Hz refresh rates.
+
+allOf:
+  - $ref: panel-common.yaml#
+
+properties:
+  compatible:
+    enum:
+      - google,gs-cgyda
+      - google,gs-pkkda
+
+  reg:
+    maxItems: 1
+
+  vci-supply:
+    description: Analog panel supply.
+
+  vddi-supply:
+    description: I/O interface supply.
+
+  vddd-supply:
+    description: Digital core supply.
+
+  reset-gpios: true
+
+  err-fg-gpios:
+    maxItems: 1
+    description: Panel error flag GPIO.
+
+  tout-gpios:
+    maxItems: 1
+    description: Panel tearing-effect / timeout GPIO.
+
+  pmic-irq-gpios:
+    maxItems: 1
+    description: Display PMIC interrupt GPIO.
+
+required:
+  - compatible
+  - reg
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    dsi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        panel@0 {
+            compatible = "google,gs-pkkda";
+            reg = <0>;
+        };
+    };

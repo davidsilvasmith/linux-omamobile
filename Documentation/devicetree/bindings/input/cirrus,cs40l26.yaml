@@ -17,8 +17,13 @@ description:
 
 properties:
   compatible:
-    enum:
-      - cirrus,cs40l26a
+    oneOf:
+      - enum:
+          - cirrus,cs40l26a
+          - cirrus,cs40l27b
+      - items:
+          - const: cirrus,cs40l27b
+          - const: cirrus,cs40l26a
 
   reg:
     maxItems: 1

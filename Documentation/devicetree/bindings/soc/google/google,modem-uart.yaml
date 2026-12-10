@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/google/google,modem-uart.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Google Tensor G6 GDMC Modem Virtual UART
+
+maintainers:
+  - Peter Griffin <peter.griffin@linaro.org>
+
+description: |
+  Shared-memory virtual UART bridge exposed via the GDMC metrics buffer for
+  diagnostic modem console output on Google Tensor G6 (Malibu) platforms.
+
+properties:
+  compatible:
+    const: google,modem-uart
+
+  memory-region:
+    maxItems: 1
+    description: Phandle to the shared GDMC metrics DMA buffer.
+
+  google,buffer-offset:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Byte offset into the shared memory region.
+
+  google,buffer-size:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Byte size of the ring buffer within the shared memory region.
+
+required:
+  - compatible
+  - memory-region
+
+additionalProperties: false
+
+examples:
+  - |
+    modem-uart {
+        compatible = "google,modem-uart";
+        memory-region = <&gdmc_metrics_dma_buffer>;
+        google,buffer-offset = <0x2000>;
+        google,buffer-size = <0x2000>;
+    };

@@ -1,0 +1,199 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/google,aoc-snd-card.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Google AoC ALSA Sound Card
+
+maintainers:
+  - David Silva Smith <dave@davidsilvasmith.com>
+
+description: |
+  ASoC machine card binding for Google Always-on Compute (AoC) audio DSP
+  front-end and back-end DAI links, codec prefixes, and codec clocks.
+
+properties:
+  compatible:
+    const: google-aoc-snd-card
+
+  aoc-card-name:
+    $ref: /schemas/types.yaml#/definitions/string
+    description: ALSA sound card name exposed by the machine driver.
+
+  status: true
+
+  codec_cfg:
+    type: object
+    additionalProperties: false
+    patternProperties:
+      "^cfg_[a-z0-9_]+$":
+        type: object
+        additionalProperties: false
+        properties:
+          of_node:
+            $ref: /schemas/types.yaml#/definitions/phandle
+          prefix:
+            $ref: /schemas/types.yaml#/definitions/string
+        required:
+          - of_node
+          - prefix
+
+  clks:
+    type: object
+    additionalProperties: false
+    properties:
+      sys:
+        $ref: "#/$defs/clk-group"
+      pll:
+        $ref: "#/$defs/clk-group"
+
+  dai_link:
+    type: object
+    additionalProperties: false
+    patternProperties:
+      "^(fe|be)_[a-z0-9_]+$":
+        type: object
+        additionalProperties: false
+        properties:
+          dai-name:
+            $ref: /schemas/types.yaml#/definitions/string
+          stream-name:
+            $ref: /schemas/types.yaml#/definitions/string
+          id:
+            $ref: /schemas/types.yaml#/definitions/uint32
+          trigger:
+            $ref: /schemas/types.yaml#/definitions/uint32
+          dynamic:
+            type: boolean
+          playback:
+            type: boolean
+          capture:
+            type: boolean
+          no-pcm:
+            type: boolean
+          useops:
+            type: boolean
+          usefixup:
+            type: boolean
+          require-pmdown-time:
+            type: boolean
+          require-suspend:
+            type: boolean
+          cpu:
+            type: object
+            additionalProperties: false
+            properties:
+              sound-dai:
+                $ref: /schemas/types.yaml#/definitions/phandle-array
+            required:
+              - sound-dai
+          codec:
+            type: object
+            additionalProperties: false
+            properties:
+              sound-dai:
+                $ref: /schemas/types.yaml#/definitions/phandle-array
+            required:
+              - sound-dai
+          platform:
+            type: object
+            additionalProperties: false
+            patternProperties:
+              "^[a-z0-9_]+$":
+                type: object
+                additionalProperties: false
+                properties:
+                  of_drv:
+                    $ref: /schemas/types.yaml#/definitions/phandle
+                required:
+                  - of_drv
+          daifmt:
+            type: object
+            additionalProperties: false
+            properties:
+              dai-format:
+                enum:
+                  - i2s
+                  - right_j
+                  - left_j
+                  - dsp_a
+                  - dsp_b
+                  - ac97
+                  - pdm
+              bitclock-inversion:
+                type: boolean
+              frame-inversion:
+                type: boolean
+              bitclock-master:
+                type: boolean
+              frame-master:
+                type: boolean
+        required:
+          - dai-name
+          - stream-name
+          - id
+          - cpu
+
+$defs:
+  clk-group:
+    type: object
+    additionalProperties: false
+    patternProperties:
+      "^(sys|pll)_[a-z0-9_]+$":
+        type: object
+        additionalProperties: false
+        properties:
+          comp:
+            $ref: /schemas/types.yaml#/definitions/phandle
+          dai_id:
+            $ref: /schemas/types.yaml#/definitions/uint32
+          src:
+            enum:
+              - MCLK
+              - BCLK
+              - PLL
+          id:
+            $ref: /schemas/types.yaml#/definitions/uint32
+          srcid:
+            $ref: /schemas/types.yaml#/definitions/uint32
+          in_mul:
+            $ref: /schemas/types.yaml#/definitions/uint32
+          out_mul:
+            $ref: /schemas/types.yaml#/definitions/uint32
+          fixclk:
+            $ref: /schemas/types.yaml#/definitions/uint32
+        required:
+          - src
+          - id
+          - srcid
+          - in_mul
+          - out_mul
+
+required:
+  - compatible
+  - aoc-card-name
+  - dai_link
+
+additionalProperties: false
+
+examples:
+  - |
+    sound-aoc {
+        compatible = "google-aoc-snd-card";
+        aoc-card-name = "google,aoc-snd-card";
+
+        dai_link {
+            fe_ep6_rx {
+                dai-name = "audio_playback5";
+                stream-name = "EP6 playback";
+                id = <0x05>;
+                dynamic;
+                playback;
+
+                cpu {
+                    sound-dai = <&aoc_path 0x05>;
+                };
+            };
+        };
+    };
