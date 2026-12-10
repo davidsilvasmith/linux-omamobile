@@ -163,13 +163,12 @@ static int dw8250_idle_enter(struct uart_port *p)
 
 	serial_port_out(p, UART_MCR, up->mcr | UART_MCR_LOOP);
 
-	retries = 4;	/* Arbitrary limit, 2 was always enough in tests */
+	retries = 250;	/* Wait up to ~2.5 ms for BREAK/RX activity under spinlock */
 	do {
 		serial8250_clear_fifos(up);
 		if (!(serial_port_in(p, usr_reg) & DW_UART_USR_BUSY))
 			break;
-		/* FIXME: frame_time delay is too long with very low baudrates. */
-		ndelay(p->frame_time);
+		ndelay(10000);
 	} while (--retries);
 
 	lsr = serial_lsr_in(up);
