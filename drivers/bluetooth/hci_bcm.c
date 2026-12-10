@@ -695,6 +695,45 @@ static int bcm_flush(struct hci_uart *hu)
 	return 0;
 }
 
+static int bcm_power_cycle_to_init(struct hci_uart *hu, unsigned int init_speed)
+{
+	struct bcm_data *bcm = hu->priv;
+	int err;
+
+	if (!bcm->dev || !bcm->dev->shutdown)
+		return -EOPNOTSUPP;
+
+	/*
+	 * Disable flow control and flush before dropping BT_REG_ON so bytes
+	 * stalled on deasserted CTS can drain instead of leaving DW UART busy.
+	 */
+	hci_uart_set_flow_control(hu, true);
+	if (hu->hdev->flush)
+		hu->hdev->flush(hu->hdev);
+
+	bcm_gpio_set_power(bcm->dev, false);
+	msleep(100);
+
+	err = bcm_gpio_set_power(bcm->dev, true);
+	if (err)
+		return err;
+
+	/*
+	 * Reprogram host baudrate after BT_REG_ON rises so RXD is no longer
+	 * held in BREAK during DW UART divisor updates.
+	 */
+	if (hu->serdev)
+		bcm_force_host_baudrate(hu, init_speed ?: BCM_INIT_SPEED);
+	hci_uart_set_flow_control(hu, false);
+
+	if (hu->serdev)
+		serdev_device_wait_for_cts(hu->serdev, true, 1000);
+	if (hu->hdev->flush)
+		hu->hdev->flush(hu->hdev);
+
+	return 0;
+}
+
 static int bcm_wait_cts_and_reset(struct hci_uart *hu)
 {
 	struct bcm_data *bcm = hu->priv;
@@ -740,19 +779,9 @@ static int bcm_wait_cts_and_reset(struct hci_uart *hu)
 
 		bt_dev_warn(hu->hdev,
 			    "BCM: Pre-baud reset still timed out, power-cycling BT_REG_ON");
-		bcm_gpio_set_power(bcm->dev, false);
-		msleep(50);
-		if (hu->serdev) {
-			bcm_force_host_baudrate(hu, init_speed);
-			hci_uart_set_flow_control(hu, false);
-		}
-		err = bcm_gpio_set_power(bcm->dev, true);
+		err = bcm_power_cycle_to_init(hu, init_speed);
 		if (err)
 			return err;
-		if (hu->serdev)
-			serdev_device_wait_for_cts(hu->serdev, true, 1000);
-		if (hu->hdev->flush)
-			hu->hdev->flush(hu->hdev);
 		skb = __hci_cmd_sync(hu->hdev, HCI_OP_RESET, 0, NULL,
 				     HCI_INIT_TIMEOUT);
 	}
@@ -829,18 +858,9 @@ static int bcm_setup(struct hci_uart *hu)
 			    "BCM: Initialize timed out (%d), power-cycling and retrying",
 			    err);
 		fw_load_done = false;
-		bcm_gpio_set_power(bcm->dev, false);
-		msleep(50);
-		if (hu->serdev) {
-			bcm_force_host_baudrate(hu,
-						init_speed ?: BCM_INIT_SPEED);
-			hci_uart_set_flow_control(hu, false);
-		}
-		err = bcm_gpio_set_power(bcm->dev, true);
+		err = bcm_power_cycle_to_init(hu, init_speed);
 		if (err)
 			return err;
-		if (hu->hdev->flush)
-			hu->hdev->flush(hu->hdev);
 		err = bcm_prepare_prebaud_speed(hu, use_autobaud_mode);
 		if (err)
 			return err;
