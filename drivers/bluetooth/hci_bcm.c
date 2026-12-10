@@ -377,6 +377,14 @@ err_regulator_disable:
 }
 
 #ifdef CONFIG_PM
+static void bcm_runtime_set_rts(struct hci_uart *hu, bool assert_rts)
+{
+	if (hu->serdev)
+		serdev_device_set_rts(hu->serdev, assert_rts);
+	else
+		hci_uart_set_flow_control(hu, !assert_rts);
+}
+
 static irqreturn_t bcm_host_wake(int irq, void *data)
 {
 	struct bcm_device *bdev = data;
@@ -384,6 +392,7 @@ static irqreturn_t bcm_host_wake(int irq, void *data)
 	bt_dev_dbg(bdev, "Host wake IRQ");
 
 	pm_runtime_get(bdev->dev);
+	pm_runtime_mark_last_busy(bdev->dev);
 	pm_runtime_put_autosuspend(bdev->dev);
 
 	return IRQ_HANDLED;
@@ -422,6 +431,7 @@ static int bcm_request_irq(struct bcm_data *bcm)
 					 BCM_AUTOSUSPEND_DELAY);
 	pm_runtime_use_autosuspend(bdev->dev);
 	pm_runtime_set_active(bdev->dev);
+	pm_runtime_mark_last_busy(bdev->dev);
 	pm_runtime_enable(bdev->dev);
 
 unlock:
@@ -674,8 +684,24 @@ static int bcm_setup(struct hci_uart *hu)
 		if (speed && speed != init_speed) {
 			struct sk_buff *skb;
 
+			if (hu->serdev && bcm->dev->shutdown) {
+				err = serdev_device_wait_for_cts(hu->serdev,
+								 true, 500);
+				if (err)
+					bt_dev_dbg(hu->hdev,
+						   "BCM: pre-baud CTS wait (%d)",
+						   err);
+			}
+
 			skb = __hci_cmd_sync(hu->hdev, HCI_OP_RESET, 0, NULL,
 					     HCI_INIT_TIMEOUT);
+			if (IS_ERR(skb) && PTR_ERR(skb) == -ETIMEDOUT) {
+				bt_dev_warn(hu->hdev,
+					    "BCM: Pre-baud reset timed out, retrying");
+				msleep(50);
+				skb = __hci_cmd_sync(hu->hdev, HCI_OP_RESET, 0,
+						     NULL, HCI_INIT_TIMEOUT);
+			}
 			if (IS_ERR(skb)) {
 				err = PTR_ERR(skb);
 				bt_dev_err(hu->hdev,
@@ -749,8 +775,11 @@ static int bcm_setup(struct hci_uart *hu)
 	if (hci_test_quirk(hu->hdev, HCI_QUIRK_INVALID_BDADDR))
 		hci_set_quirk(hu->hdev, HCI_QUIRK_USE_BDADDR_PROPERTY);
 
-	if (!bcm_request_irq(bcm))
+	if (!bcm_request_irq(bcm)) {
 		err = bcm_setup_sleep(hu);
+		if (!err && bcm->dev)
+			pm_runtime_mark_last_busy(bcm->dev->dev);
+	}
 
 	return err;
 }
@@ -808,12 +837,15 @@ static int bcm_recv(struct hci_uart *hu, const void *data, int count)
 		bt_dev_err(hu->hdev, "Frame reassembly failed (%d)", err);
 		bcm->rx_skb = NULL;
 		return err;
-	} else if (!bcm->rx_skb) {
-		/* Delay auto-suspend when receiving completed packet */
+	} else {
+		/* Delay auto-suspend while receiving packets */
 		mutex_lock(&bcm_device_lock);
 		if (bcm->dev && bcm_device_exists(bcm->dev)) {
-			pm_runtime_get(bcm->dev->dev);
-			pm_runtime_put_autosuspend(bcm->dev->dev);
+			if (!bcm->rx_skb)
+				pm_runtime_get(bcm->dev->dev);
+			pm_runtime_mark_last_busy(bcm->dev->dev);
+			if (!bcm->rx_skb)
+				pm_runtime_put_autosuspend(bcm->dev->dev);
 		}
 		mutex_unlock(&bcm_device_lock);
 	}
@@ -850,8 +882,10 @@ static struct sk_buff *bcm_dequeue(struct hci_uart *hu)
 
 	skb = skb_dequeue(&bcm->txq);
 
-	if (bdev)
+	if (bdev) {
+		pm_runtime_mark_last_busy(bdev->dev);
 		pm_runtime_put_autosuspend(bdev->dev);
+	}
 
 	mutex_unlock(&bcm_device_lock);
 
@@ -867,7 +901,10 @@ static int bcm_suspend_device(struct device *dev)
 	bt_dev_dbg(bdev, "");
 
 	if (!bdev->is_suspended && bdev->hu) {
-		hci_uart_set_flow_control(bdev->hu, true);
+		if (bdev->hu->serdev)
+			serdev_device_wait_until_sent(bdev->hu->serdev,
+						      msecs_to_jiffies(100));
+		bcm_runtime_set_rts(bdev->hu, false);
 
 		/* Once this returns, driver suspends BT via GPIO */
 		bdev->is_suspended = true;
@@ -878,7 +915,7 @@ static int bcm_suspend_device(struct device *dev)
 	if (err) {
 		if (bdev->is_suspended && bdev->hu) {
 			bdev->is_suspended = false;
-			hci_uart_set_flow_control(bdev->hu, false);
+			bcm_runtime_set_rts(bdev->hu, true);
 		}
 		return -EBUSY;
 	}
@@ -902,14 +939,21 @@ static int bcm_resume_device(struct device *dev)
 		return err;
 	}
 
-	bt_dev_dbg(bdev, "resume, delaying 15 ms");
-	msleep(15);
+	bt_dev_dbg(bdev, "resume, delaying 20 ms");
+	msleep(20);
 
 	/* When this executes, the device has woken up already */
 	if (bdev->is_suspended && bdev->hu) {
 		bdev->is_suspended = false;
 
-		hci_uart_set_flow_control(bdev->hu, false);
+		bcm_runtime_set_rts(bdev->hu, true);
+		if (bdev->hu->serdev && bdev->device_wakeup) {
+			err = serdev_device_wait_for_cts(bdev->hu->serdev,
+							 true, 100);
+			if (err)
+				bt_dev_dbg(bdev, "CTS wake wait timed out (%d)",
+					   err);
+		}
 	}
 
 	return 0;
@@ -983,6 +1027,7 @@ unlock:
 	if (!err) {
 		pm_runtime_disable(dev);
 		pm_runtime_set_active(dev);
+		pm_runtime_mark_last_busy(dev);
 		pm_runtime_enable(dev);
 	}
 
