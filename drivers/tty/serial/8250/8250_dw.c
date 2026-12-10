@@ -190,11 +190,15 @@ static void dw8250_set_divisor(struct uart_port *p, unsigned int baud,
 			       unsigned int quot, unsigned int quot_frac)
 {
 	struct uart_8250_port *up = up_to_u8250p(p);
+	struct dw8250_data *d = to_dw8250_data(p->private_data);
 	int ret;
 
 	ret = dw8250_idle_enter(p);
 	if (ret < 0)
 		return;
+
+	if (d->data.dlf_size)
+		dw8250_writel_ext(p, DW_UART_DLF, quot_frac);
 
 	serial_port_out(p, UART_LCR, up->lcr | UART_LCR_DLAB);
 	if (!(serial_port_in(p, UART_LCR) & UART_LCR_DLAB))
@@ -783,8 +787,11 @@ static int dw8250_probe(struct platform_device *pdev)
 
 	dw8250_setup_dma_filter(p, data);
 
-	if (!data->skip_autocfg)
+	if (!data->skip_autocfg) {
 		dw8250_setup_port(p);
+		if (!data->uart_16550_compatible)
+			p->set_divisor = dw8250_set_divisor;
+	}
 
 	/* If we have a valid fifosize, try hooking up DMA */
 	if (p->fifosize) {
@@ -848,6 +855,13 @@ static int dw8250_runtime_resume(struct device *dev)
 		clk_disable_unprepare(data->clk);
 		clk_disable_unprepare(data->pclk);
 		return ret;
+	}
+
+	if (data->data.line >= 0) {
+		struct uart_8250_port *up = serial8250_get_port(data->data.line);
+
+		if (up)
+			dw8250_sync_uartclk(&up->port, data);
 	}
 
 	return 0;
