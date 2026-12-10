@@ -1197,6 +1197,8 @@ disable_enh:
 static void dw_spi_hw_init(struct device *dev, struct dw_spi *dws)
 {
 	dw_spi_reset_chip(dws);
+	dws->current_freq = 0;
+	dws->cur_rx_sample_dly = 0;
 
 	/*
 	 * Retrieve the Synopsys component version if it hasn't been specified

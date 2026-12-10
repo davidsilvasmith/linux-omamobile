@@ -40,6 +40,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/pm_wakeup.h>
 #include <linux/regulator/consumer.h>
 #include <linux/slab.h>
@@ -63,10 +64,17 @@
 /* Commands */
 #define TCM_CMD_IDENTIFY		0x02
 #define TCM_CMD_RESET			0x04
+#define TCM_CMD_ENABLE_REPORT		0x05
 #define TCM_CMD_DISABLE_REPORT		0x06
 #define TCM_CMD_RUN_APP_FW		0x14
 #define TCM_CMD_GET_APP_INFO		0x20
+#define TCM_CMD_GET_DYNAMIC_CONFIG	0x23
+#define TCM_CMD_SET_DYNAMIC_CONFIG	0x24
 #define TCM_CMD_GET_TOUCH_REPORT_CONFIG	0x25
+
+/* Dynamic config IDs */
+#define TCM_DC_NO_DOZE			0x01
+#define TCM_DC_DISABLE_HSYNC		0x05
 
 /* Status codes */
 #define TCM_STATUS_IDLE			0x00
@@ -868,6 +876,50 @@ static int tcm_get_info(struct tcm_ts *ts)
 	return 0;
 }
 
+static int tcm_set_dynamic_config(struct tcm_ts *ts, u8 id, u16 val)
+{
+	u8 payload[3] = { id, val & 0xff, val >> 8 };
+
+	return tcm_command(ts, TCM_CMD_SET_DYNAMIC_CONFIG, payload,
+			   sizeof(payload), NULL, 0);
+}
+
+static void tcm_configure_touch(struct tcm_ts *ts, bool post_reset)
+{
+	struct device *dev = &ts->spi->dev;
+	u8 touch_report = TCM_REPORT_TOUCH;
+	u8 heatmap_report = TCM_REPORT_HEAT_MAP;
+	int error;
+
+	/*
+	 * Controllers such as S3916 need a brief post-reset settling window
+	 * before accepting report or dynamic-config commands (returning 0x0f
+	 * otherwise).
+	 */
+	if (post_reset)
+		msleep(100);
+
+	error = tcm_command(ts, TCM_CMD_DISABLE_REPORT, &heatmap_report, 1,
+			    NULL, 0);
+	if (error < 0)
+		dev_dbg(dev, "could not disable report %#04x: %d\n",
+			heatmap_report, error);
+
+	error = tcm_command(ts, TCM_CMD_ENABLE_REPORT, &touch_report, 1,
+			    NULL, 0);
+	if (error < 0)
+		dev_warn(dev, "could not enable touch report %#04x: %d\n",
+			 touch_report, error);
+
+	error = tcm_set_dynamic_config(ts, TCM_DC_NO_DOZE, 1);
+	if (error < 0)
+		dev_dbg(dev, "could not set DC_NO_DOZE: %d\n", error);
+
+	error = tcm_set_dynamic_config(ts, TCM_DC_DISABLE_HSYNC, 1);
+	if (error < 0)
+		dev_dbg(dev, "could not set DC_DISABLE_HSYNC: %d\n", error);
+}
+
 static int tcm_input_init(struct tcm_ts *ts)
 {
 	struct device *dev = &ts->spi->dev;
@@ -994,6 +1046,8 @@ static int tcm_probe(struct spi_device *spi)
 		 ts->max_x + 1, ts->max_y + 1, ts->max_objects,
 		 ts->report_cfg_len);
 
+	tcm_configure_touch(ts, true);
+
 	/*
 	 * Touch reports that arrive before the input device exists are
 	 * dropped by tcm_read_message().
@@ -1033,6 +1087,7 @@ static int tcm_suspend(struct device *dev)
 
 	if (!device_may_wakeup(dev)) {
 		disable_irq(irq);
+		pinctrl_pm_select_sleep_state(dev);
 		return 0;
 	}
 
@@ -1051,7 +1106,9 @@ static int tcm_resume(struct device *dev)
 	int irq = ts->spi->irq;
 
 	if (!READ_ONCE(ts->suspended)) {
+		pinctrl_pm_select_default_state(dev);
 		enable_irq(irq);
+		tcm_configure_touch(ts, false);
 		return 0;
 	}
 
@@ -1067,6 +1124,7 @@ static int tcm_resume(struct device *dev)
 		/* Still asserted, so the thread now reads what woke us. */
 		enable_irq(irq);
 	}
+	tcm_configure_touch(ts, false);
 	return 0;
 }
 
