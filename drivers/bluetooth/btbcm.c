@@ -6,6 +6,7 @@
  *  Copyright (C) 2015  Intel Corporation
  */
 
+#include <linux/delay.h>
 #include <linux/efi.h>
 #include <linux/module.h>
 #include <linux/firmware.h>
@@ -213,17 +214,42 @@ module_param(patchram_nowait, bool, 0644);
 MODULE_PARM_DESC(patchram_nowait,
 		 "Send patch records without waiting for each Command Complete; only Launch RAM is waited for (bring-up aid)");
 
+static struct sk_buff *btbcm_send_patch_cmd(struct hci_dev *hdev, u16 opcode,
+					    u8 plen, const void *param,
+					    int max_retries)
+{
+	struct sk_buff *skb;
+	int retry;
+
+	skb = __hci_cmd_sync(hdev, opcode, plen, param, HCI_INIT_TIMEOUT);
+	for (retry = 1;
+	     retry <= max_retries && IS_ERR(skb) && PTR_ERR(skb) == -ETIMEDOUT;
+	     retry++) {
+		bt_dev_warn(hdev,
+			    "BCM: Patch command %04x timed out, flushing and retrying (%d/%d)",
+			    opcode, retry, max_retries);
+		if (hdev->flush)
+			hdev->flush(hdev);
+		msleep(100 * retry);
+		skb = __hci_cmd_sync(hdev, opcode, plen, param,
+				     HCI_INIT_TIMEOUT);
+	}
+
+	return skb;
+}
+
 int btbcm_patchram(struct hci_dev *hdev, const struct firmware *fw)
 {
 	const struct hci_command_hdr *cmd;
 	const u8 *fw_ptr;
 	size_t fw_size;
 	struct sk_buff *skb;
+	unsigned int write_ram_cmds = 0;
 	u16 opcode;
 	int err = 0;
 
 	/* Start Download */
-	skb = __hci_cmd_sync(hdev, 0xfc2e, 0, NULL, HCI_INIT_TIMEOUT);
+	skb = btbcm_send_patch_cmd(hdev, 0xfc2e, 0, NULL, 1);
 	if (IS_ERR(skb)) {
 		err = PTR_ERR(skb);
 		bt_dev_err(hdev, "BCM: Download Minidrv command failed (%d)",
@@ -272,25 +298,17 @@ int btbcm_patchram(struct hci_dev *hdev, const struct firmware *fw)
 			continue;
 		}
 
-		skb = __hci_cmd_sync(hdev, opcode, cmd->plen, cmd_param,
-				     HCI_INIT_TIMEOUT);
-		if (IS_ERR(skb) && PTR_ERR(skb) == -ETIMEDOUT && opcode == 0xfc4c) {
-			int retry;
+		/*
+		 * Give shared Wi-Fi/BT UART controllers a brief coex breather
+		 * every 8 Write_RAM records so concurrent WLAN traffic does not
+		 * stall CTS past HCI_CMD_TIMEOUT in PIO mode.
+		 */
+		if (hdev->bus == HCI_UART && opcode == 0xfc4c &&
+		    (++write_ram_cmds & 0x07) == 0)
+			usleep_range(400, 800);
 
-			for (retry = 1; retry <= 2; retry++) {
-				bt_dev_warn(hdev,
-					    "BCM: Patch command %04x timed out, flushing and retrying (%d/2)",
-					    opcode, retry);
-				if (hdev->flush)
-					hdev->flush(hdev);
-				msleep(50 * retry);
-				skb = __hci_cmd_sync(hdev, opcode, cmd->plen,
-						     cmd_param,
-						     HCI_INIT_TIMEOUT);
-				if (!IS_ERR(skb) || PTR_ERR(skb) != -ETIMEDOUT)
-					break;
-			}
-		}
+		skb = btbcm_send_patch_cmd(hdev, opcode, cmd->plen, cmd_param,
+					   opcode == 0xfc4c ? 2 : 0);
 		if (IS_ERR(skb)) {
 			err = PTR_ERR(skb);
 			bt_dev_err(hdev, "BCM: Patch command %04x failed (%d)",
