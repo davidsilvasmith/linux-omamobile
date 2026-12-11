@@ -823,6 +823,38 @@
 		power-domains = <&cpm MALIBU_CPM_PD_PCIE>;
 		status = "disabled";
 
+		pcie0_default: pcie0-default-pins {
+			clkreq-cfg {
+				pins = "PAD0";
+				function = "func1";
+				bias-pull-up;
+				input-enable;
+			};
+
+			perstn-cfg {
+				pins = "PAD1";
+				function = "gpio";
+				bias-disable;
+				output-enable;
+			};
+		};
+
+		pcie0_sleep: pcie0-sleep-pins {
+			clkreq-cfg {
+				pins = "PAD0";
+				function = "gpio";
+				bias-disable;
+				input-enable;
+			};
+
+			perstn-cfg {
+				pins = "PAD1";
+				function = "gpio";
+				bias-disable;
+				output-enable;
+			};
+		};
+
 		pcie1_default: pcie1-default-pins {
 			clkreq-cfg {
 				pins = "PAD2";
@@ -899,23 +931,22 @@
 		power-domains = <&cpm MALIBU_CPM_PD_PCIE_CTRL0>;
 		google,top-psm-state = <&pcie_top_psm_state>;
 		google,pcie-subsystem-general = <&pcie_subsystem_general>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&pcie0_default>;
+		pinctrl-1 = <&pcie0_sleep>;
 		reset-gpios = <&pcie_pinctrl 1 GPIO_ACTIVE_LOW>;
 		iommu-map = <0x100 &amb_smmu 0x8300 1>;
 		linux,pci-domain = <0>;
 		max-link-speed = <4>;
+		eq-presets-8gts = /bits/ 16 <0x0505>;
+		eq-presets-16gts = /bits/ 8 <0x55>;
 		#interrupt-cells = <1>;
 		interrupt-map-mask = <0 0 0 7>;
-		interrupt-map = <0 0 0 1 &pcie0_intc 0>,
-				<0 0 0 2 &pcie0_intc 1>,
-				<0 0 0 3 &pcie0_intc 2>,
-				<0 0 0 4 &pcie0_intc 3>;
+		interrupt-map = <0 0 0 1 &pcie_multicast_sgia 2>,
+				<0 0 0 2 &pcie_multicast_sgia 3>,
+				<0 0 0 3 &pcie_multicast_sgia 4>,
+				<0 0 0 4 &pcie_multicast_sgia 5>;
 		status = "disabled";
-
-		pcie0_intc: legacy-interrupt-controller {
-			#address-cells = <0>;
-			interrupt-controller;
-			#interrupt-cells = <1>;
-		};
 	};
 
 	pcie1: pcie@49de08c {

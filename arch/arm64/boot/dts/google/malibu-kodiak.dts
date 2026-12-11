@@ -1323,6 +1323,7 @@
 			reg = <0x10000 0x0 0x0 0x0 0x0>;
 			pmic-en-gpios = <&hsios_ufs_gpio 0x06 GPIO_ACTIVE_HIGH>;
 			pmic-reset-gpios = <&hsios_ufs_gpio 0x02 GPIO_ACTIVE_LOW>;
+			mif-on-gpios = <&hsios_ufs_gpio 0x04 GPIO_ACTIVE_HIGH>;
 			reboot-int-b-gpios = <&aoss_alert_gpio 0x55 GPIO_ACTIVE_HIGH>;
 			pmic-faultb-gpios = <&aoss_alert_gpio 0x56 GPIO_ACTIVE_HIGH>;
 			mddump-gpios = <&hsios_ufs_gpio 0x03 GPIO_ACTIVE_HIGH>;
