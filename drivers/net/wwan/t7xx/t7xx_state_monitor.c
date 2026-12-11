@@ -241,7 +241,10 @@ static void t7xx_lk_stage_event_handling(struct t7xx_fsm_ctl *ctl, unsigned int 
 		md_ctrl = md->md_ctrl[CLDMA_ID_AP];
 		t7xx_cldma_hif_hw_init(md_ctrl);
 		t7xx_cldma_stop(md_ctrl);
-		t7xx_cldma_switch_cfg(md_ctrl, CLDMA_DEDICATED_Q_CFG);
+		if (t7xx_cldma_switch_cfg(md_ctrl, CLDMA_DEDICATED_Q_CFG)) {
+			dev_err(dev, "CLDMA dedicated queue init failed\n");
+			break;
+		}
 
 		port = &ctl->md->port_prox->ports[0];
 		port->port_conf->ops->enable_chl(port);

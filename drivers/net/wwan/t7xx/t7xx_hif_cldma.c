@@ -16,6 +16,7 @@
  *  Eliot Lee <eliot.lee@intel.com>
  */
 
+#include <linux/bitfield.h>
 #include <linux/bits.h>
 #include <linux/bitops.h>
 #include <linux/delay.h>
@@ -372,8 +373,12 @@ static void t7xx_cldma_ring_free(struct cldma_ctrl *md_ctrl,
 
 	list_for_each_entry_safe(req_cur, req_next, &ring->gpd_ring, entry) {
 		if (req_cur->mapped_buff && req_cur->skb) {
+			/* TX buffers are mapped with skb->len, RX with pkt_size */
+			size_t len = tx_rx == DMA_TO_DEVICE ? req_cur->skb->len :
+							      ring->pkt_size;
+
 			dma_unmap_single(md_ctrl->dev, req_cur->mapped_buff,
-					 ring->pkt_size, tx_rx);
+					 len, tx_rx);
 			req_cur->mapped_buff = 0;
 		}
 
@@ -554,7 +559,9 @@ static void t7xx_cldma_irq_work_cb(struct cldma_ctrl *md_ctrl)
 	l2_tx_int = ioread32(hw_info->ap_pdn_base + REG_CLDMA_L2TISAR0);
 	l2_rx_int = ioread32(hw_info->ap_pdn_base + REG_CLDMA_L2RISAR0);
 	l2_tx_int_msk = ioread32(hw_info->ap_pdn_base + REG_CLDMA_L2TIMR0);
-	l2_rx_int_msk = ioread32(hw_info->ap_ao_base + REG_CLDMA_L2RIMR0);
+	l2_rx_int_msk = ioread32(hw_info->ap_ao_base +
+				  (hw_info->is_m9xx ? REG_CLDMA_M9XX_L2RIMR0 :
+				   REG_CLDMA_L2RIMR0));
 	l2_tx_int &= ~l2_tx_int_msk;
 	l2_rx_int &= ~l2_rx_int_msk;
 
@@ -620,6 +627,18 @@ static bool t7xx_cldma_qs_are_active(struct cldma_ctrl *md_ctrl)
 	return tx_active || rx_active;
 }
 
+/*
+ * On M9xx (A900A) CLDMA1 (CLDMA_ID_MD) is only powered once the modem reaches
+ * the Linux stage. Touching it earlier (e.g. from remove() while the device is
+ * still in BROM) raises AER UnsupReq, so skip its register accesses until it
+ * has actually been started.
+ */
+static bool t7xx_cldma_hw_unpowered(struct cldma_ctrl *md_ctrl)
+{
+	return md_ctrl->hw_info.is_m9xx && md_ctrl->hif_id == CLDMA_ID_MD &&
+	       !md_ctrl->hw_started;
+}
+
 /**
  * t7xx_cldma_stop() - Stop CLDMA.
  * @md_ctrl: CLDMA context structure.
@@ -636,6 +655,9 @@ int t7xx_cldma_stop(struct cldma_ctrl *md_ctrl)
 	struct t7xx_cldma_hw *hw_info = &md_ctrl->hw_info;
 	bool active;
 	int i, ret;
+
+	if (t7xx_cldma_hw_unpowered(md_ctrl))
+		return 0;
 
 	md_ctrl->rxq_active = 0;
 	t7xx_cldma_hw_stop_all_qs(hw_info, MTK_RX);
@@ -664,7 +686,7 @@ int t7xx_cldma_stop(struct cldma_ctrl *md_ctrl)
 	return ret;
 }
 
-static void t7xx_cldma_late_release(struct cldma_ctrl *md_ctrl)
+void t7xx_cldma_late_release(struct cldma_ctrl *md_ctrl)
 {
 	int i;
 
@@ -690,7 +712,8 @@ void t7xx_cldma_reset(struct cldma_ctrl *md_ctrl)
 	spin_lock_irqsave(&md_ctrl->cldma_lock, flags);
 	md_ctrl->txq_active = 0;
 	md_ctrl->rxq_active = 0;
-	t7xx_cldma_disable_irq(md_ctrl);
+	if (!t7xx_cldma_hw_unpowered(md_ctrl))
+		t7xx_cldma_disable_irq(md_ctrl);
 	spin_unlock_irqrestore(&md_ctrl->cldma_lock, flags);
 
 	for (i = 0; i < CLDMA_TXQ_NUM; i++) {
@@ -728,6 +751,7 @@ void t7xx_cldma_start(struct cldma_ctrl *md_ctrl)
 		struct t7xx_cldma_hw *hw_info = &md_ctrl->hw_info;
 		int i;
 
+		md_ctrl->hw_started = true;
 		t7xx_cldma_enable_irq(md_ctrl);
 
 		for (i = 0; i < CLDMA_TXQ_NUM; i++) {
@@ -1277,8 +1301,18 @@ void t7xx_cldma_hif_hw_init(struct cldma_ctrl *md_ctrl)
 	struct t7xx_cldma_hw *hw_info = &md_ctrl->hw_info;
 	unsigned long flags;
 
-	if (hw_info->is_m9xx)
-		t7xx_cldma_hw_reset_m9xx(hw_info);
+	/*
+	 * The infracfg_ao CLDMA reset (BAR2 + 0x1120) is not reachable while the
+	 * A900A is still in BROM; BROM owns CLDMA0 there and the access raises
+	 * AER UnsupReq. Only reset via infracfg_ao once BROM has been left.
+	 */
+	if (hw_info->is_m9xx) {
+		u32 dev_sts = ioread32(IREG_BASE(md_ctrl->t7xx_dev) +
+				       T7XX_PCIE_MISC_DEV_STATUS);
+
+		if (FIELD_GET(MISC_STAGE_MASK, dev_sts) > T7XX_DEV_STAGE_BROM_POST)
+			t7xx_cldma_hw_reset_m9xx(hw_info);
+	}
 
 	spin_lock_irqsave(&md_ctrl->cldma_lock, flags);
 	t7xx_cldma_hw_stop(hw_info, MTK_TX);
@@ -1341,6 +1375,7 @@ int t7xx_cldma_init(struct cldma_ctrl *md_ctrl)
 	md_ctrl->txq_active = 0;
 	md_ctrl->rxq_active = 0;
 	md_ctrl->is_late_init = false;
+	md_ctrl->hw_started = false;
 
 	ret = t7xx_cldma_pm_init(md_ctrl);
 	if (ret)
@@ -1385,11 +1420,11 @@ err_workqueue:
 	return -ENOMEM;
 }
 
-void t7xx_cldma_switch_cfg(struct cldma_ctrl *md_ctrl, enum cldma_cfg cfg_id)
+int t7xx_cldma_switch_cfg(struct cldma_ctrl *md_ctrl, enum cldma_cfg cfg_id)
 {
 	t7xx_cldma_late_release(md_ctrl);
 	t7xx_cldma_adjust_config(md_ctrl, cfg_id);
-	t7xx_cldma_late_init(md_ctrl);
+	return t7xx_cldma_late_init(md_ctrl);
 }
 
 void t7xx_cldma_exit(struct cldma_ctrl *md_ctrl)

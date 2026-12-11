@@ -249,6 +249,9 @@ static ssize_t a900a_stage4_store(struct device *dev,
 	if (!sysfs_streq(buf, "load") && !sysfs_streq(buf, "1"))
 		return -EINVAL;
 
+	if (t7xx_dev->a900a_fw && t7xx_dev->a900a_fw->state == A900A_FW_LOADING)
+		return -EBUSY;
+
 	ret = t7xx_fsm_append_cmd(t7xx_dev->md->fsm_ctl, FSM_CMD_START, 0);
 	return ret ? ret : count;
 }
@@ -1136,6 +1139,11 @@ static int t7xx_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 
 	t7xx_pcie_mac_set_int(t7xx_dev, MHCCIF_INT);
 	t7xx_pcie_mac_interrupts_en(t7xx_dev);
+
+	/* A900A: start the BROM download only now that MSI-X is live. */
+	if (t7xx_dev->chip->is_a900a &&
+	    t7xx_fsm_append_cmd(t7xx_dev->md->fsm_ctl, FSM_CMD_START, 0))
+		dev_warn(&pdev->dev, "a900a: deferred FSM start failed, use a900a_stage4\n");
 
 	return 0;
 
