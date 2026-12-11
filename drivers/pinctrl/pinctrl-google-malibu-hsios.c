@@ -379,7 +379,9 @@ static int malibu_hsios_gpio_direction_output(struct gpio_chip *gc,
 		output |= MALIBU_HSIOS_OUTPUT_LATCH;
 
 	return malibu_hsios_gpio_write(gc, offset,
-				      MALIBU_HSIOS_OUTPUT_ENABLE | MALIBU_HSIOS_OUTPUT_LATCH,
+				      MALIBU_HSIOS_OUTPUT_ENABLE |
+				      MALIBU_HSIOS_OUTPUT_LATCH |
+				      MALIBU_HSIOS_PULL,
 				      output);
 }
 

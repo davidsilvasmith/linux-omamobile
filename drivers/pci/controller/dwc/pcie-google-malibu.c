@@ -297,6 +297,10 @@ static const char * const malibu_pcie_supply_props[] = {
 static const char * const malibu_pcie_gpio_props[] = {
 	"pmic-en-gpios",
 	"pmic-reset-gpios",
+	"mddump-gpios",
+	"aee-reboot-h-gpios",
+	"mif-on-gpios",
+	"ap2cp-apawake-gpios",
 };
 
 static int malibu_pcie_link_gpio_provider(struct device *dev,

@@ -20,6 +20,10 @@ struct mtk_a900a_pwrctrl {
 	struct pci_pwrctrl pwrctrl;
 	struct gpio_desc *pmic_en_gpio;
 	struct gpio_desc *pmic_reset_gpio;
+	struct gpio_desc *mddump_gpio;
+	struct gpio_desc *aee_reboot_gpio;
+	struct gpio_desc *mif_on_gpio;
+	struct gpio_desc *apawake_gpio;
 };
 
 static int mtk_a900a_pwrctrl_power_on(struct pci_pwrctrl *pwrctrl)
@@ -27,15 +31,20 @@ static int mtk_a900a_pwrctrl_power_on(struct pci_pwrctrl *pwrctrl)
 	struct mtk_a900a_pwrctrl *ctx =
 		container_of(pwrctrl, struct mtk_a900a_pwrctrl, pwrctrl);
 
-	/* Keep PMIC reset asserted while enabling PMIC rails. */
+	/* Ensure dump/reboot traps are low and MIF/AP-awake are high before reset release. */
 	gpiod_set_value_cansleep(ctx->pmic_reset_gpio, 1);
+	gpiod_set_value_cansleep(ctx->mddump_gpio, 0);
+	gpiod_set_value_cansleep(ctx->aee_reboot_gpio, 0);
+	gpiod_set_value_cansleep(ctx->mif_on_gpio, 1);
+	gpiod_set_value_cansleep(ctx->apawake_gpio, 1);
+
 	if (ctx->pmic_en_gpio) {
 		gpiod_set_value_cansleep(ctx->pmic_en_gpio, 1);
-		msleep(20);
+		msleep(30);
 	}
 	if (ctx->pmic_reset_gpio) {
 		gpiod_set_value_cansleep(ctx->pmic_reset_gpio, 0);
-		msleep(50);
+		msleep(250);
 	}
 
 	return 0;
@@ -48,6 +57,10 @@ static int mtk_a900a_pwrctrl_power_off(struct pci_pwrctrl *pwrctrl)
 
 	gpiod_set_value_cansleep(ctx->pmic_reset_gpio, 1);
 	gpiod_set_value_cansleep(ctx->pmic_en_gpio, 0);
+	gpiod_set_value_cansleep(ctx->mif_on_gpio, 0);
+	gpiod_set_value_cansleep(ctx->apawake_gpio, 0);
+	gpiod_set_value_cansleep(ctx->mddump_gpio, 0);
+	gpiod_set_value_cansleep(ctx->aee_reboot_gpio, 0);
 
 	return 0;
 }
@@ -73,6 +86,30 @@ static int mtk_a900a_pwrctrl_probe(struct platform_device *pdev)
 	if (IS_ERR(ctx->pmic_reset_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->pmic_reset_gpio),
 				     "failed to get pmic-reset GPIO\n");
+
+	ctx->mddump_gpio = devm_gpiod_get_optional(dev, "mddump",
+						   GPIOD_OUT_LOW);
+	if (IS_ERR(ctx->mddump_gpio))
+		return dev_err_probe(dev, PTR_ERR(ctx->mddump_gpio),
+				     "failed to get mddump GPIO\n");
+
+	ctx->aee_reboot_gpio = devm_gpiod_get_optional(dev, "aee-reboot-h",
+						       GPIOD_OUT_LOW);
+	if (IS_ERR(ctx->aee_reboot_gpio))
+		return dev_err_probe(dev, PTR_ERR(ctx->aee_reboot_gpio),
+				     "failed to get aee-reboot-h GPIO\n");
+
+	ctx->mif_on_gpio = devm_gpiod_get_optional(dev, "mif-on",
+						   GPIOD_OUT_LOW);
+	if (IS_ERR(ctx->mif_on_gpio))
+		return dev_err_probe(dev, PTR_ERR(ctx->mif_on_gpio),
+				     "failed to get mif-on GPIO\n");
+
+	ctx->apawake_gpio = devm_gpiod_get_optional(dev, "ap2cp-apawake",
+						    GPIOD_OUT_LOW);
+	if (IS_ERR(ctx->apawake_gpio))
+		return dev_err_probe(dev, PTR_ERR(ctx->apawake_gpio),
+				     "failed to get ap2cp-apawake GPIO\n");
 
 	if (!ctx->pmic_en_gpio && !ctx->pmic_reset_gpio)
 		return -ENODEV;
