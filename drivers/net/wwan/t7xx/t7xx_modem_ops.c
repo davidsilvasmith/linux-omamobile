@@ -779,16 +779,13 @@ int t7xx_md_init(struct t7xx_pci_dev *t7xx_dev)
 	if (ret)
 		goto err_uninit_ap_cldma;
 
-	ret = t7xx_fsm_append_cmd(md->fsm_ctl, FSM_CMD_START, 0);
-	if (ret) /* t7xx_fsm_uninit() flushes cmd queue */
-		goto err_uninit_proxy;
-
+	/* FSM_CMD_START is queued later by t7xx_md_start(), once the MSI-X
+	 * interrupts are requested and enabled: the a900a start path polls
+	 * for CLDMA RX interrupts from BROM.
+	 */
 	t7xx_md_sys_sw_init(t7xx_dev);
 	md->md_init_finish = true;
 	return 0;
-
-err_uninit_proxy:
-	t7xx_port_proxy_uninit(md->port_prox);
 
 err_uninit_ap_cldma:
 	t7xx_cldma_exit(md->md_ctrl[CLDMA_ID_AP]);
@@ -806,6 +803,20 @@ err_destroy_hswq:
 	destroy_workqueue(md->handshake_wq);
 	dev_err(&t7xx_dev->pdev->dev, "Modem init failed\n");
 	return ret;
+}
+
+/**
+ * t7xx_md_start() - Start the modem state machine.
+ * @t7xx_dev: MTK device.
+ *
+ * Must be called after t7xx_md_init() and after the PCIe interrupts have been
+ * initialized and enabled.
+ *
+ * Return: 0 on success or a negative errno from queueing FSM_CMD_START.
+ */
+int t7xx_md_start(struct t7xx_pci_dev *t7xx_dev)
+{
+	return t7xx_fsm_append_cmd(t7xx_dev->md->fsm_ctl, FSM_CMD_START, 0);
 }
 
 void t7xx_md_exit(struct t7xx_pci_dev *t7xx_dev)

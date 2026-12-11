@@ -465,7 +465,9 @@ int t7xx_a900a_boot_firmware(struct t7xx_modem *md, u32 *out_status)
 
 	t7xx_cldma_stop(ap_ctrl);
 	t7xx_cldma_hif_hw_init(ap_ctrl);
-	t7xx_cldma_switch_cfg(ap_ctrl, CLDMA_BROM_FW_CFG);
+	ret = t7xx_cldma_switch_cfg(ap_ctrl, CLDMA_BROM_FW_CFG);
+	if (ret)
+		goto err_stop_cldma;
 	t7xx_cldma_set_raw_rx(ap_ctrl, 0, t7xx_a900a_raw_rx_skb);
 	t7xx_cldma_start(ap_ctrl);
 
@@ -542,6 +544,8 @@ int t7xx_a900a_boot_firmware(struct t7xx_modem *md, u32 *out_status)
 err_stop_cldma:
 	t7xx_cldma_set_raw_rx(ap_ctrl, 0, NULL);
 	t7xx_cldma_stop(ap_ctrl);
+	/* Drop rings (and any still-queued TX skb) so a retry starts clean */
+	t7xx_cldma_late_release(ap_ctrl);
 	ctx->last_err = ret;
 	if (ctx->state != A900A_FW_NO_FIRMWARE)
 		ctx->state = A900A_FW_FAILED;

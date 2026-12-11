@@ -18,6 +18,7 @@
 
 #include <linux/aer.h>
 #include <linux/atomic.h>
+#include <linux/bitfield.h>
 #include <linux/bits.h>
 #include <linux/completion.h>
 #include <linux/device.h>
@@ -1052,7 +1053,7 @@ static int t7xx_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 {
 	struct t7xx_pci_dev *t7xx_dev;
 	void __iomem *iomem;
-	int ret;
+	int ret, i;
 
 	t7xx_dev = devm_kzalloc(&pdev->dev, sizeof(*t7xx_dev), GFP_KERNEL);
 	if (!t7xx_dev)
@@ -1137,7 +1138,22 @@ static int t7xx_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	t7xx_pcie_mac_set_int(t7xx_dev, MHCCIF_INT);
 	t7xx_pcie_mac_interrupts_en(t7xx_dev);
 
+	/* Only now may the modem FSM (a900a BROM download) run */
+	ret = t7xx_md_start(t7xx_dev);
+	if (ret)
+		goto err_free_irqs;
+
 	return 0;
+
+err_free_irqs:
+	t7xx_pcie_mac_interrupts_dis(t7xx_dev);
+	for (i = 0; i < EXT_INT_NUM; i++) {
+		if (!t7xx_dev->intr_handler[i])
+			continue;
+
+		free_irq(pci_irq_vector(pdev, i), t7xx_dev->callback_param[i]);
+	}
+	pci_free_irq_vectors(pdev);
 
 err_remove_group:
 	sysfs_remove_group(&t7xx_dev->pdev->dev.kobj,

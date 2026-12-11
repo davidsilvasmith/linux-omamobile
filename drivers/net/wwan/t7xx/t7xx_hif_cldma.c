@@ -16,6 +16,7 @@
  *  Eliot Lee <eliot.lee@intel.com>
  */
 
+#include <linux/bitfield.h>
 #include <linux/bits.h>
 #include <linux/bitops.h>
 #include <linux/delay.h>
@@ -372,8 +373,16 @@ static void t7xx_cldma_ring_free(struct cldma_ctrl *md_ctrl,
 
 	list_for_each_entry_safe(req_cur, req_next, &ring->gpd_ring, entry) {
 		if (req_cur->mapped_buff && req_cur->skb) {
+			/* TX buffers are mapped with skb->len, which is mirrored in
+			 * the GPD; only RX buffers are mapped with the ring pkt_size.
+			 */
+			unsigned int unmap_len = ring->pkt_size;
+
+			if (tx_rx == DMA_TO_DEVICE && req_cur->gpd)
+				unmap_len = le16_to_cpu(req_cur->gpd->data_buff_len);
+
 			dma_unmap_single(md_ctrl->dev, req_cur->mapped_buff,
-					 ring->pkt_size, tx_rx);
+					 unmap_len, tx_rx);
 			req_cur->mapped_buff = 0;
 		}
 
@@ -554,7 +563,9 @@ static void t7xx_cldma_irq_work_cb(struct cldma_ctrl *md_ctrl)
 	l2_tx_int = ioread32(hw_info->ap_pdn_base + REG_CLDMA_L2TISAR0);
 	l2_rx_int = ioread32(hw_info->ap_pdn_base + REG_CLDMA_L2RISAR0);
 	l2_tx_int_msk = ioread32(hw_info->ap_pdn_base + REG_CLDMA_L2TIMR0);
-	l2_rx_int_msk = ioread32(hw_info->ap_ao_base + REG_CLDMA_L2RIMR0);
+	l2_rx_int_msk = ioread32(hw_info->ap_ao_base +
+				 (hw_info->is_m9xx ? REG_CLDMA_M9XX_L2RIMR0 :
+						     REG_CLDMA_L2RIMR0));
 	l2_tx_int &= ~l2_tx_int_msk;
 	l2_rx_int &= ~l2_rx_int_msk;
 
@@ -620,6 +631,29 @@ static bool t7xx_cldma_qs_are_active(struct cldma_ctrl *md_ctrl)
 	return tx_active || rx_active;
 }
 
+static u32 t7xx_cldma_dev_stage(struct cldma_ctrl *md_ctrl)
+{
+	struct t7xx_pci_dev *t7xx_dev = md_ctrl->t7xx_dev;
+
+	return FIELD_GET(MISC_STAGE_MASK,
+			 ioread32(IREG_BASE(t7xx_dev) + T7XX_PCIE_MISC_DEV_STATUS));
+}
+
+/* On a900a, CLDMA1 (CLDMA_ID_MD) is only powered once the modem reaches the
+ * Linux stage; poking its registers earlier raises PCIe AER Unsupported
+ * Request. Report whether its registers may be touched.
+ */
+static bool t7xx_cldma_hw_accessible(struct cldma_ctrl *md_ctrl)
+{
+	if (!md_ctrl->hw_info.is_m9xx || md_ctrl->hif_id != CLDMA_ID_MD)
+		return true;
+
+	if (!pci_device_is_present(md_ctrl->t7xx_dev->pdev))
+		return false;
+
+	return t7xx_cldma_dev_stage(md_ctrl) == T7XX_DEV_STAGE_LINUX;
+}
+
 /**
  * t7xx_cldma_stop() - Stop CLDMA.
  * @md_ctrl: CLDMA context structure.
@@ -636,6 +670,13 @@ int t7xx_cldma_stop(struct cldma_ctrl *md_ctrl)
 	struct t7xx_cldma_hw *hw_info = &md_ctrl->hw_info;
 	bool active;
 	int i, ret;
+
+	if (!t7xx_cldma_hw_accessible(md_ctrl)) {
+		md_ctrl->rxq_active = 0;
+		md_ctrl->txq_active = 0;
+		md_ctrl->txq_started = 0;
+		return 0;
+	}
 
 	md_ctrl->rxq_active = 0;
 	t7xx_cldma_hw_stop_all_qs(hw_info, MTK_RX);
@@ -664,7 +705,7 @@ int t7xx_cldma_stop(struct cldma_ctrl *md_ctrl)
 	return ret;
 }
 
-static void t7xx_cldma_late_release(struct cldma_ctrl *md_ctrl)
+void t7xx_cldma_late_release(struct cldma_ctrl *md_ctrl)
 {
 	int i;
 
@@ -1277,7 +1318,8 @@ void t7xx_cldma_hif_hw_init(struct cldma_ctrl *md_ctrl)
 	struct t7xx_cldma_hw *hw_info = &md_ctrl->hw_info;
 	unsigned long flags;
 
-	if (hw_info->is_m9xx)
+	/* BROM owns CLDMA0; infracfg_ao is not reachable over PCIe until LK/Linux */
+	if (hw_info->is_m9xx && t7xx_cldma_dev_stage(md_ctrl) > T7XX_DEV_STAGE_BROM_POST)
 		t7xx_cldma_hw_reset_m9xx(hw_info);
 
 	spin_lock_irqsave(&md_ctrl->cldma_lock, flags);
@@ -1385,11 +1427,11 @@ err_workqueue:
 	return -ENOMEM;
 }
 
-void t7xx_cldma_switch_cfg(struct cldma_ctrl *md_ctrl, enum cldma_cfg cfg_id)
+int t7xx_cldma_switch_cfg(struct cldma_ctrl *md_ctrl, enum cldma_cfg cfg_id)
 {
 	t7xx_cldma_late_release(md_ctrl);
 	t7xx_cldma_adjust_config(md_ctrl, cfg_id);
-	t7xx_cldma_late_init(md_ctrl);
+	return t7xx_cldma_late_init(md_ctrl);
 }
 
 void t7xx_cldma_exit(struct cldma_ctrl *md_ctrl)
