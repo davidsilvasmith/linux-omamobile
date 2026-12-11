@@ -250,6 +250,10 @@ static ssize_t a900a_stage4_store(struct device *dev,
 	if (!sysfs_streq(buf, "load") && !sysfs_streq(buf, "1"))
 		return -EINVAL;
 
+	/* The probe-time start may still be downloading; do not queue a second one */
+	if (t7xx_dev->a900a_fw && t7xx_dev->a900a_fw->state == A900A_FW_LOADING)
+		return -EBUSY;
+
 	ret = t7xx_fsm_append_cmd(t7xx_dev->md->fsm_ctl, FSM_CMD_START, 0);
 	return ret ? ret : count;
 }
