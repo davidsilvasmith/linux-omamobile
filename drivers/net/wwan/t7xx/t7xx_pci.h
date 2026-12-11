@@ -17,6 +17,7 @@
 #ifndef __T7XX_PCI_H__
 #define __T7XX_PCI_H__
 
+#include <linux/atomic.h>
 #include <linux/completion.h>
 #include <linux/irqreturn.h>
 #include <linux/mutex.h>
@@ -26,12 +27,20 @@
 
 #include "t7xx_reg.h"
 
+struct t7xx_chip_cfg {
+	bool is_a900a;
+	u32 reg_atr_table;
+	u32 mhccif_rc_dev_base;
+	u32 istat_hst_ctrl_reg;
+};
+
 /* struct t7xx_addr_base - holds base addresses
  * @pcie_mac_ireg_base: PCIe MAC register base
  * @pcie_ext_reg_base: used to calculate base addresses for CLDMA, DPMA and MHCCIF registers
  * @pcie_dev_reg_trsl_addr: used to calculate the register base address
  * @infracfg_ao_base: base address used in CLDMA reset operations
  * @mhccif_rc_base: host view of MHCCIF rc base addr
+ * @bar4_base: host view of BAR4 (A900A BROM/PL/ATF SRAM/DRAM windows)
  */
 struct t7xx_addr_base {
 	void __iomem		*pcie_mac_ireg_base;
@@ -39,6 +48,7 @@ struct t7xx_addr_base {
 	u32			pcie_dev_reg_trsl_addr;
 	void __iomem		*infracfg_ao_base;
 	void __iomem		*mhccif_rc_base;
+	void __iomem		*bar4_base;
 };
 
 typedef irqreturn_t (*t7xx_intr_callback)(int irq, void *param);
@@ -76,11 +86,13 @@ struct t7xx_pci_dev {
 	t7xx_intr_callback	intr_thread[EXT_INT_NUM];
 	void			*callback_param[EXT_INT_NUM];
 	struct pci_dev		*pdev;
+	const struct t7xx_chip_cfg *chip;
 	struct t7xx_addr_base	base_addr;
 	struct t7xx_modem	*md;
 	struct t7xx_ccmni_ctrl	*ccmni_ctlb;
 	bool			rgu_pci_irq_en;
 	struct completion	init_done;
+	atomic_t		aer_errors;
 
 	/* Low Power Items */
 	struct list_head	md_pm_entities;
