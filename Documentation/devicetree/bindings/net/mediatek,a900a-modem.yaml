@@ -30,6 +30,10 @@ properties:
     maxItems: 1
     description: GPIO resetting the modem PMIC.
 
+  mif-on-gpios:
+    maxItems: 1
+    description: GPIO enabling the AP-to-CP modem interface (MIF_ON).
+
   reboot-int-b-gpios:
     maxItems: 1
     description: Modem reboot interrupt GPIO.
