@@ -126,6 +126,53 @@ static int t7xx_pcie_mac_atr_cfg(struct t7xx_pci_dev *t7xx_dev, struct t7xx_atr_
 	return 0;
 }
 
+static void t7xx_pcie_mac_a900a_bar4_atr(struct t7xx_pci_dev *t7xx_dev)
+{
+	struct pci_dev *pdev = t7xx_dev->pdev;
+	struct t7xx_atr_config cfg;
+	pci_bus_addr_t bar4_bus;
+	u32 dev_sts;
+
+	if (pci_resource_len(pdev, 4) < M9XX_BAR4_MIN_SIZE)
+		return;
+
+	bar4_bus = pci_bus_address(pdev, 4);
+	dev_sts = ioread32(IREG_BASE(t7xx_dev) + T7XX_PCIE_MISC_DEV_STATUS);
+
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.port = ATR_SRC_PCI_WIN1;
+	cfg.trsl_id = T7XX_PCIE_REG_TRSL_PORT;
+
+	/* Table 1: BROM SRAM */
+	cfg.src_addr = bar4_bus + M9XX_BAR4_BROM_SRAM_OFF;
+	cfg.trsl_addr = M9XX_BROM_SRAM_DEV_ADDR;
+	cfg.size = M9XX_BAR4_BROM_SRAM_SIZE;
+	cfg.table = 1;
+	t7xx_pcie_mac_atr_cfg(t7xx_dev, &cfg);
+
+	/* Table 2: PL SRAM */
+	cfg.src_addr = bar4_bus + M9XX_BAR4_PL_SRAM_OFF;
+	cfg.trsl_addr = M9XX_PL_SRAM_DEV_ADDR;
+	cfg.size = M9XX_BAR4_PL_SRAM_SIZE;
+	cfg.table = 2;
+	t7xx_pcie_mac_atr_cfg(t7xx_dev, &cfg);
+
+	/* Table 3: PL DRAM */
+	cfg.src_addr = bar4_bus + M9XX_BAR4_PL_DRAM_OFF;
+	cfg.trsl_addr = M9XX_PL_DRAM_DEV_ADDR;
+	cfg.size = M9XX_BAR4_PL_DRAM_SIZE;
+	cfg.table = 3;
+	t7xx_pcie_mac_atr_cfg(t7xx_dev, &cfg);
+
+	/* Table 4: ATF DRAM */
+	cfg.src_addr = bar4_bus + M9XX_BAR4_ATF_DRAM_OFF;
+	cfg.trsl_addr = (dev_sts & M9XX_DEV_STATUS_ATF_HI) ?
+			M9XX_ATF_DRAM_DEV_ADDR_HI : M9XX_ATF_DRAM_DEV_ADDR_LO;
+	cfg.size = M9XX_BAR4_ATF_DRAM_SIZE;
+	cfg.table = 4;
+	t7xx_pcie_mac_atr_cfg(t7xx_dev, &cfg);
+}
+
 /**
  * t7xx_pcie_mac_atr_init() - Initialize address translation.
  * @t7xx_dev: MTK device.
@@ -134,6 +181,8 @@ static int t7xx_pcie_mac_atr_cfg(struct t7xx_pci_dev *t7xx_dev, struct t7xx_atr_
  */
 void t7xx_pcie_mac_atr_init(struct t7xx_pci_dev *t7xx_dev)
 {
+	bool is_a900a = t7xx_dev->chip && t7xx_dev->chip->is_a900a;
+	enum t7xx_atr_src_port dma_end;
 	struct t7xx_atr_config cfg;
 	u32 i;
 
@@ -142,20 +191,29 @@ void t7xx_pcie_mac_atr_init(struct t7xx_pci_dev *t7xx_dev)
 		t7xx_pcie_mac_atr_tables_dis(IREG_BASE(t7xx_dev), i);
 
 	memset(&cfg, 0, sizeof(cfg));
-	/* Config ATR for RC to access device's register */
-	cfg.src_addr = pci_resource_start(t7xx_dev->pdev, T7XX_PCIE_REG_BAR);
+	/*
+	 * Config ATR for RC to access device's register using the PCIe bus
+	 * address seen on the wire (which may differ from CPU phys under
+	 * non-1:1 host bridge ranges).
+	 */
+	cfg.src_addr = pci_bus_address(t7xx_dev->pdev, T7XX_PCIE_REG_BAR);
 	cfg.size = T7XX_PCIE_REG_SIZE_CHIP;
 	cfg.trsl_addr = T7XX_PCIE_REG_TRSL_ADDR_CHIP;
 	cfg.port = T7XX_PCIE_REG_PORT;
-	cfg.table = T7XX_PCIE_REG_TABLE_NUM;
+	cfg.table = t7xx_dev->chip ? t7xx_dev->chip->reg_atr_table :
+				     T7XX_PCIE_REG_TABLE_NUM;
 	cfg.trsl_id = T7XX_PCIE_REG_TRSL_PORT;
 	t7xx_pcie_mac_atr_tables_dis(IREG_BASE(t7xx_dev), cfg.port);
 	t7xx_pcie_mac_atr_cfg(t7xx_dev, &cfg);
 
 	t7xx_dev->base_addr.pcie_dev_reg_trsl_addr = T7XX_PCIE_REG_TRSL_ADDR_CHIP;
 
+	if (is_a900a)
+		t7xx_pcie_mac_a900a_bar4_atr(t7xx_dev);
+
 	/* Config ATR for EP to access RC's memory */
-	for (i = T7XX_PCIE_DEV_DMA_PORT_START; i <= T7XX_PCIE_DEV_DMA_PORT_END; i++) {
+	dma_end = is_a900a ? ATR_SRC_AXIS_3 : T7XX_PCIE_DEV_DMA_PORT_END;
+	for (i = T7XX_PCIE_DEV_DMA_PORT_START; i <= dma_end; i++) {
 		cfg.src_addr = T7XX_PCIE_DEV_DMA_SRC_ADDR;
 		cfg.size = T7XX_PCIE_DEV_DMA_SIZE;
 		cfg.trsl_addr = T7XX_PCIE_DEV_DMA_TRSL_ADDR;
@@ -177,16 +235,18 @@ void t7xx_pcie_mac_atr_init(struct t7xx_pci_dev *t7xx_dev)
  */
 static void t7xx_pcie_mac_enable_disable_int(struct t7xx_pci_dev *t7xx_dev, bool enable)
 {
+	u32 reg = t7xx_dev->chip ? t7xx_dev->chip->istat_hst_ctrl_reg :
+				   ISTAT_HST_CTRL;
 	u32 value;
 
-	value = ioread32(IREG_BASE(t7xx_dev) + ISTAT_HST_CTRL);
+	value = ioread32(IREG_BASE(t7xx_dev) + reg);
 
 	if (enable)
 		value &= ~ISTAT_HST_CTRL_DIS;
 	else
 		value |= ISTAT_HST_CTRL_DIS;
 
-	iowrite32(value, IREG_BASE(t7xx_dev) + ISTAT_HST_CTRL);
+	iowrite32(value, IREG_BASE(t7xx_dev) + reg);
 }
 
 void t7xx_pcie_mac_interrupts_en(struct t7xx_pci_dev *t7xx_dev)

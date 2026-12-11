@@ -16,6 +16,7 @@
  *  Moises Veleta <moises.veleta@intel.com>
  */
 
+#include <linux/aer.h>
 #include <linux/atomic.h>
 #include <linux/bits.h>
 #include <linux/completion.h>
@@ -24,6 +25,7 @@
 #include <linux/gfp.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/io-64-nonatomic-lo-hi.h>
 #include <linux/iopoll.h>
 #include <linux/jiffies.h>
 #include <linux/list.h>
@@ -166,9 +168,45 @@ static ssize_t t7xx_debug_ports_show(struct device *dev,
 
 static DEVICE_ATTR_RW(t7xx_debug_ports);
 
+static ssize_t a900a_stage3_show(struct device *dev,
+				 struct device_attribute *attr,
+				 char *buf)
+{
+	struct pci_dev *pdev = to_pci_dev(dev);
+	struct t7xx_pci_dev *t7xx_dev = pci_get_drvdata(pdev);
+	u32 atr_off, dev_sts, res_sts, mhccif_sts, mhccif_mask;
+	u64 atr_src, atr_trsl;
+
+	if (!t7xx_dev)
+		return -ENODEV;
+
+	if (!t7xx_dev->chip || !t7xx_dev->chip->is_a900a)
+		return sysfs_emit(buf, "unsupported\n");
+
+	atr_off = ATR_TABLE_OFFSET * t7xx_dev->chip->reg_atr_table;
+	atr_src = ioread64_lo_hi(IREG_BASE(t7xx_dev) +
+				 ATR_PCIE_WIN0_T0_ATR_PARAM_SRC_ADDR + atr_off);
+	atr_trsl = ioread64_lo_hi(IREG_BASE(t7xx_dev) +
+				  ATR_PCIE_WIN0_T0_TRSL_ADDR + atr_off);
+	dev_sts = ioread32(IREG_BASE(t7xx_dev) + T7XX_PCIE_MISC_DEV_STATUS);
+	res_sts = ioread32(IREG_BASE(t7xx_dev) + T7XX_PCIE_RESOURCE_STATUS);
+	mhccif_sts = t7xx_mhccif_read_sw_int_sts(t7xx_dev);
+	mhccif_mask = t7xx_mhccif_mask_get(t7xx_dev);
+
+	return sysfs_emit(buf,
+			"bus_bar2=0x%llx atr_src=0x%llx atr_trsl=0x%llx dev_sts=0x%08x stage=%u res_sts=0x%08x mhccif_sts=0x%08x mhccif_mask=0x%08x aer=%d\n",
+			(u64)pci_bus_address(pdev, 2), atr_src, atr_trsl,
+			dev_sts, (u32)FIELD_GET(MISC_STAGE_MASK, dev_sts),
+			res_sts, mhccif_sts, mhccif_mask,
+			atomic_read(&t7xx_dev->aer_errors));
+}
+
+static DEVICE_ATTR_RO(a900a_stage3);
+
 static struct attribute *t7xx_attr[] = {
 	&dev_attr_t7xx_mode.attr,
 	&dev_attr_t7xx_debug_ports.attr,
+	&dev_attr_a900a_stage3.attr,
 	NULL
 };
 
@@ -412,6 +450,9 @@ static int __t7xx_pci_pm_suspend(struct pci_dev *pdev)
 	int ret;
 
 	t7xx_dev = pci_get_drvdata(pdev);
+	if (!t7xx_dev->md)
+		return -EBUSY;
+
 	if (atomic_read(&t7xx_dev->md_pm_state) <= MTK_PM_INIT ||
 	    READ_ONCE(t7xx_dev->mode) != T7XX_READY) {
 		dev_err(&pdev->dev, "[PM] Exiting suspend, modem in invalid state\n");
@@ -577,6 +618,9 @@ static int __t7xx_pci_pm_resume(struct pci_dev *pdev, bool state_check)
 	int ret = 0;
 
 	t7xx_dev = pci_get_drvdata(pdev);
+	if (!t7xx_dev->md)
+		return 0;
+
 	if (atomic_read(&t7xx_dev->md_pm_state) <= MTK_PM_INIT) {
 		iowrite32(T7XX_L1_BIT(0), IREG_BASE(t7xx_dev) + ENABLE_ASPM_LOWPWR);
 		return 0;
@@ -688,6 +732,14 @@ static int t7xx_pci_pm_resume_noirq(struct device *dev)
 
 static void t7xx_pci_shutdown(struct pci_dev *pdev)
 {
+	struct t7xx_pci_dev *t7xx_dev = pci_get_drvdata(pdev);
+
+	if (!t7xx_dev || !t7xx_dev->md) {
+		if (t7xx_dev)
+			t7xx_pcie_mac_interrupts_dis(t7xx_dev);
+		return;
+	}
+
 	__t7xx_pci_pm_suspend(pdev);
 }
 
@@ -697,6 +749,9 @@ static int t7xx_pci_pm_prepare(struct device *dev)
 	struct t7xx_pci_dev *t7xx_dev;
 
 	t7xx_dev = pci_get_drvdata(pdev);
+	if (!t7xx_dev->md)
+		return -EBUSY;
+
 	if (!wait_for_completion_timeout(&t7xx_dev->init_done, T7XX_INIT_TIMEOUT * HZ)) {
 		dev_warn(dev, "Not ready for system sleep.\n");
 		return -ETIMEDOUT;
@@ -834,6 +889,112 @@ static void t7xx_pci_infracfg_ao_calc(struct t7xx_pci_dev *t7xx_dev)
 					      t7xx_dev->base_addr.pcie_dev_reg_trsl_addr;
 }
 
+static const struct t7xx_chip_cfg t7xx_chip_t700 = {
+	.is_a900a = false,
+	.reg_atr_table = 0,
+	.mhccif_rc_dev_base = MHCCIF_RC_DEV_BASE,
+	.istat_hst_ctrl_reg = ISTAT_HST_CTRL,
+};
+
+static const struct t7xx_chip_cfg t7xx_chip_a900a = {
+	.is_a900a = true,
+	.reg_atr_table = M9XX_ATR_REG_TABLE_NUM,
+	.mhccif_rc_dev_base = MHCCIF_RC_DEV_BASE_M9XX,
+	.istat_hst_ctrl_reg = ISTAT_HST_CTRL_M9XX,
+};
+
+static int t7xx_a900a_stage3_probe(struct t7xx_pci_dev *t7xx_dev)
+{
+	struct pci_dev *pdev = t7xx_dev->pdev;
+	u32 atr_off, dev_sts, res_sts, pm_sts, mhccif_sts, mhccif_mask;
+	u64 atr_src, atr_trsl;
+	void __iomem *iomem;
+
+	if (pci_resource_len(pdev, 4) > 0) {
+		iomem = pcim_iomap_region(pdev, 4, DRIVER_NAME);
+		if (!IS_ERR(iomem))
+			t7xx_dev->base_addr.bar4_base = iomem;
+		else
+			dev_warn(&pdev->dev,
+				 "a900a BAR4 iomap skipped: %ld\n",
+				 PTR_ERR(iomem));
+	}
+
+	atr_off = ATR_TABLE_OFFSET * t7xx_dev->chip->reg_atr_table;
+	atr_src = ioread64_lo_hi(IREG_BASE(t7xx_dev) +
+				 ATR_PCIE_WIN0_T0_ATR_PARAM_SRC_ADDR + atr_off);
+	atr_trsl = ioread64_lo_hi(IREG_BASE(t7xx_dev) +
+				  ATR_PCIE_WIN0_T0_TRSL_ADDR + atr_off);
+	dev_sts = ioread32(IREG_BASE(t7xx_dev) + T7XX_PCIE_MISC_DEV_STATUS);
+	res_sts = ioread32(IREG_BASE(t7xx_dev) + T7XX_PCIE_RESOURCE_STATUS);
+	pm_sts = ioread32(IREG_BASE(t7xx_dev) + T7XX_PCIE_PM_RESUME_STATE);
+	mhccif_sts = t7xx_mhccif_read_sw_int_sts(t7xx_dev);
+	mhccif_mask = t7xx_mhccif_mask_get(t7xx_dev);
+
+	dev_info(&pdev->dev,
+		 "a900a stage3 probe: bus_bar2=0x%llx atr_win0_t1=0x%llx->0x%llx dev_sts=0x%08x(stage=%u) pm=0x%08x res=0x%08x mhccif_sts=0x%08x mask=0x%08x aer=%d\n",
+		 (u64)pci_bus_address(pdev, 2), atr_src, atr_trsl, dev_sts,
+		 (u32)FIELD_GET(MISC_STAGE_MASK, dev_sts), pm_sts, res_sts,
+		 mhccif_sts, mhccif_mask, atomic_read(&t7xx_dev->aer_errors));
+
+	return 0;
+}
+
+static pci_ers_result_t t7xx_pci_error_detected(struct pci_dev *pdev,
+						pci_channel_state_t state)
+{
+	struct t7xx_pci_dev *t7xx_dev = pci_get_drvdata(pdev);
+
+	if (t7xx_dev) {
+		atomic_inc(&t7xx_dev->aer_errors);
+		if (t7xx_dev->md)
+			t7xx_pci_pm_exp_detected(t7xx_dev);
+	}
+
+	dev_warn(&pdev->dev, "PCIe AER error detected (state=%d)\n", state);
+
+	if (state == pci_channel_io_perm_failure)
+		return PCI_ERS_RESULT_DISCONNECT;
+
+	pci_aer_clear_nonfatal_status(pdev);
+
+	if (state == pci_channel_io_frozen)
+		return PCI_ERS_RESULT_NEED_RESET;
+
+	return PCI_ERS_RESULT_RECOVERED;
+}
+
+static pci_ers_result_t t7xx_pci_slot_reset(struct pci_dev *pdev)
+{
+	struct t7xx_pci_dev *t7xx_dev = pci_get_drvdata(pdev);
+
+	if (pci_enable_device(pdev)) {
+		dev_err(&pdev->dev, "Cannot re-enable PCI device after reset\n");
+		return PCI_ERS_RESULT_DISCONNECT;
+	}
+
+	pci_set_master(pdev);
+	if (t7xx_dev)
+		t7xx_pcie_mac_atr_init(t7xx_dev);
+
+	return PCI_ERS_RESULT_RECOVERED;
+}
+
+static void t7xx_pci_error_resume(struct pci_dev *pdev)
+{
+	struct t7xx_pci_dev *t7xx_dev = pci_get_drvdata(pdev);
+
+	pci_aer_clear_nonfatal_status(pdev);
+	if (t7xx_dev && t7xx_dev->chip && t7xx_dev->chip->is_a900a)
+		t7xx_pcie_mac_set_int(t7xx_dev, MHCCIF_INT);
+}
+
+static const struct pci_error_handlers t7xx_pci_err_handler = {
+	.error_detected = t7xx_pci_error_detected,
+	.slot_reset = t7xx_pci_slot_reset,
+	.resume = t7xx_pci_error_resume,
+};
+
 static int t7xx_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 {
 	struct t7xx_pci_dev *t7xx_dev;
@@ -846,6 +1007,10 @@ static int t7xx_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 
 	pci_set_drvdata(pdev, t7xx_dev);
 	t7xx_dev->pdev = pdev;
+	t7xx_dev->chip = id->driver_data ?
+			 (const struct t7xx_chip_cfg *)id->driver_data :
+			 &t7xx_chip_t700;
+	atomic_set(&t7xx_dev->aer_errors, 0);
 
 	ret = pcim_enable_device(pdev);
 	if (ret)
@@ -889,9 +1054,15 @@ static int t7xx_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	t7xx_pci_infracfg_ao_calc(t7xx_dev);
 	t7xx_mhccif_init(t7xx_dev);
 
-	ret = t7xx_md_init(t7xx_dev);
-	if (ret)
-		return ret;
+	if (t7xx_dev->chip->is_a900a) {
+		ret = t7xx_a900a_stage3_probe(t7xx_dev);
+		if (ret)
+			return ret;
+	} else {
+		ret = t7xx_md_init(t7xx_dev);
+		if (ret)
+			return ret;
+	}
 
 	t7xx_pcie_mac_interrupts_dis(t7xx_dev);
 
@@ -904,7 +1075,6 @@ static int t7xx_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	if (ret)
 		goto err_remove_group;
 
-
 	t7xx_pcie_mac_set_int(t7xx_dev, MHCCIF_INT);
 	t7xx_pcie_mac_interrupts_en(t7xx_dev);
 
@@ -915,7 +1085,8 @@ err_remove_group:
 			   &t7xx_attribute_group);
 
 err_md_exit:
-	t7xx_md_exit(t7xx_dev);
+	if (t7xx_dev->md)
+		t7xx_md_exit(t7xx_dev);
 	return ret;
 }
 
@@ -928,7 +1099,8 @@ static void t7xx_pci_remove(struct pci_dev *pdev)
 
 	sysfs_remove_group(&t7xx_dev->pdev->dev.kobj,
 			   &t7xx_attribute_group);
-	t7xx_md_exit(t7xx_dev);
+	if (t7xx_dev->md)
+		t7xx_md_exit(t7xx_dev);
 
 	for (i = 0; i < EXT_INT_NUM; i++) {
 		if (!t7xx_dev->intr_handler[i])
@@ -941,10 +1113,14 @@ static void t7xx_pci_remove(struct pci_dev *pdev)
 }
 
 static const struct pci_device_id t7xx_pci_table[] = {
-	{ PCI_DEVICE(PCI_VENDOR_ID_MEDIATEK, 0x4d75) },
-	{ PCI_DEVICE(PCI_VENDOR_ID_MEDIATEK, 0x0900) }, /* MediaTek A900A */
-	{ PCI_DEVICE(0x03f0, 0x09c8) }, // HP DRMR-H01
-	{ PCI_DEVICE(0x14c0, 0x4d75) }, // Dell DW5933e
+	{ PCI_DEVICE(PCI_VENDOR_ID_MEDIATEK, 0x4d75),
+	  .driver_data = (kernel_ulong_t)&t7xx_chip_t700 },
+	{ PCI_DEVICE(PCI_VENDOR_ID_MEDIATEK, 0x0900),
+	  .driver_data = (kernel_ulong_t)&t7xx_chip_a900a }, /* MediaTek A900A */
+	{ PCI_DEVICE(0x03f0, 0x09c8),
+	  .driver_data = (kernel_ulong_t)&t7xx_chip_t700 }, /* HP DRMR-H01 */
+	{ PCI_DEVICE(0x14c0, 0x4d75),
+	  .driver_data = (kernel_ulong_t)&t7xx_chip_t700 }, /* Dell DW5933e */
 	{ }
 };
 MODULE_DEVICE_TABLE(pci, t7xx_pci_table);
@@ -955,6 +1131,7 @@ static struct pci_driver t7xx_pci_driver = {
 	.probe = t7xx_pci_probe,
 	.remove = t7xx_pci_remove,
 	.driver.pm = &t7xx_pci_pm_ops,
+	.err_handler = &t7xx_pci_err_handler,
 	.shutdown = t7xx_pci_shutdown,
 };
 
