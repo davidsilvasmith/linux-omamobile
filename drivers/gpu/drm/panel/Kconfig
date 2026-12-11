@@ -237,6 +237,20 @@ config DRM_PANEL_GOOGLE_TG4C
 	  bootloader left running, switches it between 60 and 120 Hz, puts it
 	  to sleep and exposes its brightness as a backlight.
 
+config DRM_PANEL_GS_PKCGDA
+	tristate "Google Pixel 11 Pro and Pro XL DSI panels"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_HELPER
+	select DRM_DISPLAY_DSC_HELPER
+	help
+	  Say Y or M here to support the command-mode AMOLED panels of the
+	  Google Pixel 11 Pro (CGYDA, 1280x2856) and Pixel 11 Pro XL (PKKDA,
+	  1344x2992).
+	  To compile this driver as a module, choose M here: the module will
+	  be called panel-gs-pkcgda.
+
 config DRM_PANEL_LVDS
 	tristate "Generic LVDS panel driver"
 	depends on OF
