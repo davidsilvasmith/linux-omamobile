@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/panel/google,gs-pkcgda.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Google Pixel 11 Pro and Pixel 11 Pro XL AMOLED DSI panels
+
+maintainers:
+  - Peter Griffin <peter.griffin@linaro.org>
+
+description:
+  The command-mode AMOLED panels of the Google Pixel 11 Pro (CGYDA, 1280x2856)
+  and Pixel 11 Pro XL (PKKDA, 1344x2992). They take DSC 1.2 compressed pixel
+  data over four MIPI DSI lanes and run at 30, 60 or 120 Hz.
+
+allOf:
+  - $ref: panel-common.yaml#
+
+properties:
+  compatible:
+    enum:
+      - google,gs-cgyda
+      - google,gs-pkkda
+
+  reg:
+    maxItems: 1
+
+  vci-supply:
+    description: Analog panel supply.
+
+  vddi-supply:
+    description: I/O interface supply.
+
+  vddd-supply:
+    description: Digital core supply.
+
+  reset-gpios: true
+
+  err-fg-gpios:
+    maxItems: 1
+    description: Panel error flag.
+
+  tout-gpios:
+    maxItems: 1
+    description: Panel TOUT signal.
+
+  pmic-irq-gpios:
+    maxItems: 1
+    description: Interrupt of the panel power supply chip.
+
+required:
+  - compatible
+  - reg
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    dsi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        panel@0 {
+            compatible = "google,gs-pkkda";
+            reg = <0>;
+            reset-gpios = <&gpio 11 GPIO_ACTIVE_LOW>;
+            vci-supply = <&vci>;
+            vddi-supply = <&vddi>;
+            vddd-supply = <&vddd>;
+        };
+    };
