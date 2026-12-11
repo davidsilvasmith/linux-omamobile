@@ -75,6 +75,14 @@ properties:
     $ref: /schemas/types.yaml#/definitions/phandle
     description: Phandle to the shared PCIe subsystem general syscon.
 
+  eq-presets-8gts:
+    $ref: /schemas/types.yaml#/definitions/uint16-array
+    description: Per-lane 8.0 GT/s PCIe equalization presets.
+
+  eq-presets-16gts:
+    $ref: /schemas/types.yaml#/definitions/uint8-array
+    description: Per-lane 16.0 GT/s PCIe equalization presets.
+
   legacy-interrupt-controller:
     type: object
     additionalProperties: false
