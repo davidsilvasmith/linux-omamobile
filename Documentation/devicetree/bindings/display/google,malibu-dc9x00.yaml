@@ -18,16 +18,61 @@ properties:
     const: google,malibu-dc9x00
 
   reg:
-    maxItems: 1
+    minItems: 1
+    items:
+      - description: DPU FE/BE register block.
+      - description: DPU GPCSR register block.
+
+  reg-names:
+    minItems: 1
+    items:
+      - const: dpu-fe-be
+      - const: dpu-gpcsr
 
   interrupts:
-    maxItems: 1
+    minItems: 1
+    maxItems: 3
 
   interrupt-names:
-    const: frame-start
+    minItems: 1
+    items:
+      - const: frame-start
+      - const: frame-done
+      - const: underrun
 
   power-domains:
+    minItems: 1
+    maxItems: 4
+
+  iommus:
+    minItems: 1
+    maxItems: 32
+
+  clocks:
+    minItems: 2
+    items:
+      - description: Display back-end clock.
+      - description: Display front-end 0 clock.
+      - description: Display front-end 1 clock.
+      - description: DPU channel clock.
+
+  clock-names:
+    minItems: 2
+    items:
+      - const: be
+      - const: fe0
+      - const: fe1
+      - const: chnl
+
+  memory-region:
     maxItems: 1
+
+  memory-region-names:
+    const: boot-framebuffer
+
+  port:
+    $ref: /schemas/graph.yaml#/properties/port
+    description: Output port connected to the MIPI DSI2 host bridge.
 
 required:
   - compatible
