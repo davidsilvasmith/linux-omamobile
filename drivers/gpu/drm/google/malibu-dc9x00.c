@@ -779,6 +779,8 @@ static void dc9x00_cold_enable_display(struct malibu_dc9x00 *dc,
 		       dc->regs + DC9X00_DISP0_PRE_PAT_BAR_W);
 		dc9x00_set_disp0_shadow(dc, true);
 	} else {
+		writel(0, dc->regs + DC9X00_DISP0_PRE_PAT_CTRL);
+		writel(0, dc->regs + DC9X00_DISP0_PAT_EN);
 		writel(DC9X00_FE_INTR_EN_ALL, dc->regs + DC9X00_FE_INTR_EN0);
 	}
 
@@ -1088,7 +1090,7 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 	}
 
 	if (dc->cold_init && !dc->output_started) {
-		u32 bld0, off, sz_packed;
+		u32 off, sz_packed;
 
 		dc9x00_set_disp0_shadow(dc, false);
 		sz_packed = (dc->height << 16) | dc->width;
@@ -1116,7 +1118,13 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 		writel(dc->height, dc->regs + DC9X00_BE_BLD0_H);
 		writel(dc->width, dc->regs + DC9X00_DISP0_BLD_W);
 		writel(dc->height, dc->regs + DC9X00_DISP0_BLD_H);
-		bld0 = readl(dc->regs + DC9X00_BE_LAYER0_CFG0);
+	} else if (dc->cold_init) {
+		dc9x00_set_disp0_shadow(dc, false);
+	}
+
+	if (dc->cold_init) {
+		u32 bld0 = readl(dc->regs + DC9X00_BE_LAYER0_CFG0);
+
 		if (!fb->format->has_alpha ||
 		    new->pixel_blend_mode == DRM_MODE_BLEND_PIXEL_NONE) {
 			writel(bld0 & ~DC9X00_BE_LAYER0_CFG0_BLEND_EN,
@@ -1130,8 +1138,6 @@ static void dc9x00_plane_atomic_update(struct drm_plane *plane,
 			writel(0x3ffU, dc->regs + DC9X00_BE_LAYER0_CFG3);
 			writel(0x3ffU, dc->regs + DC9X00_BE_LAYER0_CFG4);
 		}
-	} else if (dc->cold_init) {
-		dc9x00_set_disp0_shadow(dc, false);
 	}
 
 	/* Stock plane_fe0_info[0]+0x6d sets 127 (0x7f) outstanding RDMA reqs. */
@@ -1536,9 +1542,9 @@ static int dc9x00_kms_init(struct malibu_dc9x00 *dc)
 	if (ret)
 		return ret;
 
-	drm->mode_config.min_width = dc->width;
+	drm->mode_config.min_width = 1;
 	drm->mode_config.max_width = dc->width;
-	drm->mode_config.min_height = dc->height;
+	drm->mode_config.min_height = 1;
 	drm->mode_config.max_height = dc->height;
 	drm->mode_config.preferred_depth = 24;
 	drm->mode_config.funcs = &dc9x00_mode_config_funcs;
