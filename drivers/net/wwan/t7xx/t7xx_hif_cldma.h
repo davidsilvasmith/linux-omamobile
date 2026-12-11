@@ -62,6 +62,7 @@ struct cldma_gpd {
 enum cldma_cfg {
 	CLDMA_SHARED_Q_CFG,
 	CLDMA_DEDICATED_Q_CFG,
+	CLDMA_BROM_FW_CFG,
 };
 
 struct cldma_request {
@@ -129,5 +130,7 @@ void t7xx_cldma_reset(struct cldma_ctrl *md_ctrl);
 int t7xx_cldma_send_skb(struct cldma_ctrl *md_ctrl, int qno, struct sk_buff *skb);
 void t7xx_cldma_stop_all_qs(struct cldma_ctrl *md_ctrl, enum mtk_txrx tx_rx);
 void t7xx_cldma_clear_all_qs(struct cldma_ctrl *md_ctrl, enum mtk_txrx tx_rx);
+void t7xx_cldma_set_raw_rx(struct cldma_ctrl *md_ctrl, unsigned int qno,
+			   int (*recv_skb)(struct cldma_queue *queue, struct sk_buff *skb));
 
 #endif /* __T7XX_HIF_CLDMA_H__ */

@@ -32,6 +32,7 @@
 #include <linux/types.h>
 #include <linux/wait.h>
 
+#include "t7xx_a900a_fw.h"
 #include "t7xx_hif_cldma.h"
 #include "t7xx_mhccif.h"
 #include "t7xx_modem_ops.h"
@@ -384,7 +385,27 @@ static void fsm_routine_start(struct t7xx_fsm_ctl *ctl, struct t7xx_fsm_command 
 	ctl->curr_state = FSM_STATE_PRE_START;
 	t7xx_md_event_notify(md, FSM_PRE_START);
 
-	ret = wait_for_expected_dev_stage(status);
+	if (md->t7xx_dev->chip && md->t7xx_dev->chip->is_a900a) {
+		u32 stage;
+
+		status = ioread32(IREG_BASE(md->t7xx_dev) + T7XX_PCIE_MISC_DEV_STATUS);
+		stage = FIELD_GET(MISC_STAGE_MASK, status);
+		if (stage == T7XX_DEV_STAGE_BROM_PRE ||
+		    stage == T7XX_DEV_STAGE_BROM_POST) {
+			ret = t7xx_a900a_boot_firmware(md, &status);
+			if (ret) {
+				ctl->status = status;
+				if (ret == -ENOENT)
+					ret = 0;
+				goto finish_command;
+			}
+			cmd->flag |= 1U;
+		} else {
+			ret = 0;
+		}
+	} else {
+		ret = wait_for_expected_dev_stage(status);
+	}
 
 	if (ret) {
 		dev_err(dev, "read poll timeout %d\n", ret);
@@ -399,7 +420,8 @@ static void fsm_routine_start(struct t7xx_fsm_ctl *ctl, struct t7xx_fsm_command 
 		case T7XX_DEV_STAGE_BROM_PRE:
 		case T7XX_DEV_STAGE_BROM_POST:
 			dev_dbg(dev, "BROM_STAGE Entered\n");
-			ret = t7xx_fsm_append_cmd(ctl, FSM_CMD_START, 0);
+			if (!(md->t7xx_dev->chip && md->t7xx_dev->chip->is_a900a))
+				ret = t7xx_fsm_append_cmd(ctl, FSM_CMD_START, 0);
 			break;
 
 		case T7XX_DEV_STAGE_LK:
