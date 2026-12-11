@@ -20,9 +20,11 @@
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/pci.h>
 #include <linux/pci-pwrctrl.h>
 #include <linux/phy/phy.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/pm.h>
 #include <linux/pm_runtime.h>
@@ -81,10 +83,12 @@ static int malibu_pcie_verify_psm_on(struct malibu_pcie *pcie)
 					       MALIBU_PCIE_PSM_STATE_ON,
 					       MALIBU_PCIE_PSM_POLL_US,
 					       MALIBU_PCIE_PSM_TIMEOUT_US);
-		if (ret)
-			return dev_err_probe(dev, -EIO,
-					     "PCIe top PSM not ON (top_psm_state=%#x)\n",
-					     psm);
+		if (ret) {
+			dev_err(dev,
+				"PCIe top PSM not ON (top_psm_state=%#x)\n",
+				psm);
+			return -EIO;
+		}
 	}
 
 	ret = readl_poll_timeout(pcie->psm_state, psm,
@@ -92,10 +96,10 @@ static int malibu_pcie_verify_psm_on(struct malibu_pcie *pcie)
 				 MALIBU_PCIE_PSM_STATE_ON,
 				 MALIBU_PCIE_PSM_POLL_US,
 				 MALIBU_PCIE_PSM_TIMEOUT_US);
-	if (ret)
-		return dev_err_probe(dev, -EIO,
-				     "PCIe ctrl PSM not ON (psm_state=%#x)\n",
-				     psm);
+	if (ret) {
+		dev_err(dev, "PCIe ctrl PSM not ON (psm_state=%#x)\n", psm);
+		return -EIO;
+	}
 
 	return 0;
 }
@@ -145,8 +149,14 @@ static int malibu_pcie_host_init(struct dw_pcie_rp *pp)
 	struct device *dev = pci->dev;
 	int ret;
 
-	/* Keep PERST# asserted (physical LOW) while powering PHY and endpoint. */
-	gpiod_set_value_cansleep(pcie->reset_gpio, 1);
+	ret = pinctrl_pm_select_default_state(dev);
+	if (ret)
+		return ret;
+
+	/* Keep PERST# asserted (physical LOW) and restore pad output-enable. */
+	ret = gpiod_direction_output(pcie->reset_gpio, 1);
+	if (ret)
+		return ret;
 
 	/* Release controller top wrapper reset and verify PSMs before PHY init. */
 	writel(1, pcie->top + MALIBU_PCIE_TOP_SW_RESET_N);
@@ -210,6 +220,7 @@ static void malibu_pcie_host_deinit(struct dw_pcie_rp *pp)
 	phy_exit(pcie->phy);
 	if (!pp->skip_pwrctrl_off)
 		pci_pwrctrl_power_off_devices(pci->dev);
+	pinctrl_pm_select_sleep_state(pci->dev);
 }
 
 static const struct dw_pcie_host_ops malibu_pcie_host_ops = {
@@ -277,6 +288,75 @@ static void malibu_pcie_pm_put(void *data)
 	pm_runtime_put_sync(data);
 }
 
+static int malibu_pcie_link_supply_gpio(struct device *dev,
+					struct device_node *port,
+					const char *supply_prop)
+{
+	struct device_node *reg_np __free(device_node) =
+		of_parse_phandle(port, supply_prop, 0);
+	struct of_phandle_args gpio_args;
+	struct platform_device *gpio_pdev;
+	struct device_link *link;
+	int ret;
+
+	if (!reg_np || !of_device_is_available(reg_np))
+		return 0;
+
+	ret = of_parse_phandle_with_args(reg_np, "gpio", "#gpio-cells", 0,
+					 &gpio_args);
+	if (ret)
+		ret = of_parse_phandle_with_args(reg_np, "enable-gpios",
+						 "#gpio-cells", 0, &gpio_args);
+	if (ret)
+		return 0;
+
+	if (!of_device_is_available(gpio_args.np)) {
+		of_node_put(gpio_args.np);
+		return 0;
+	}
+
+	gpio_pdev = of_find_device_by_node(gpio_args.np);
+	of_node_put(gpio_args.np);
+	if (!gpio_pdev)
+		return -EPROBE_DEFER;
+
+	if (!device_is_bound(&gpio_pdev->dev)) {
+		platform_device_put(gpio_pdev);
+		return -EPROBE_DEFER;
+	}
+
+	/*
+	 * Keep the pwrctrl GPIO provider runtime-active and ordered as a
+	 * supplier across noirq system sleep so slot power cycling cannot
+	 * fail with -EACCES while runtime PM is disabled.
+	 */
+	link = device_link_add(dev, &gpio_pdev->dev,
+			       DL_FLAG_PM_RUNTIME | DL_FLAG_AUTOREMOVE_CONSUMER);
+	platform_device_put(gpio_pdev);
+	return link ? 0 : -EINVAL;
+}
+
+static int malibu_pcie_link_pwrctrl_suppliers(struct device *dev)
+{
+	static const char * const supplies[] = {
+		"vpcie3v3-supply",
+		"vpcie12v-supply",
+		"vpcie1v5-supply",
+	};
+	int i, ret;
+
+	for_each_available_child_of_node_scoped(dev->of_node, port) {
+		for (i = 0; i < ARRAY_SIZE(supplies); i++) {
+			ret = malibu_pcie_link_supply_gpio(dev, port,
+							   supplies[i]);
+			if (ret)
+				return ret;
+		}
+	}
+
+	return 0;
+}
+
 static int malibu_pcie_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -291,6 +371,7 @@ static int malibu_pcie_probe(struct platform_device *pdev)
 	pcie->pci.ops = &malibu_pcie_ops;
 	pcie->pci.pp.ops = &malibu_pcie_host_ops;
 	pcie->pci.pp.num_vectors = MAX_MSI_IRQS;
+	pcie->pci.pp.use_atu_msg = true;
 
 	pcie->top = devm_platform_ioremap_resource_byname(pdev, "top");
 	if (IS_ERR(pcie->top))
@@ -347,6 +428,11 @@ static int malibu_pcie_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, pcie);
 
+	ret = malibu_pcie_link_pwrctrl_suppliers(dev);
+	if (ret)
+		return dev_err_probe(dev, ret,
+				     "failed to link pwrctrl GPIO supplier\n");
+
 	ret = devm_pm_runtime_enable(dev);
 	if (ret)
 		return dev_err_probe(dev, ret,
@@ -380,8 +466,21 @@ static void malibu_pcie_remove(struct platform_device *pdev)
 static int malibu_pcie_suspend_noirq(struct device *dev)
 {
 	struct malibu_pcie *pcie = dev_get_drvdata(dev);
+	int ret;
 
-	return dw_pcie_suspend_noirq(&pcie->pci);
+	ret = dw_pcie_suspend_noirq(&pcie->pci);
+	if (ret)
+		return ret;
+
+	/*
+	 * PcieCtrl1.v lacks GENPD_FLAG_ACTIVE_WAKEUP and power-collapses in
+	 * genpd_suspend_noirq(). Refuse suspend if a downstream device blocked
+	 * D3cold and left the controller unsuspended.
+	 */
+	if (!pcie->pci.suspended)
+		return -EBUSY;
+
+	return 0;
 }
 
 static int malibu_pcie_resume_noirq(struct device *dev)
