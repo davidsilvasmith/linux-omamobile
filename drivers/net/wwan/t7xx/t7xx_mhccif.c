@@ -135,6 +135,14 @@ u32 t7xx_mhccif_read_sw_int_sts(struct t7xx_pci_dev *t7xx_dev)
 	return t7xx_is_a900a(t7xx_dev) ? t7xx_a900a_ep2rc_hw_to_sw(val) : val;
 }
 
+void t7xx_mhccif_ack_sw_int(struct t7xx_pci_dev *t7xx_dev, u32 mask)
+{
+	u32 hw_mask = t7xx_is_a900a(t7xx_dev) ?
+		      t7xx_a900a_ep2rc_sw_to_hw(mask) : mask;
+
+	iowrite32(hw_mask, t7xx_dev->base_addr.mhccif_rc_base + REG_EP2RC_SW_INT_ACK);
+}
+
 void t7xx_mhccif_mask_set(struct t7xx_pci_dev *t7xx_dev, u32 val)
 {
 	u32 hw_val = t7xx_is_a900a(t7xx_dev) ?

@@ -25,6 +25,25 @@
 
 #define ADDR_SIZE	8
 
+static void __iomem *t7xx_cldma_rx_mask_reg(struct t7xx_cldma_hw *hw_info,
+					    u32 t7xx_off, u32 m9xx_off)
+{
+	return hw_info->ap_ao_base + (hw_info->is_m9xx ? m9xx_off : t7xx_off);
+}
+
+static void t7xx_cldma_hw_init_m9xx_ext(struct t7xx_cldma_hw *hw_info)
+{
+	if (!hw_info->is_m9xx)
+		return;
+
+	iowrite32(0x000000ff, hw_info->ap_pdn_base + REG_CLDMA_M9XX_ARB_3);
+	iowrite32(0x00ff0000, hw_info->ap_pdn_base + REG_CLDMA_M9XX_ARB_0);
+	iowrite32(0xff000000, hw_info->ap_pdn_base + REG_CLDMA_M9XX_ARB_1);
+	iowrite32(0xff000000, hw_info->ap_pdn_base + REG_CLDMA_M9XX_ARB_2);
+	iowrite32(0, hw_info->ap_pdn_base + (hw_info->hw_id == 2 ?
+		     REG_CLDMA_M9XX_AXI_CFG_1 : REG_CLDMA_M9XX_AXI_CFG_0));
+}
+
 void t7xx_cldma_clear_ip_busy(struct t7xx_cldma_hw *hw_info)
 {
 	u32 val;
@@ -74,12 +93,29 @@ void t7xx_cldma_hw_start_queue(struct t7xx_cldma_hw *hw_info, unsigned int qno,
 
 void t7xx_cldma_hw_start(struct t7xx_cldma_hw *hw_info)
 {
+	void __iomem *rimcr = t7xx_cldma_rx_mask_reg(hw_info,
+						     REG_CLDMA_L2RIMCR0,
+						     REG_CLDMA_M9XX_L2RIMCR0);
+
 	/* Enable the TX & RX interrupts */
 	iowrite32(TXRX_STATUS_BITMASK, hw_info->ap_pdn_base + REG_CLDMA_L2TIMCR0);
-	iowrite32(TXRX_STATUS_BITMASK, hw_info->ap_ao_base + REG_CLDMA_L2RIMCR0);
+	iowrite32(TXRX_STATUS_BITMASK, rimcr);
 	/* Enable the empty queue interrupt */
 	iowrite32(EMPTY_STATUS_BITMASK, hw_info->ap_pdn_base + REG_CLDMA_L2TIMCR0);
-	iowrite32(EMPTY_STATUS_BITMASK, hw_info->ap_ao_base + REG_CLDMA_L2RIMCR0);
+	iowrite32(EMPTY_STATUS_BITMASK, rimcr);
+}
+
+void t7xx_cldma_hw_reset_m9xx(struct t7xx_cldma_hw *hw_info)
+{
+	u32 rst_bit;
+
+	if (!hw_info->is_m9xx || !hw_info->infracfg_ao_base)
+		return;
+
+	rst_bit = M9XX_CLDMA_RST_BIT(hw_info->hw_id == 2 ? 4 : hw_info->hw_id);
+	iowrite32(rst_bit, hw_info->infracfg_ao_base + REG_INFRA_M9XX_RST_SET);
+	fsleep(4500);
+	iowrite32(rst_bit, hw_info->infracfg_ao_base + REG_INFRA_M9XX_RST_CLR);
 }
 
 void t7xx_cldma_hw_reset(void __iomem *ao_base)
@@ -185,8 +221,9 @@ void t7xx_cldma_hw_irq_dis_txrx(struct t7xx_cldma_hw *hw_info, unsigned int qno,
 	void __iomem *reg;
 	u32 val;
 
-	reg = tx_rx == MTK_RX ? hw_info->ap_ao_base + REG_CLDMA_L2RIMSR0 :
-				hw_info->ap_pdn_base + REG_CLDMA_L2TIMSR0;
+	reg = tx_rx == MTK_RX ?
+	      t7xx_cldma_rx_mask_reg(hw_info, REG_CLDMA_L2RIMSR0, REG_CLDMA_M9XX_L2RIMSR0) :
+	      hw_info->ap_pdn_base + REG_CLDMA_L2TIMSR0;
 	val = qno == CLDMA_ALL_Q ? CLDMA_ALL_Q : BIT(qno);
 	iowrite32(val, reg);
 }
@@ -196,8 +233,9 @@ void t7xx_cldma_hw_irq_dis_eq(struct t7xx_cldma_hw *hw_info, unsigned int qno, e
 	void __iomem *reg;
 	u32 val;
 
-	reg = tx_rx == MTK_RX ? hw_info->ap_ao_base + REG_CLDMA_L2RIMSR0 :
-				hw_info->ap_pdn_base + REG_CLDMA_L2TIMSR0;
+	reg = tx_rx == MTK_RX ?
+	      t7xx_cldma_rx_mask_reg(hw_info, REG_CLDMA_L2RIMSR0, REG_CLDMA_M9XX_L2RIMSR0) :
+	      hw_info->ap_pdn_base + REG_CLDMA_L2TIMSR0;
 	val = qno == CLDMA_ALL_Q ? CLDMA_ALL_Q : BIT(qno);
 	iowrite32(val << EQ_STA_BIT_OFFSET, reg);
 }
@@ -208,8 +246,9 @@ void t7xx_cldma_hw_irq_en_txrx(struct t7xx_cldma_hw *hw_info, unsigned int qno,
 	void __iomem *reg;
 	u32 val;
 
-	reg = tx_rx == MTK_RX ? hw_info->ap_ao_base + REG_CLDMA_L2RIMCR0 :
-				hw_info->ap_pdn_base + REG_CLDMA_L2TIMCR0;
+	reg = tx_rx == MTK_RX ?
+	      t7xx_cldma_rx_mask_reg(hw_info, REG_CLDMA_L2RIMCR0, REG_CLDMA_M9XX_L2RIMCR0) :
+	      hw_info->ap_pdn_base + REG_CLDMA_L2TIMCR0;
 	val = qno == CLDMA_ALL_Q ? CLDMA_ALL_Q : BIT(qno);
 	iowrite32(val, reg);
 }
@@ -219,8 +258,9 @@ void t7xx_cldma_hw_irq_en_eq(struct t7xx_cldma_hw *hw_info, unsigned int qno, en
 	void __iomem *reg;
 	u32 val;
 
-	reg = tx_rx == MTK_RX ? hw_info->ap_ao_base + REG_CLDMA_L2RIMCR0 :
-				hw_info->ap_pdn_base + REG_CLDMA_L2TIMCR0;
+	reg = tx_rx == MTK_RX ?
+	      t7xx_cldma_rx_mask_reg(hw_info, REG_CLDMA_L2RIMCR0, REG_CLDMA_M9XX_L2RIMCR0) :
+	      hw_info->ap_pdn_base + REG_CLDMA_L2TIMCR0;
 	val = qno == CLDMA_ALL_Q ? CLDMA_ALL_Q : BIT(qno);
 	iowrite32(val << EQ_STA_BIT_OFFSET, reg);
 }
@@ -255,8 +295,11 @@ void t7xx_cldma_hw_init(struct t7xx_cldma_hw *hw_info)
 	iowrite32(ul_cfg, hw_info->ap_pdn_base + REG_CLDMA_UL_CFG);
 	dl_cfg |= DL_CFG_UP_HW_LAST;
 	iowrite32(dl_cfg, hw_info->ap_ao_base + REG_CLDMA_DL_CFG);
-	iowrite32(0, hw_info->ap_ao_base + REG_CLDMA_INT_MASK);
-	iowrite32(BUSY_MASK_MD, hw_info->ap_ao_base + REG_CLDMA_BUSY_MASK);
+	if (!hw_info->is_m9xx) {
+		iowrite32(0, hw_info->ap_ao_base + REG_CLDMA_INT_MASK);
+		iowrite32(BUSY_MASK_MD, hw_info->ap_ao_base + REG_CLDMA_BUSY_MASK);
+	}
+	t7xx_cldma_hw_init_m9xx_ext(hw_info);
 	iowrite32(UL_MEM_CHECK_DIS, hw_info->ap_pdn_base + REG_CLDMA_UL_MEM);
 	iowrite32(DL_MEM_CHECK_DIS, hw_info->ap_pdn_base + REG_CLDMA_DL_MEM);
 }
@@ -274,8 +317,9 @@ void t7xx_cldma_hw_stop(struct t7xx_cldma_hw *hw_info, enum mtk_txrx tx_rx)
 {
 	void __iomem *reg;
 
-	reg = tx_rx == MTK_RX ? hw_info->ap_ao_base + REG_CLDMA_L2RIMSR0 :
-				hw_info->ap_pdn_base + REG_CLDMA_L2TIMSR0;
+	reg = tx_rx == MTK_RX ?
+	      t7xx_cldma_rx_mask_reg(hw_info, REG_CLDMA_L2RIMSR0, REG_CLDMA_M9XX_L2RIMSR0) :
+	      hw_info->ap_pdn_base + REG_CLDMA_L2TIMSR0;
 	iowrite32(TXRX_STATUS_BITMASK, reg);
 	iowrite32(EMPTY_STATUS_BITMASK, reg);
 }

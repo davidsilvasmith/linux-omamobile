@@ -35,6 +35,7 @@
 #include <linux/pci.h>
 #include <linux/pm_runtime.h>
 #include <linux/sched.h>
+#include <linux/sizes.h>
 #include <linux/skbuff.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
@@ -989,6 +990,12 @@ allow_sleep:
 	return ret;
 }
 
+static int t7xx_cldma_default_recv_skb(struct cldma_queue *queue, struct sk_buff *skb)
+{
+	dev_kfree_skb_any(skb);
+	return 0;
+}
+
 static void t7xx_cldma_adjust_config(struct cldma_ctrl *md_ctrl, enum cldma_cfg cfg_id)
 {
 	int qno;
@@ -1008,7 +1015,21 @@ static void t7xx_cldma_adjust_config(struct cldma_ctrl *md_ctrl, enum cldma_cfg 
 		md_ctrl->rx_ring[CLDMA_Q_IDX_DUMP].pkt_size = CLDMA_DEDICATED_Q_BUFF_SZ;
 		t7xx_cldma_set_recv_skb(&md_ctrl->rxq[CLDMA_Q_IDX_DUMP],
 					t7xx_port_proxy_recv_skb_from_dedicated_queue);
+	} else if (cfg_id == CLDMA_BROM_FW_CFG) {
+		md_ctrl->tx_ring[0].pkt_size = SZ_32K;
+		md_ctrl->rx_ring[0].pkt_size = SZ_32K;
+		t7xx_cldma_set_recv_skb(&md_ctrl->rxq[0], t7xx_cldma_default_recv_skb);
 	}
+}
+
+void t7xx_cldma_set_raw_rx(struct cldma_ctrl *md_ctrl, unsigned int qno,
+			   int (*recv_skb)(struct cldma_queue *queue, struct sk_buff *skb))
+{
+	if (qno >= CLDMA_RXQ_NUM)
+		return;
+
+	t7xx_cldma_set_recv_skb(&md_ctrl->rxq[qno],
+				recv_skb ? recv_skb : t7xx_cldma_default_recv_skb);
 }
 
 static int t7xx_cldma_late_init(struct cldma_ctrl *md_ctrl)
@@ -1076,32 +1097,44 @@ static void __iomem *t7xx_pcie_addr_transfer(void __iomem *addr, u32 addr_trs1, 
 
 static void t7xx_hw_info_init(struct cldma_ctrl *md_ctrl)
 {
-	struct t7xx_addr_base *pbase = &md_ctrl->t7xx_dev->base_addr;
+	struct t7xx_pci_dev *t7xx_dev = md_ctrl->t7xx_dev;
+	struct t7xx_addr_base *pbase = &t7xx_dev->base_addr;
 	struct t7xx_cldma_hw *hw_info = &md_ctrl->hw_info;
+	bool is_a900a = t7xx_dev->chip && t7xx_dev->chip->is_a900a;
 	u32 phy_ao_base, phy_pd_base;
 
 	hw_info->hw_mode = MODE_BIT_64;
+	hw_info->is_m9xx = is_a900a;
+	hw_info->infracfg_ao_base = pbase->infracfg_ao_base;
 
-	if (md_ctrl->hif_id == CLDMA_ID_MD) {
+	if (is_a900a) {
+		if (md_ctrl->hif_id == CLDMA_ID_MD) {
+			phy_ao_base = CLDMA1_M9XX_BASE;
+			phy_pd_base = CLDMA1_M9XX_BASE;
+			hw_info->phy_interrupt_id = CLDMA1_INT;
+			hw_info->hw_id = 1;
+		} else {
+			phy_ao_base = CLDMA0_M9XX_BASE;
+			phy_pd_base = CLDMA0_M9XX_BASE;
+			hw_info->phy_interrupt_id = CLDMA0_INT;
+			hw_info->hw_id = 0;
+		}
+	} else if (md_ctrl->hif_id == CLDMA_ID_MD) {
 		phy_ao_base = CLDMA1_AO_BASE;
 		phy_pd_base = CLDMA1_PD_BASE;
 		hw_info->phy_interrupt_id = CLDMA1_INT;
+		hw_info->hw_id = 1;
 	} else {
 		phy_ao_base = CLDMA0_AO_BASE;
 		phy_pd_base = CLDMA0_PD_BASE;
 		hw_info->phy_interrupt_id = CLDMA0_INT;
+		hw_info->hw_id = 0;
 	}
 
 	hw_info->ap_ao_base = t7xx_pcie_addr_transfer(pbase->pcie_ext_reg_base,
 						      pbase->pcie_dev_reg_trsl_addr, phy_ao_base);
 	hw_info->ap_pdn_base = t7xx_pcie_addr_transfer(pbase->pcie_ext_reg_base,
 						       pbase->pcie_dev_reg_trsl_addr, phy_pd_base);
-}
-
-static int t7xx_cldma_default_recv_skb(struct cldma_queue *queue, struct sk_buff *skb)
-{
-	dev_kfree_skb_any(skb);
-	return 0;
 }
 
 int t7xx_cldma_alloc(enum cldma_id hif_id, struct t7xx_pci_dev *t7xx_dev)
@@ -1243,6 +1276,9 @@ void t7xx_cldma_hif_hw_init(struct cldma_ctrl *md_ctrl)
 {
 	struct t7xx_cldma_hw *hw_info = &md_ctrl->hw_info;
 	unsigned long flags;
+
+	if (hw_info->is_m9xx)
+		t7xx_cldma_hw_reset_m9xx(hw_info);
 
 	spin_lock_irqsave(&md_ctrl->cldma_lock, flags);
 	t7xx_cldma_hw_stop(hw_info, MTK_TX);

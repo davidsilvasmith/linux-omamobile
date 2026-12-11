@@ -42,6 +42,11 @@
 #define CLDMA1_AO_BASE			0x1004b000
 #define CLDMA1_PD_BASE			0x1021f000
 
+/* MediaTek A900A / M9xx unified CLDMA0/1/2 bases */
+#define CLDMA0_M9XX_BASE		0x1021c000
+#define CLDMA1_M9XX_BASE		0x1021e000
+#define CLDMA2_M9XX_BASE		0x10224000
+
 #define CLDMA_R_AO_BASE			0x10023000
 #define CLDMA_R_PD_BASE			0x1023d000
 
@@ -111,12 +116,25 @@
 #define REG_CLDMA_L2RIMCR1		0x0864
 #define REG_CLDMA_L2RIMSR0		0x0868
 #define REG_CLDMA_L2RIMSR1		0x086c
+#define REG_CLDMA_M9XX_L2RIMR0		0x08e8
+#define REG_CLDMA_M9XX_L2RIMCR0		0x08f0
+#define REG_CLDMA_M9XX_L2RIMSR0		0x08f8
+#define REG_CLDMA_M9XX_AXI_CFG_0	0x091c
+#define REG_CLDMA_M9XX_AXI_CFG_1	0x0920
 #define REG_CLDMA_BUSY_MASK		0x0954
 #define BUSY_MASK_PCIE			BIT(0)
 #define BUSY_MASK_AP			BIT(1)
 #define BUSY_MASK_MD			BIT(2)
 
 #define REG_CLDMA_INT_MASK		0x0960
+#define REG_CLDMA_M9XX_ARB_0		0x0994
+#define REG_CLDMA_M9XX_ARB_1		0x0998
+#define REG_CLDMA_M9XX_ARB_2		0x0a04
+#define REG_CLDMA_M9XX_ARB_3		0x0a1c
+
+#define REG_INFRA_M9XX_RST_SET		0x0120
+#define REG_INFRA_M9XX_RST_CLR		0x0124
+#define M9XX_CLDMA_RST_BIT(id)		BIT(8 + (id))
 
 /* CLDMA RESET */
 #define REG_INFRA_RST4_SET		0x0730
@@ -147,7 +165,10 @@ struct t7xx_cldma_hw {
 	enum t7xx_hw_mode		hw_mode;
 	void __iomem			*ap_ao_base;
 	void __iomem			*ap_pdn_base;
+	void __iomem			*infracfg_ao_base;
 	u32				phy_interrupt_id;
+	u32				hw_id;
+	bool				is_m9xx;
 };
 
 void t7xx_cldma_hw_irq_dis_txrx(struct t7xx_cldma_hw *hw_info, unsigned int qno,
@@ -171,6 +192,7 @@ void t7xx_cldma_hw_stop_all_qs(struct t7xx_cldma_hw *hw_info, enum mtk_txrx tx_r
 void t7xx_cldma_hw_set_start_addr(struct t7xx_cldma_hw *hw_info,
 				  unsigned int qno, u64 address, enum mtk_txrx tx_rx);
 void t7xx_cldma_hw_reset(void __iomem *ao_base);
+void t7xx_cldma_hw_reset_m9xx(struct t7xx_cldma_hw *hw_info);
 void t7xx_cldma_hw_stop(struct t7xx_cldma_hw *hw_info, enum mtk_txrx tx_rx);
 unsigned int t7xx_cldma_hw_int_status(struct t7xx_cldma_hw *hw_info, unsigned int bitmask,
 				      enum mtk_txrx tx_rx);

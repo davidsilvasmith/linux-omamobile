@@ -631,19 +631,17 @@ void t7xx_md_event_notify(struct t7xx_modem *md, enum md_event_id evt_id)
 			md->exp_id &= ~D2H_INT_ASYNC_MD_HK;
 			md->exp_id &= ~D2H_INT_ASYNC_AP_HK;
 		} else {
-			void __iomem *mhccif_base = md->t7xx_dev->base_addr.mhccif_rc_base;
-
 			if (md->exp_id & D2H_INT_ASYNC_MD_HK) {
 				queue_work(md->handshake_wq, &md->handshake_work);
 				md->exp_id &= ~D2H_INT_ASYNC_MD_HK;
-				iowrite32(D2H_INT_ASYNC_MD_HK, mhccif_base + REG_EP2RC_SW_INT_ACK);
+				t7xx_mhccif_ack_sw_int(md->t7xx_dev, D2H_INT_ASYNC_MD_HK);
 				t7xx_mhccif_mask_set(md->t7xx_dev, D2H_INT_ASYNC_MD_HK);
 			}
 
 			if (md->exp_id & D2H_INT_ASYNC_AP_HK) {
 				queue_work(md->handshake_wq, &md->ap_handshake_work);
 				md->exp_id &= ~D2H_INT_ASYNC_AP_HK;
-				iowrite32(D2H_INT_ASYNC_AP_HK, mhccif_base + REG_EP2RC_SW_INT_ACK);
+				t7xx_mhccif_ack_sw_int(md->t7xx_dev, D2H_INT_ASYNC_AP_HK);
 				t7xx_mhccif_mask_set(md->t7xx_dev, D2H_INT_ASYNC_AP_HK);
 			}
 		}
