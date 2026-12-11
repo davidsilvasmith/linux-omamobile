@@ -22,6 +22,7 @@
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/gpio/machine.h>
+#include <linux/spinlock.h>
 #include <linux/tty.h>
 #include <linux/interrupt.h>
 #include <linux/dmi.h>
@@ -49,6 +50,9 @@
 #define BCM_AUTOSUSPEND_DELAY	5000 /* default autosleep delay */
 
 #define BCM_NUM_SUPPLIES 2
+
+#define BCM_INIT_SPEED		115200
+#define BCM_BAUD_SETTLE_MS	20
 
 /**
  * struct bcm_device_data - device specific data
@@ -116,6 +120,7 @@ struct bcm_device_data {
  * @max_autobaud_speed: max baudrate supported by device in autobaud mode
  * @power_on_delay_ms: time to hold the shutdown line low, UART open, before
  *	raising it
+ * @setup_dirty: previous setup failed while device remained powered
  */
 struct bcm_device {
 	/* Must be the first member, hci_serdev.c expects this. */
@@ -160,12 +165,14 @@ struct bcm_device {
 	u8			pcm_int_params[5];
 	u32			max_autobaud_speed;
 	u32			power_on_delay_ms;
+	bool			setup_dirty;
 };
 
 /* generic bcm uart resources */
 struct bcm_data {
 	struct sk_buff		*rx_skb;
 	struct sk_buff_head	txq;
+	spinlock_t		rx_lock;	/* protects rx_skb */
 
 	struct bcm_device	*dev;
 };
@@ -184,6 +191,30 @@ static inline void host_set_baudrate(struct hci_uart *hu, unsigned int speed)
 		serdev_device_set_baudrate(hu->serdev, speed);
 	else
 		hci_uart_set_baudrate(hu, speed);
+}
+
+static void bcm_host_set_baudrate_settled(struct hci_uart *hu,
+					  unsigned int speed)
+{
+	if (hu->serdev)
+		serdev_device_wait_until_sent(hu->serdev,
+					      msecs_to_jiffies(200));
+	host_set_baudrate(hu, speed);
+	msleep(BCM_BAUD_SETTLE_MS);
+}
+
+static void bcm_force_host_baudrate(struct hci_uart *hu, unsigned int speed)
+{
+	if (!hu->serdev || !speed)
+		return;
+
+	/*
+	 * uart_set_termios() skips hardware updates when the requested speed
+	 * already equals tty->termios.c_ospeed. Bounce through another speed so
+	 * the DW UART divisor registers are rewritten once BT_REG_ON releases RXD.
+	 */
+	serdev_device_set_baudrate(hu->serdev, speed == 38400 ? 115200 : 38400);
+	bcm_host_set_baudrate_settled(hu, speed);
 }
 
 static int bcm_set_baudrate(struct hci_uart *hu, unsigned int speed)
@@ -364,6 +395,14 @@ err_regulator_disable:
 }
 
 #ifdef CONFIG_PM
+static void bcm_runtime_set_rts(struct hci_uart *hu, bool assert_rts)
+{
+	if (hu->serdev)
+		serdev_device_set_rts(hu->serdev, assert_rts);
+	else
+		hci_uart_set_flow_control(hu, !assert_rts);
+}
+
 static irqreturn_t bcm_host_wake(int irq, void *data)
 {
 	struct bcm_device *bdev = data;
@@ -371,9 +410,29 @@ static irqreturn_t bcm_host_wake(int irq, void *data)
 	bt_dev_dbg(bdev, "Host wake IRQ");
 
 	pm_runtime_get(bdev->dev);
+	pm_runtime_mark_last_busy(bdev->dev);
 	pm_runtime_put_autosuspend(bdev->dev);
 
 	return IRQ_HANDLED;
+}
+
+static void __bcm_release_irq(struct bcm_device *bdev)
+{
+	if (!bdev || !bdev->irq_acquired)
+		return;
+
+	devm_free_irq(bdev->dev, bdev->irq, bdev);
+	bdev->irq_acquired = false;
+	device_init_wakeup(bdev->dev, false);
+	pm_runtime_dont_use_autosuspend(bdev->dev);
+	pm_runtime_disable(bdev->dev);
+}
+
+static void bcm_release_irq(struct bcm_device *bdev)
+{
+	mutex_lock(&bcm_device_lock);
+	__bcm_release_irq(bdev);
+	mutex_unlock(&bcm_device_lock);
 }
 
 static int bcm_request_irq(struct bcm_data *bcm)
@@ -384,6 +443,11 @@ static int bcm_request_irq(struct bcm_data *bcm)
 	mutex_lock(&bcm_device_lock);
 	if (!bcm_device_exists(bdev)) {
 		err = -ENODEV;
+		goto unlock;
+	}
+
+	if (bdev->irq_acquired) {
+		err = 0;
 		goto unlock;
 	}
 
@@ -409,6 +473,7 @@ static int bcm_request_irq(struct bcm_data *bcm)
 					 BCM_AUTOSUSPEND_DELAY);
 	pm_runtime_use_autosuspend(bdev->dev);
 	pm_runtime_set_active(bdev->dev);
+	pm_runtime_mark_last_busy(bdev->dev);
 	pm_runtime_enable(bdev->dev);
 
 unlock:
@@ -443,6 +508,15 @@ static int bcm_setup_sleep(struct hci_uart *hu)
 
 	skb = __hci_cmd_sync(hu->hdev, 0xfc27, sizeof(sleep_params),
 			     &sleep_params, HCI_INIT_TIMEOUT);
+	if (IS_ERR(skb) && PTR_ERR(skb) == -ETIMEDOUT) {
+		bt_dev_warn(hu->hdev,
+			    "Sleep VSC timed out, flushing and retrying");
+		if (hu->hdev->flush)
+			hu->hdev->flush(hu->hdev);
+		msleep(50);
+		skb = __hci_cmd_sync(hu->hdev, 0xfc27, sizeof(sleep_params),
+				     &sleep_params, HCI_INIT_TIMEOUT);
+	}
 	if (IS_ERR(skb)) {
 		int err = PTR_ERR(skb);
 		bt_dev_err(hu->hdev, "Sleep VSC failed (%d)", err);
@@ -455,6 +529,8 @@ static int bcm_setup_sleep(struct hci_uart *hu)
 	return 0;
 }
 #else
+static inline void __bcm_release_irq(struct bcm_device *bdev) { }
+static inline void bcm_release_irq(struct bcm_device *bdev) { }
 static inline int bcm_request_irq(struct bcm_data *bcm) { return 0; }
 static inline int bcm_setup_sleep(struct hci_uart *hu) { return 0; }
 #endif
@@ -498,6 +574,7 @@ static int bcm_open(struct hci_uart *hu)
 		return -ENOMEM;
 
 	skb_queue_head_init(&bcm->txq);
+	spin_lock_init(&bcm->rx_lock);
 
 	hu->priv = bcm;
 
@@ -529,15 +606,23 @@ static int bcm_open(struct hci_uart *hu)
 
 out:
 	if (bcm->dev) {
-		if (bcm->dev->use_autobaud_mode)
-			hci_uart_set_flow_control(hu, false);	/* Assert BT_UART_CTS_N */
-		else if (bcm->dev->drive_rts_on_open)
-			hci_uart_set_flow_control(hu, true);
-
+#ifdef CONFIG_PM
+		bcm->dev->is_suspended = false;
+#endif
 		if (bcm->dev->use_autobaud_mode && bcm->dev->max_autobaud_speed)
 			hu->init_speed = min(bcm->dev->oper_speed, bcm->dev->max_autobaud_speed);
 		else
 			hu->init_speed = bcm->dev->init_speed;
+
+		if (bcm->dev->use_autobaud_mode) {
+			hci_uart_set_flow_control(hu, false);	/* Assert BT_UART_CTS_N */
+		} else if (bcm->dev->drive_rts_on_open) {
+			hci_uart_set_flow_control(hu, true);
+		} else if (hu->serdev) {
+			serdev_device_set_baudrate(hu->serdev,
+						   hu->init_speed ?: BCM_INIT_SPEED);
+			hci_uart_set_flow_control(hu, false);
+		}
 
 		/* If oper_speed is set, ldisc/serdev will set the baudrate
 		 * before calling setup()
@@ -552,6 +637,17 @@ out:
 
 		if (err)
 			goto err_unset_hu;
+
+		if (!bcm->dev->use_autobaud_mode &&
+		    !bcm->dev->drive_rts_on_open && hu->serdev) {
+			/*
+			 * Re-apply init_speed after BT_REG_ON is high so RXD is
+			 * no longer held in BREAK during DW UART divisor writes.
+			 */
+			bcm_force_host_baudrate(hu,
+						hu->init_speed ?: BCM_INIT_SPEED);
+			hci_uart_set_flow_control(hu, false);
+		}
 	}
 
 	mutex_unlock(&bcm_device_lock);
@@ -589,12 +685,11 @@ static int bcm_close(struct hci_uart *hu)
 	}
 
 	if (bdev) {
-		if (IS_ENABLED(CONFIG_PM) && bdev->irq_acquired) {
-			devm_free_irq(bdev->dev, bdev->irq, bdev);
-			device_init_wakeup(bdev->dev, false);
-			pm_runtime_dont_use_autosuspend(bdev->dev);
-			pm_runtime_disable(bdev->dev);
-		}
+		__bcm_release_irq(bdev);
+#ifdef CONFIG_PM
+		bdev->is_suspended = false;
+#endif
+		bdev->setup_dirty = false;
 
 		err = bcm_gpio_set_power(bdev, false);
 		if (err)
@@ -605,7 +700,10 @@ static int bcm_close(struct hci_uart *hu)
 	mutex_unlock(&bcm_device_lock);
 
 	skb_queue_purge(&bcm->txq);
+	spin_lock_irq(&bcm->rx_lock);
 	kfree_skb(bcm->rx_skb);
+	bcm->rx_skb = NULL;
+	spin_unlock_irq(&bcm->rx_lock);
 	kfree(bcm);
 
 	hu->priv = NULL;
@@ -615,57 +713,212 @@ static int bcm_close(struct hci_uart *hu)
 static int bcm_flush(struct hci_uart *hu)
 {
 	struct bcm_data *bcm = hu->priv;
+	unsigned long flags;
 
 	bt_dev_dbg(hu->hdev, "hu %p", hu);
 
 	skb_queue_purge(&bcm->txq);
 
+	spin_lock_irqsave(&bcm->rx_lock, flags);
+	kfree_skb(bcm->rx_skb);
+	bcm->rx_skb = NULL;
+	spin_unlock_irqrestore(&bcm->rx_lock, flags);
+
 	return 0;
 }
 
-static int bcm_setup(struct hci_uart *hu)
+static int bcm_power_cycle_to_init(struct hci_uart *hu, unsigned int init_speed)
 {
 	struct bcm_data *bcm = hu->priv;
-	bool fw_load_done = false;
-	bool use_autobaud_mode = (bcm->dev ? bcm->dev->use_autobaud_mode : 0);
-	unsigned int speed;
 	int err;
 
-	bt_dev_dbg(hu->hdev, "hu %p", hu);
+	if (!bcm->dev || !bcm->dev->shutdown)
+		return -EOPNOTSUPP;
 
-	hu->hdev->set_diag = bcm_set_diag;
-	hu->hdev->set_bdaddr = btbcm_set_bdaddr;
+	/*
+	 * Disable flow control, stop TX work, and flush before dropping
+	 * BT_REG_ON so bytes stalled on deasserted CTS can drain instead of
+	 * leaving DW UART busy.
+	 */
+	hci_uart_set_flow_control(hu, true);
+	if (hu->serdev) {
+		clear_bit(HCI_UART_PROTO_READY, &hu->flags);
+		cancel_work_sync(&hu->write_work);
+		clear_bit(HCI_UART_SENDING, &hu->tx_state);
+		clear_bit(HCI_UART_TX_WAKEUP, &hu->tx_state);
+	}
+	if (hu->hdev->flush)
+		hu->hdev->flush(hu->hdev);
+	bcm_flush(hu);
+	if (hu->serdev)
+		serdev_device_wait_until_sent(hu->serdev,
+					      msecs_to_jiffies(50));
+
+	bcm_release_irq(bcm->dev);
+	bcm_gpio_set_power(bcm->dev, false);
+	if (hu->serdev)
+		serdev_device_close(hu->serdev);
+	msleep(150);
+
+	/*
+	 * Reopen serdev, assert RTS (flow_control=false), and program
+	 * init_speed before raising BT_REG_ON, matching bcm_open(), so DW UART
+	 * and the controller recover cleanly from stalled CTS/BREAK state.
+	 */
+	if (hu->serdev) {
+		err = serdev_device_open(hu->serdev);
+		if (err)
+			return err;
+		serdev_device_set_baudrate(hu->serdev,
+					   init_speed ?: BCM_INIT_SPEED);
+	}
+	hci_uart_set_flow_control(hu, false);
+
+	err = bcm_gpio_set_power(bcm->dev, true);
+	if (err) {
+		if (hu->serdev)
+			serdev_device_close(hu->serdev);
+		return err;
+	}
+
+	/*
+	 * Reprogram host baudrate after BT_REG_ON rises so RXD is no longer
+	 * held in BREAK during DW UART divisor updates.
+	 */
+	if (hu->serdev)
+		bcm_force_host_baudrate(hu, init_speed ?: BCM_INIT_SPEED);
+	hci_uart_set_flow_control(hu, false);
+
+	if (hu->serdev) {
+		err = serdev_device_wait_for_cts(hu->serdev, true, 1000);
+		if (err)
+			bt_dev_warn(hu->hdev,
+				    "BCM: post-power-cycle CTS wait failed (%d)",
+				    err);
+	}
+	if (hu->hdev->flush)
+		hu->hdev->flush(hu->hdev);
+	bcm_flush(hu);
+	if (hu->serdev)
+		set_bit(HCI_UART_PROTO_READY, &hu->flags);
+
+	return 0;
+}
+
+static int bcm_wait_cts_and_reset(struct hci_uart *hu)
+{
+	struct bcm_data *bcm = hu->priv;
+	struct sk_buff *skb;
+	int err;
+
+	if (hu->serdev && bcm->dev && bcm->dev->shutdown) {
+		err = serdev_device_wait_for_cts(hu->serdev, true, 1000);
+		if (err && bcm->dev->set_device_wakeup) {
+			bt_dev_warn(hu->hdev,
+				    "BCM: pre-baud CTS wait timed out (%d), toggling DEV_WAKE",
+				    err);
+			bcm->dev->set_device_wakeup(bcm->dev, false);
+			msleep(20);
+			bcm->dev->set_device_wakeup(bcm->dev, true);
+			msleep(50);
+			err = serdev_device_wait_for_cts(hu->serdev, true, 500);
+			if (err)
+				bt_dev_warn(hu->hdev,
+					    "BCM: CTS still deasserted (%d)",
+					    err);
+		}
+	}
+
+	if (hu->hdev->flush)
+		hu->hdev->flush(hu->hdev);
+
+	skb = __hci_cmd_sync(hu->hdev, HCI_OP_RESET, 0, NULL, HCI_INIT_TIMEOUT);
+	if (IS_ERR(skb) && PTR_ERR(skb) == -ETIMEDOUT) {
+		bt_dev_warn(hu->hdev,
+			    "BCM: Pre-baud reset timed out, flushing and retrying");
+		if (hu->hdev->flush)
+			hu->hdev->flush(hu->hdev);
+		if (hu->serdev)
+			serdev_device_wait_for_cts(hu->serdev, true, 500);
+		msleep(50);
+		skb = __hci_cmd_sync(hu->hdev, HCI_OP_RESET, 0, NULL,
+				     HCI_INIT_TIMEOUT);
+	}
+	if (IS_ERR(skb) && PTR_ERR(skb) == -ETIMEDOUT && bcm->dev &&
+	    bcm->dev->shutdown) {
+		unsigned int init_speed = hu->init_speed ?: BCM_INIT_SPEED;
+
+		bt_dev_warn(hu->hdev,
+			    "BCM: Pre-baud reset still timed out, power-cycling BT_REG_ON");
+		err = bcm_power_cycle_to_init(hu, init_speed);
+		if (err)
+			return err;
+		skb = __hci_cmd_sync(hu->hdev, HCI_OP_RESET, 0, NULL,
+				     HCI_INIT_TIMEOUT);
+	}
+	if (IS_ERR(skb)) {
+		err = PTR_ERR(skb);
+		bt_dev_err(hu->hdev, "BCM: Pre-baud reset failed (%d)", err);
+		return err;
+	}
+	kfree_skb(skb);
+	msleep(100);
+
+	return 0;
+}
+
+static int bcm_prepare_prebaud_speed(struct hci_uart *hu, bool use_autobaud_mode,
+				     unsigned int max_speed)
+{
+	struct bcm_data *bcm = hu->priv;
+	unsigned int init_speed, speed;
+	int err;
 
 	/*
 	 * Controllers with no_early_set_baudrate (e.g. bcm4390) still need
 	 * HCI_OP_RESET at init_speed before switching to oper_speed, but should
 	 * raise the baud rate before btbcm_patchram() transfers ~824 KiB.
 	 */
-	if (bcm->dev && bcm->dev->no_early_set_baudrate && !use_autobaud_mode &&
-	    !hu->oper_speed) {
-		speed = bcm->dev->oper_speed ?: hu->proto->oper_speed;
-		if (speed && speed != hu->init_speed) {
-			struct sk_buff *skb;
+	if (!bcm->dev || !bcm->dev->no_early_set_baudrate || use_autobaud_mode ||
+	    hu->oper_speed)
+		return 0;
 
-			skb = __hci_cmd_sync(hu->hdev, HCI_OP_RESET, 0, NULL,
-					     HCI_INIT_TIMEOUT);
-			if (IS_ERR(skb)) {
-				err = PTR_ERR(skb);
-				bt_dev_err(hu->hdev,
-					   "BCM: Pre-baud reset failed (%d)",
-					   err);
-				return err;
-			}
-			kfree_skb(skb);
-			msleep(100);
+	init_speed = hu->init_speed ?: hu->proto->init_speed;
+	speed = bcm->dev->oper_speed ?: hu->proto->oper_speed;
+	if (max_speed && speed > max_speed)
+		speed = max_speed;
+	if (!speed || speed == init_speed)
+		return 0;
 
-			err = bcm_set_baudrate(hu, speed);
-			if (!err)
-				host_set_baudrate(hu, speed);
-		}
+	err = bcm_wait_cts_and_reset(hu);
+	if (err)
+		return err;
+
+	err = bcm_set_baudrate(hu, speed);
+	if (err)
+		return err;
+	bcm_host_set_baudrate_settled(hu, speed);
+	if (hu->serdev) {
+		err = serdev_device_wait_for_cts(hu->serdev, true, 500);
+		if (err)
+			bt_dev_dbg(hu->hdev, "BCM: post-baud CTS wait (%d)", err);
 	}
 
-	err = btbcm_initialize(hu->hdev, &fw_load_done, use_autobaud_mode);
+	return 0;
+}
+
+static int bcm_setup_once(struct hci_uart *hu, bool use_autobaud_mode,
+			  unsigned int prebaud_cap)
+{
+	struct bcm_data *bcm = hu->priv;
+	bool fw_load_done = false;
+	unsigned int speed;
+	int err;
+
+	err = bcm_prepare_prebaud_speed(hu, use_autobaud_mode, prebaud_cap);
+	if (!err)
+		err = btbcm_initialize(hu->hdev, &fw_load_done,
+				       use_autobaud_mode);
 	if (err)
 		return err;
 
@@ -681,7 +934,7 @@ static int bcm_setup(struct hci_uart *hu)
 		speed = 0;
 
 	if (speed)
-		host_set_baudrate(hu, speed);
+		bcm_host_set_baudrate_settled(hu, speed);
 
 	/* Operational speed if any */
 	if (hu->oper_speed)
@@ -695,8 +948,15 @@ static int bcm_setup(struct hci_uart *hu)
 
 	if (speed) {
 		err = bcm_set_baudrate(hu, speed);
-		if (!err)
-			host_set_baudrate(hu, speed);
+		if (err)
+			return err;
+		bcm_host_set_baudrate_settled(hu, speed);
+		if (hu->serdev) {
+			err = serdev_device_wait_for_cts(hu->serdev, true, 500);
+			if (err)
+				bt_dev_dbg(hu->hdev,
+					   "BCM: oper-baud CTS wait (%d)", err);
+		}
 	}
 
 	/* PCM parameters if provided */
@@ -720,8 +980,65 @@ static int bcm_setup(struct hci_uart *hu)
 	if (hci_test_quirk(hu->hdev, HCI_QUIRK_INVALID_BDADDR))
 		hci_set_quirk(hu->hdev, HCI_QUIRK_USE_BDADDR_PROPERTY);
 
-	if (!bcm_request_irq(bcm))
+	if (!bcm_request_irq(bcm)) {
 		err = bcm_setup_sleep(hu);
+		if (!err && bcm->dev)
+			pm_runtime_mark_last_busy(bcm->dev->dev);
+	}
+
+	return err;
+}
+
+static int bcm_setup(struct hci_uart *hu)
+{
+	struct bcm_data *bcm = hu->priv;
+	bool use_autobaud_mode = (bcm->dev ? bcm->dev->use_autobaud_mode : 0);
+	unsigned int init_speed = hu->init_speed ?: hu->proto->init_speed;
+	int attempt, err;
+
+	bt_dev_dbg(hu->hdev, "hu %p", hu);
+
+	hu->hdev->set_diag = bcm_set_diag;
+	hu->hdev->set_bdaddr = btbcm_set_bdaddr;
+
+	/*
+	 * If a previous setup attempt failed while the controller stayed
+	 * powered (for example at oper_speed or in minidrv), cycle BT_REG_ON
+	 * before sending 115200-baud commands on the next open.
+	 */
+	if (bcm->dev && bcm->dev->setup_dirty && bcm->dev->res_enabled &&
+	    bcm->dev->shutdown) {
+		bt_dev_warn(hu->hdev,
+			    "BCM: Previous setup failed with power on, power-cycling BT_REG_ON");
+		err = bcm_power_cycle_to_init(hu, init_speed);
+		if (err)
+			return err;
+		msleep(100);
+	}
+	if (bcm->dev)
+		bcm->dev->setup_dirty = true;
+
+	for (attempt = 0; attempt <= 2; attempt++) {
+		unsigned int prebaud_cap = attempt ? 1500000 : 0;
+
+		err = bcm_setup_once(hu, use_autobaud_mode, prebaud_cap);
+		if (!err) {
+			if (bcm->dev)
+				bcm->dev->setup_dirty = false;
+			return 0;
+		}
+		if (err != -ETIMEDOUT || attempt == 2 || !bcm->dev ||
+		    !bcm->dev->shutdown)
+			break;
+
+		bt_dev_warn(hu->hdev,
+			    "BCM: Setup timed out (%d), power-cycling and retrying (%d/2)",
+			    err, attempt + 1);
+		err = bcm_power_cycle_to_init(hu, init_speed);
+		if (err)
+			return err;
+		msleep(100);
+	}
 
 	return err;
 }
@@ -768,26 +1085,36 @@ static const struct h4_recv_pkt bcm_recv_pkts[] = {
 static int bcm_recv(struct hci_uart *hu, const void *data, int count)
 {
 	struct bcm_data *bcm = hu->priv;
+	unsigned long flags;
+	bool rx_idle;
 
 	if (!test_bit(HCI_UART_REGISTERED, &hu->flags))
 		return -EUNATCH;
 
+	spin_lock_irqsave(&bcm->rx_lock, flags);
 	bcm->rx_skb = h4_recv_buf(hu, bcm->rx_skb, data, count,
 				  bcm_recv_pkts, ARRAY_SIZE(bcm_recv_pkts));
 	if (IS_ERR(bcm->rx_skb)) {
 		int err = PTR_ERR(bcm->rx_skb);
-		bt_dev_err(hu->hdev, "Frame reassembly failed (%d)", err);
+
 		bcm->rx_skb = NULL;
+		spin_unlock_irqrestore(&bcm->rx_lock, flags);
+		bt_dev_err(hu->hdev, "Frame reassembly failed (%d)", err);
 		return err;
-	} else if (!bcm->rx_skb) {
-		/* Delay auto-suspend when receiving completed packet */
-		mutex_lock(&bcm_device_lock);
-		if (bcm->dev && bcm_device_exists(bcm->dev)) {
-			pm_runtime_get(bcm->dev->dev);
-			pm_runtime_put_autosuspend(bcm->dev->dev);
-		}
-		mutex_unlock(&bcm_device_lock);
 	}
+	rx_idle = !bcm->rx_skb;
+	spin_unlock_irqrestore(&bcm->rx_lock, flags);
+
+	/* Delay auto-suspend while receiving packets */
+	mutex_lock(&bcm_device_lock);
+	if (bcm->dev && bcm_device_exists(bcm->dev)) {
+		if (rx_idle)
+			pm_runtime_get(bcm->dev->dev);
+		pm_runtime_mark_last_busy(bcm->dev->dev);
+		if (rx_idle)
+			pm_runtime_put_autosuspend(bcm->dev->dev);
+	}
+	mutex_unlock(&bcm_device_lock);
 
 	return count;
 }
@@ -821,8 +1148,10 @@ static struct sk_buff *bcm_dequeue(struct hci_uart *hu)
 
 	skb = skb_dequeue(&bcm->txq);
 
-	if (bdev)
+	if (bdev) {
+		pm_runtime_mark_last_busy(bdev->dev);
 		pm_runtime_put_autosuspend(bdev->dev);
+	}
 
 	mutex_unlock(&bcm_device_lock);
 
@@ -838,7 +1167,10 @@ static int bcm_suspend_device(struct device *dev)
 	bt_dev_dbg(bdev, "");
 
 	if (!bdev->is_suspended && bdev->hu) {
-		hci_uart_set_flow_control(bdev->hu, true);
+		if (bdev->hu->serdev)
+			serdev_device_wait_until_sent(bdev->hu->serdev,
+						      msecs_to_jiffies(100));
+		bcm_runtime_set_rts(bdev->hu, false);
 
 		/* Once this returns, driver suspends BT via GPIO */
 		bdev->is_suspended = true;
@@ -849,7 +1181,7 @@ static int bcm_suspend_device(struct device *dev)
 	if (err) {
 		if (bdev->is_suspended && bdev->hu) {
 			bdev->is_suspended = false;
-			hci_uart_set_flow_control(bdev->hu, false);
+			bcm_runtime_set_rts(bdev->hu, true);
 		}
 		return -EBUSY;
 	}
@@ -873,14 +1205,21 @@ static int bcm_resume_device(struct device *dev)
 		return err;
 	}
 
-	bt_dev_dbg(bdev, "resume, delaying 15 ms");
-	msleep(15);
+	bt_dev_dbg(bdev, "resume, delaying 20 ms");
+	msleep(20);
 
 	/* When this executes, the device has woken up already */
 	if (bdev->is_suspended && bdev->hu) {
 		bdev->is_suspended = false;
 
-		hci_uart_set_flow_control(bdev->hu, false);
+		bcm_runtime_set_rts(bdev->hu, true);
+		if (bdev->hu->serdev && bdev->device_wakeup) {
+			err = serdev_device_wait_for_cts(bdev->hu->serdev,
+							 true, 100);
+			if (err)
+				bt_dev_dbg(bdev, "CTS wake wait timed out (%d)",
+					   err);
+		}
 	}
 
 	return 0;
@@ -954,6 +1293,7 @@ unlock:
 	if (!err) {
 		pm_runtime_disable(dev);
 		pm_runtime_set_active(dev);
+		pm_runtime_mark_last_busy(dev);
 		pm_runtime_enable(dev);
 	}
 
@@ -1431,7 +1771,7 @@ static const struct hci_uart_proto bcm_proto = {
 	.id		= HCI_UART_BCM,
 	.name		= "Broadcom",
 	.manufacturer	= 15,
-	.init_speed	= 115200,
+	.init_speed	= BCM_INIT_SPEED,
 	.open		= bcm_open,
 	.close		= bcm_close,
 	.flush		= bcm_flush,
