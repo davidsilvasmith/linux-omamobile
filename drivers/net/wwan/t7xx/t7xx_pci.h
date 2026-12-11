@@ -27,6 +27,8 @@
 
 #include "t7xx_reg.h"
 
+struct t7xx_a900a_fw_ctx;
+
 struct t7xx_chip_cfg {
 	bool is_a900a;
 	u32 reg_atr_table;
@@ -89,6 +91,7 @@ struct t7xx_pci_dev {
 	const struct t7xx_chip_cfg *chip;
 	struct t7xx_addr_base	base_addr;
 	struct t7xx_modem	*md;
+	struct t7xx_a900a_fw_ctx *a900a_fw;
 	struct t7xx_ccmni_ctrl	*ccmni_ctlb;
 	bool			rgu_pci_irq_en;
 	struct completion	init_done;

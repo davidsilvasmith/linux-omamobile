@@ -36,6 +36,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/spinlock.h>
 
+#include "t7xx_a900a_fw.h"
 #include "t7xx_mhccif.h"
 #include "t7xx_modem_ops.h"
 #include "t7xx_pci.h"
@@ -203,10 +204,62 @@ static ssize_t a900a_stage3_show(struct device *dev,
 
 static DEVICE_ATTR_RO(a900a_stage3);
 
+static ssize_t a900a_stage4_show(struct device *dev,
+				 struct device_attribute *attr,
+				 char *buf)
+{
+	struct pci_dev *pdev = to_pci_dev(dev);
+	struct t7xx_pci_dev *t7xx_dev = pci_get_drvdata(pdev);
+	struct t7xx_a900a_fw_ctx *ctx;
+	u32 dev_sts;
+
+	if (!t7xx_dev)
+		return -ENODEV;
+
+	if (!t7xx_dev->chip || !t7xx_dev->chip->is_a900a || !t7xx_dev->a900a_fw)
+		return sysfs_emit(buf, "unsupported\n");
+
+	ctx = t7xx_dev->a900a_fw;
+	dev_sts = ioread32(IREG_BASE(t7xx_dev) + T7XX_PCIE_MISC_DEV_STATUS);
+
+	return sysfs_emit(buf,
+			"state=%s last_step=%s last_err=%d dev_sts=0x%08x stage=%u auth=%d boot=%d sys=%d modem=%d\n",
+			t7xx_a900a_fw_state_name(ctx->state),
+			ctx->last_step ? ctx->last_step : "none",
+			ctx->last_err, dev_sts,
+			(u32)FIELD_GET(MISC_STAGE_MASK, dev_sts),
+			ctx->auth_sent, ctx->boot_sent, ctx->sys_sent,
+			ctx->modem_sent);
+}
+
+static ssize_t a900a_stage4_store(struct device *dev,
+				  struct device_attribute *attr,
+				  const char *buf, size_t count)
+{
+	struct pci_dev *pdev = to_pci_dev(dev);
+	struct t7xx_pci_dev *t7xx_dev = pci_get_drvdata(pdev);
+	int ret;
+
+	if (!t7xx_dev || !t7xx_dev->md || !t7xx_dev->md->fsm_ctl)
+		return -ENODEV;
+
+	if (!t7xx_dev->chip || !t7xx_dev->chip->is_a900a)
+		return -EOPNOTSUPP;
+
+	if (!sysfs_streq(buf, "load") && !sysfs_streq(buf, "1"))
+		return -EINVAL;
+
+	ret = t7xx_fsm_append_cmd(t7xx_dev->md->fsm_ctl, FSM_CMD_START, 0);
+	return ret ? ret : count;
+}
+
+static DEVICE_ATTR_RW(a900a_stage4);
+
 static struct attribute *t7xx_attr[] = {
 	&dev_attr_t7xx_mode.attr,
 	&dev_attr_t7xx_debug_ports.attr,
 	&dev_attr_a900a_stage3.attr,
+	&dev_attr_a900a_stage4.attr,
 	NULL
 };
 
@@ -1058,10 +1111,16 @@ static int t7xx_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		ret = t7xx_a900a_stage3_probe(t7xx_dev);
 		if (ret)
 			return ret;
-	} else {
-		ret = t7xx_md_init(t7xx_dev);
+
+		ret = t7xx_a900a_fw_init(t7xx_dev);
 		if (ret)
 			return ret;
+	}
+
+	ret = t7xx_md_init(t7xx_dev);
+	if (ret) {
+		t7xx_a900a_fw_exit(t7xx_dev);
+		return ret;
 	}
 
 	t7xx_pcie_mac_interrupts_dis(t7xx_dev);
@@ -1087,6 +1146,7 @@ err_remove_group:
 err_md_exit:
 	if (t7xx_dev->md)
 		t7xx_md_exit(t7xx_dev);
+	t7xx_a900a_fw_exit(t7xx_dev);
 	return ret;
 }
 
@@ -1101,6 +1161,7 @@ static void t7xx_pci_remove(struct pci_dev *pdev)
 			   &t7xx_attribute_group);
 	if (t7xx_dev->md)
 		t7xx_md_exit(t7xx_dev);
+	t7xx_a900a_fw_exit(t7xx_dev);
 
 	for (i = 0; i < EXT_INT_NUM; i++) {
 		if (!t7xx_dev->intr_handler[i])
