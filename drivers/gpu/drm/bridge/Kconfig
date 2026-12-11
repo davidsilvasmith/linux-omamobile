@@ -491,6 +491,23 @@ config DRM_TI_TPD12S015
 	  Texas Instruments TPD12S015 HDMI level shifter and ESD protection
 	  driver.
 
+config DRM_VERISILICON_DSI2H
+	tristate "Verisilicon DC9x00 MIPI DSI2 host bridge"
+	depends on OF
+	depends on COMMON_CLK
+	select DRM_KMS_HELPER
+	select DRM_MIPI_DSI
+	select DRM_PANEL_BRIDGE
+	select GENERIC_PHY
+	select GENERIC_PHY_MIPI_DPHY
+	select REGMAP_MMIO
+	help
+	  Enable this to support the DSI host that connects the Verisilicon
+	  DC9x00 display controller of the Google Tensor G6 (Malibu) to a
+	  command-mode DSI panel.
+	  To compile this driver as a module, choose M here: the module will
+	  be called verisilicon-dsi2h.
+
 config DRM_WAVESHARE_BRIDGE
 	tristate "Waveshare DSI bridge"
 	depends on OF
