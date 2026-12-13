@@ -307,6 +307,16 @@ static int t7xx_port_rfs_disable_chl(struct t7xx_port *port)
 	return 0;
 }
 
+static int t7xx_port_sink_recv_skb(struct t7xx_port *port, struct sk_buff *skb)
+{
+	dev_kfree_skb_any(skb);
+	return 0;
+}
+
+static struct port_ops t7xx_sink_port_ops = {
+	.recv_skb = t7xx_port_sink_recv_skb,
+};
+
 static struct port_ops t7xx_rfs_port_ops = {
 	.init = t7xx_port_rfs_init,
 	.uninit = t7xx_port_rfs_uninit,
@@ -391,6 +401,14 @@ static const struct t7xx_port_conf t7xx_port_conf[] = {
 		.path_id = CLDMA_ID_MD,
 		.ops = &t7xx_rfs_port_ops,
 		.name = "mdrfs",
+	}, {
+		.tx_ch = PORT_CH_MD_LOG_NTFY_TX,
+		.rx_ch = PORT_CH_MD_LOG_NTFY_RX,
+		.txq_index = Q_IDX_AT_CMD,
+		.rxq_index = Q_IDX_AT_CMD,
+		.path_id = CLDMA_ID_MD,
+		.ops = &t7xx_sink_port_ops,
+		.name = "mdlogntfy",
 	}, {
 		.tx_ch = PORT_CH_AP_RFS_TX,
 		.rx_ch = PORT_CH_AP_RFS_RX,
@@ -611,7 +629,9 @@ int t7xx_port_send_skb(struct t7xx_port *port, struct sk_buff *skb, unsigned int
 
 		switch (md_state) {
 		case MD_STATE_EXCEPTION:
-			if (port_conf->tx_ch != PORT_CH_MD_LOG_TX)
+			if (port_conf->tx_ch != PORT_CH_MD_LOG_TX &&
+			    port_conf->tx_ch != PORT_CH_MD_RFS_TX &&
+			    port_conf->tx_ch != PORT_CH_AP_RFS_TX)
 				return -EBUSY;
 			break;
 
