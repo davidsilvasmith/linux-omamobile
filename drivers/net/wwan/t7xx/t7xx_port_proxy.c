@@ -34,6 +34,7 @@
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/uaccess.h>
+#include <linux/unaligned.h>
 #include <linux/wait.h>
 #include <linux/wwan.h>
 
@@ -59,6 +60,85 @@
 
 #define T7XX_MAX_POSSIBLE_PORTS_NUM	\
 	(max(ARRAY_SIZE(t7xx_port_conf), ARRAY_SIZE(t7xx_early_port_conf)))
+
+#define T7XX_SAPRFS_TLV_MAGIC		0x12345678U
+#define T7XX_SAPRFS_TLV_TYPE_NESTED	0x0010U
+#define T7XX_SAPRFS_MAX_FRAME_LEN	(256U * 1024U)
+#define T7XX_SAPRFS_TX_CHUNK_MAX	3456U
+#define T7XX_RFS_RX_QUEUE_MAXLEN	256
+
+static bool t7xx_saprfs_expected_len(const u8 *data, unsigned int len, u32 *out_len)
+{
+	u32 magic, cnt, off, i;
+
+	if (len < 12)
+		return false;
+
+	magic = get_unaligned_le32(data);
+	cnt = get_unaligned_le32(data + 4);
+	if (magic != T7XX_SAPRFS_TLV_MAGIC)
+		return false;
+
+	if (!cnt) {
+		*out_len = 12;
+		return true;
+	}
+
+	off = 12;
+	for (i = 0; i < cnt; i++) {
+		u32 item_len;
+
+		if (off + 8 > len)
+			return false;
+
+		item_len = get_unaligned_le32(data + off + 4);
+		if (off + 8 > T7XX_SAPRFS_MAX_FRAME_LEN ||
+		    item_len > T7XX_SAPRFS_MAX_FRAME_LEN - off - 8)
+			return false;
+
+		off += 8 + item_len;
+		if (i + 1 < cnt && off >= len)
+			return false;
+	}
+
+	*out_len = off;
+	return true;
+}
+
+static bool t7xx_saprfs_is_outer_frame_hdr(const u8 *data, unsigned int len)
+{
+	if (len < 20)
+		return false;
+
+	return get_unaligned_le32(data) == T7XX_SAPRFS_TLV_MAGIC &&
+	       get_unaligned_le32(data + 4) == 1 &&
+	       get_unaligned_le32(data + 8) == 1 &&
+	       get_unaligned_le16(data + 14) == T7XX_SAPRFS_TLV_TYPE_NESTED;
+}
+
+static int t7xx_rfs_copy_skb_to_user(char __user *buf, const struct sk_buff *skb)
+{
+	unsigned int headlen = skb_headlen(skb);
+	struct sk_buff *frag;
+	size_t off = 0;
+
+	if (headlen) {
+		if (copy_to_user(buf, skb->data, headlen))
+			return -EFAULT;
+		off += headlen;
+	}
+
+	skb_walk_frags(skb, frag) {
+		if (!frag->len)
+			continue;
+
+		if (copy_to_user(buf + off, frag->data, frag->len))
+			return -EFAULT;
+		off += frag->len;
+	}
+
+	return 0;
+}
 
 static int t7xx_port_rfs_open(struct inode *inode, struct file *file)
 {
@@ -88,6 +168,7 @@ static ssize_t t7xx_port_rfs_read(struct file *file, char __user *buf,
 {
 	struct t7xx_port *port = file->private_data;
 	struct sk_buff *skb;
+	ssize_t total;
 	int ret;
 
 	if (!port || !READ_ONCE(port->rfs.misc_registered))
@@ -116,9 +197,15 @@ static ssize_t t7xx_port_rfs_read(struct file *file, char __user *buf,
 		return -EMSGSIZE;
 	}
 
-	ret = copy_to_user(buf, skb->data, skb->len) ? -EFAULT : (ssize_t)skb->len;
+	ret = t7xx_rfs_copy_skb_to_user(buf, skb);
+	if (ret < 0) {
+		dev_kfree_skb(skb);
+		return ret;
+	}
+
+	total = skb->len;
 	consume_skb(skb);
-	return ret;
+	return total;
 }
 
 static ssize_t t7xx_port_rfs_write(struct file *file, const char __user *buf,
@@ -127,9 +214,8 @@ static ssize_t t7xx_port_rfs_write(struct file *file, const char __user *buf,
 	struct t7xx_port *port = file->private_data;
 	const struct t7xx_port_conf *port_conf;
 	struct t7xx_pci_dev *t7xx_dev;
-	unsigned int mtu, max_payload, idx;
-	struct sk_buff *skb;
-	u32 word0 = 0;
+	unsigned int mtu, max_payload, chunk_max, idx;
+	size_t offset = 0;
 	int ret;
 
 	if (!port || !READ_ONCE(port->rfs.misc_registered))
@@ -140,38 +226,55 @@ static ssize_t t7xx_port_rfs_write(struct file *file, const char __user *buf,
 	mtu = t7xx_get_port_mtu(port);
 	max_payload = mtu > sizeof(struct ccci_header) ?
 		      mtu - sizeof(struct ccci_header) : 0;
-	if (!count || count > max_payload)
+	if (!count || !max_payload || count > T7XX_SAPRFS_MAX_FRAME_LEN)
 		return -EMSGSIZE;
 
-	skb = t7xx_port_alloc_skb(count);
-	if (!skb)
-		return -ENOMEM;
-
-	if (copy_from_user(skb_put(skb, count), buf, count)) {
-		dev_kfree_skb(skb);
-		return -EFAULT;
-	}
-
-	if (skb->len >= sizeof(u32))
-		word0 = le32_to_cpu(*(__le32 *)skb->data);
+	chunk_max = max_payload;
+	if (port_conf->tx_ch == PORT_CH_AP_RFS_TX &&
+	    chunk_max > T7XX_SAPRFS_TX_CHUNK_MAX)
+		chunk_max = T7XX_SAPRFS_TX_CHUNK_MAX;
 
 	idx = port_conf->path_id == CLDMA_ID_MD ? 0 : 1;
-	atomic_inc(&t7xx_dev->rfs_tx_cnt[idx]);
-	t7xx_dev->rfs_last_tx_op[idx] = word0;
-	if (atomic_read(&t7xx_dev->rfs_tx_cnt[idx]) <= 8)
-		dev_info(port->dev,
-			 "a900a_hs_trace rfs_tx port=%s tx_ch=0x%x len=%zu op=0x%08x cnt=%d head=%*ph\n",
-			 port_conf->name, port_conf->tx_ch, count, word0,
-			 atomic_read(&t7xx_dev->rfs_tx_cnt[idx]),
-			 min_t(int, skb->len, 48), skb->data);
 
-	ret = t7xx_port_send_skb(port, skb, 0, 0);
-	if (ret) {
-		dev_err_ratelimited(port->dev,
-				    "a900a_hs_trace rfs_tx err port=%s len=%zu ret=%d\n",
-				    port_conf->name, count, ret);
-		dev_kfree_skb(skb);
-		return ret;
+	while (offset < count) {
+		size_t chunk = min_t(size_t, count - offset, chunk_max);
+		struct sk_buff *skb;
+		u32 word0 = 0;
+
+		skb = t7xx_port_alloc_skb(chunk);
+		if (!skb)
+			return offset ? (ssize_t)offset : -ENOMEM;
+
+		if (copy_from_user(skb_put(skb, chunk), buf + offset, chunk)) {
+			dev_kfree_skb(skb);
+			return offset ? (ssize_t)offset : -EFAULT;
+		}
+
+		if (!offset) {
+			if (skb->len >= sizeof(u32))
+				word0 = le32_to_cpu(*(__le32 *)skb->data);
+
+			atomic_inc(&t7xx_dev->rfs_tx_cnt[idx]);
+			t7xx_dev->rfs_last_tx_op[idx] = word0;
+			if (atomic_read(&t7xx_dev->rfs_tx_cnt[idx]) <= 8)
+				dev_info(port->dev,
+					 "a900a_hs_trace rfs_tx port=%s tx_ch=0x%x len=%zu op=0x%08x cnt=%d head=%*ph\n",
+					 port_conf->name, port_conf->tx_ch,
+					 count, word0,
+					 atomic_read(&t7xx_dev->rfs_tx_cnt[idx]),
+					 min_t(int, skb->len, 48), skb->data);
+		}
+
+		ret = t7xx_port_send_skb(port, skb, 0, 0);
+		if (ret) {
+			dev_err_ratelimited(port->dev,
+					    "a900a_hs_trace rfs_tx err port=%s len=%zu off=%zu ret=%d\n",
+					    port_conf->name, count, offset, ret);
+			dev_kfree_skb(skb);
+			return offset ? (ssize_t)offset : ret;
+		}
+
+		offset += chunk;
 	}
 
 	return count;
@@ -214,7 +317,7 @@ static int t7xx_port_rfs_init(struct t7xx_port *port)
 	if (port->rfs.misc_registered)
 		return 0;
 
-	port->rx_length_th = RX_QUEUE_MAXLEN;
+	port->rx_length_th = T7XX_RFS_RX_QUEUE_MAXLEN;
 	port->rfs.miscdev.minor = MISC_DYNAMIC_MINOR;
 	port->rfs.miscdev.name = kasprintf(GFP_KERNEL, "t7xx_%s", port_conf->name);
 	if (!port->rfs.miscdev.name)
@@ -239,15 +342,106 @@ static int t7xx_port_rfs_init(struct t7xx_port *port)
 
 static void t7xx_port_rfs_uninit(struct t7xx_port *port)
 {
+	struct sk_buff *reasm;
+	unsigned long flags;
+
 	if (!port->rfs.misc_registered)
 		return;
 
 	WRITE_ONCE(port->rfs.misc_registered, false);
 	wake_up_interruptible_all(&port->rx_wq);
 	misc_deregister(&port->rfs.miscdev);
+
+	spin_lock_irqsave(&port->port_update_lock, flags);
+	reasm = port->rfs.rx_reasm_head;
+	port->rfs.rx_reasm_head = NULL;
+	port->rfs.rx_reasm_tail = NULL;
+	port->rfs.rx_reasm_expected = 0;
+	spin_unlock_irqrestore(&port->port_update_lock, flags);
+	if (reasm)
+		dev_kfree_skb_any(reasm);
+
 	skb_queue_purge(&port->rx_skb_list);
 	kfree(port->rfs.miscdev.name);
 	port->rfs.miscdev.name = NULL;
+}
+
+static struct sk_buff *t7xx_port_rfs_reasm_rx(struct t7xx_port *port,
+					      struct sk_buff *skb)
+{
+	const struct t7xx_port_conf *port_conf = port->port_conf;
+	struct sk_buff *head, *stale = NULL;
+	unsigned long flags;
+	u32 expected = 0;
+	bool has_hdr;
+
+	if (port_conf->rx_ch != PORT_CH_AP_RFS_RX)
+		return skb;
+
+	has_hdr = t7xx_saprfs_expected_len(skb->data, skb->len, &expected);
+
+	spin_lock_irqsave(&port->port_update_lock, flags);
+	head = port->rfs.rx_reasm_head;
+	if (head && has_hdr &&
+	    t7xx_saprfs_is_outer_frame_hdr(skb->data, skb->len)) {
+		dev_warn_ratelimited(port->dev,
+				     "saprfs truncated frame %u/%u, starting new frame\n",
+				     head->len, port->rfs.rx_reasm_expected);
+		stale = head;
+		head = NULL;
+		port->rfs.rx_reasm_head = NULL;
+		port->rfs.rx_reasm_tail = NULL;
+		port->rfs.rx_reasm_expected = 0;
+	}
+
+	if (!head) {
+		if (!has_hdr) {
+			spin_unlock_irqrestore(&port->port_update_lock, flags);
+			if (stale)
+				dev_kfree_skb_any(stale);
+			dev_warn_ratelimited(port->dev,
+					     "Drop orphan %s RFS continuation len=%u\n",
+					     port_conf->name, skb->len);
+			dev_kfree_skb_any(skb);
+			return NULL;
+		}
+
+		if (expected <= skb->len) {
+			spin_unlock_irqrestore(&port->port_update_lock, flags);
+			if (stale)
+				dev_kfree_skb_any(stale);
+			return skb;
+		}
+
+		skb->next = NULL;
+		port->rfs.rx_reasm_head = skb;
+		port->rfs.rx_reasm_tail = NULL;
+		port->rfs.rx_reasm_expected = expected;
+		spin_unlock_irqrestore(&port->port_update_lock, flags);
+		if (stale)
+			dev_kfree_skb_any(stale);
+		return NULL;
+	}
+
+	skb->next = NULL;
+	if (!port->rfs.rx_reasm_tail)
+		skb_shinfo(head)->frag_list = skb;
+	else
+		port->rfs.rx_reasm_tail->next = skb;
+	port->rfs.rx_reasm_tail = skb;
+	head->len += skb->len;
+	head->data_len += skb->len;
+
+	if (head->len < port->rfs.rx_reasm_expected) {
+		spin_unlock_irqrestore(&port->port_update_lock, flags);
+		return NULL;
+	}
+
+	port->rfs.rx_reasm_head = NULL;
+	port->rfs.rx_reasm_tail = NULL;
+	port->rfs.rx_reasm_expected = 0;
+	spin_unlock_irqrestore(&port->port_update_lock, flags);
+	return head;
 }
 
 static int t7xx_port_rfs_recv_skb(struct t7xx_port *port, struct sk_buff *skb)
@@ -257,7 +451,16 @@ static int t7xx_port_rfs_recv_skb(struct t7xx_port *port, struct sk_buff *skb)
 	unsigned int idx = port_conf->path_id == CLDMA_ID_MD ? 0 : 1;
 	u32 word0 = 0;
 
-	if (skb->len >= sizeof(u32))
+	if (!READ_ONCE(port->rfs.misc_registered)) {
+		dev_kfree_skb_any(skb);
+		return 0;
+	}
+
+	skb = t7xx_port_rfs_reasm_rx(port, skb);
+	if (!skb)
+		return 0;
+
+	if (skb_headlen(skb) >= sizeof(u32))
 		word0 = le32_to_cpu(*(__le32 *)skb->data);
 
 	atomic_inc(&t7xx_dev->rfs_rx_cnt[idx]);
@@ -268,7 +471,7 @@ static int t7xx_port_rfs_recv_skb(struct t7xx_port *port, struct sk_buff *skb)
 			 "a900a_hs_trace rfs_rx port=%s rx_ch=0x%x len=%u op=0x%08x cnt=%d head=%*ph\n",
 			 port_conf->name, port_conf->rx_ch, skb->len, word0,
 			 atomic_read(&t7xx_dev->rfs_rx_cnt[idx]),
-			 min_t(int, skb->len, 64), skb->data);
+			 min_t(int, skb_headlen(skb), 64), skb->data);
 	else
 		dev_info_ratelimited(port->dev,
 				     "a900a_hs_trace rfs_rx port=%s rx_ch=0x%x len=%u op=0x%08x cnt=%d\n",
@@ -293,17 +496,21 @@ static int t7xx_port_rfs_recv_skb(struct t7xx_port *port, struct sk_buff *skb)
 
 static int t7xx_port_rfs_enable_chl(struct t7xx_port *port)
 {
-	spin_lock(&port->port_update_lock);
+	unsigned long flags;
+
+	spin_lock_irqsave(&port->port_update_lock, flags);
 	port->chan_enable = true;
-	spin_unlock(&port->port_update_lock);
+	spin_unlock_irqrestore(&port->port_update_lock, flags);
 	return 0;
 }
 
 static int t7xx_port_rfs_disable_chl(struct t7xx_port *port)
 {
-	spin_lock(&port->port_update_lock);
+	unsigned long flags;
+
+	spin_lock_irqsave(&port->port_update_lock, flags);
 	port->chan_enable = false;
-	spin_unlock(&port->port_update_lock);
+	spin_unlock_irqrestore(&port->port_update_lock, flags);
 	return 0;
 }
 
