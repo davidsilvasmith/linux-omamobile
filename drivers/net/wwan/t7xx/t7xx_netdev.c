@@ -365,6 +365,12 @@ static int t7xx_ccmni_md_state_callback(enum md_state state, void *para)
 
 	switch (state) {
 	case MD_STATE_READY:
+		ret = t7xx_dpmaif_md_state_callback(ctlb->hif_ctrl, state);
+		if (ret < 0) {
+			dev_err(dev, "DPMAIF md state callback err, state=%d\n", state);
+			break;
+		}
+
 		ret = t7xx_ccmni_register_wwan(ctlb);
 		if (!ret)
 			t7xx_ccmni_start(ctlb);

@@ -66,7 +66,7 @@ enum mtk_feature_support_type {
 
 static unsigned int t7xx_get_interrupt_status(struct t7xx_pci_dev *t7xx_dev)
 {
-	return t7xx_mhccif_read_sw_int_sts(t7xx_dev) & D2H_SW_INT_MASK;
+	return t7xx_mhccif_read_sw_int_sts(t7xx_dev) & t7xx_mhccif_d2h_sw_int_mask(t7xx_dev);
 }
 
 /**
@@ -118,8 +118,9 @@ int t7xx_pci_mhccif_isr(struct t7xx_pci_dev *t7xx_dev)
 				atomic_inc(&t7xx_dev->mhccif_queued_events);
 			action = "ccif_ex";
 		}
-	} else if (md->exp_id & D2H_INT_PORT_ENUM) {
-		md->exp_id &= ~D2H_INT_PORT_ENUM;
+	} else if (t7xx_mhccif_d2h_port_enum_bit(t7xx_dev) &&
+		   (md->exp_id & t7xx_mhccif_d2h_port_enum_bit(t7xx_dev))) {
+		md->exp_id &= ~t7xx_mhccif_d2h_port_enum_bit(t7xx_dev);
 
 		if (ctl->curr_state == FSM_STATE_INIT || ctl->curr_state == FSM_STATE_PRE_START ||
 		    ctl->curr_state == FSM_STATE_STOPPED) {
@@ -130,14 +131,37 @@ int t7xx_pci_mhccif_isr(struct t7xx_pci_dev *t7xx_dev)
 		} else {
 			action = "port_enum_ignored_state";
 		}
-	} else if (ctl->md_state == MD_STATE_WAITING_FOR_HS1) {
+	} else if (ctl->md_state == MD_STATE_WAITING_FOR_HS1 ||
+		   (t7xx_mhccif_is_a900a(t7xx_dev) &&
+		    ctl->md_state == MD_STATE_WAITING_FOR_HS2)) {
+		u32 md_hk = t7xx_mhccif_d2h_async_md_hk_bit(t7xx_dev);
+		u32 ap_hk = t7xx_mhccif_d2h_async_ap_hk_bit(t7xx_dev);
+		bool handled_md = false, handled_ap = false;
+
 		mask = t7xx_mhccif_mask_get(t7xx_dev);
-		if ((md->exp_id & D2H_INT_ASYNC_MD_HK) && !(mask & D2H_INT_ASYNC_MD_HK)) {
-			md->exp_id &= ~D2H_INT_ASYNC_MD_HK;
+		if ((md->exp_id & md_hk) && !(mask & md_hk)) {
+			md->exp_id &= ~md_hk;
 			if (queue_work(md->handshake_wq, &md->handshake_work))
 				atomic_inc(&t7xx_dev->mhccif_queued_events);
-			action = "async_md_hk";
+			t7xx_mhccif_mask_set(t7xx_dev, md_hk);
+			handled_md = true;
 		}
+
+		if (t7xx_mhccif_is_a900a(t7xx_dev) &&
+		    (md->exp_id & ap_hk) && !(mask & ap_hk)) {
+			md->exp_id &= ~ap_hk;
+			if (queue_work(md->handshake_wq, &md->ap_handshake_work))
+				atomic_inc(&t7xx_dev->mhccif_queued_events);
+			t7xx_mhccif_mask_set(t7xx_dev, ap_hk);
+			handled_ap = true;
+		}
+
+		if (handled_md && handled_ap)
+			action = "async_md_ap_hk";
+		else if (handled_md)
+			action = "async_md_hk";
+		else if (handled_ap)
+			action = "async_ap_hk";
 	}
 	spin_unlock_bh(&md->exp_lock);
 
@@ -164,8 +188,9 @@ static void t7xx_clr_device_irq_via_pcie(struct t7xx_pci_dev *t7xx_dev)
 
 void t7xx_clear_rgu_irq(struct t7xx_pci_dev *t7xx_dev)
 {
-	/* Clear L2 */
-	t7xx_clr_device_irq_via_pcie(t7xx_dev);
+	/* Clear L2 (TOPRGU_CH_PCIE_IRQ_STA 0x1000790c is unmapped on A900A) */
+	if (!t7xx_mhccif_is_a900a(t7xx_dev))
+		t7xx_clr_device_irq_via_pcie(t7xx_dev);
 	/* Clear L1 */
 	t7xx_pcie_mac_clear_int_status(t7xx_dev, SAP_RGU_INT);
 }
@@ -392,11 +417,14 @@ static int t7xx_wait_hif_ex_hk_event(struct t7xx_modem *md, int event_id)
 
 static void t7xx_md_sys_sw_init(struct t7xx_pci_dev *t7xx_dev)
 {
+	u32 port_enum_bit = t7xx_mhccif_d2h_port_enum_bit(t7xx_dev);
+
 	/* Register the MHCCIF ISR for MD exception, port enum and
 	 * async handshake notifications.
 	 */
-	t7xx_mhccif_mask_set(t7xx_dev, D2H_SW_INT_MASK);
-	t7xx_mhccif_mask_clr(t7xx_dev, D2H_INT_PORT_ENUM);
+	t7xx_mhccif_mask_set(t7xx_dev, D2H_SW_INT_MASK | t7xx_mhccif_d2h_sw_int_mask(t7xx_dev));
+	if (port_enum_bit)
+		t7xx_mhccif_mask_clr(t7xx_dev, port_enum_bit);
 
 	/* Register RGU IRQ handler for sAP exception notification */
 	t7xx_dev->rgu_pci_irq_en = true;
@@ -699,6 +727,10 @@ void t7xx_md_event_notify(struct t7xx_modem *md, enum md_event_id evt_id)
 	bool q_md = false, q_ap = false;
 	u64 ts_ns = ktime_get_ns();
 
+	u32 port_enum_bit = t7xx_mhccif_d2h_port_enum_bit(md->t7xx_dev);
+	u32 async_md_bit = t7xx_mhccif_d2h_async_md_hk_bit(md->t7xx_dev);
+	u32 async_ap_bit = t7xx_mhccif_d2h_async_ap_hk_bit(md->t7xx_dev);
+
 	raw_sts = t7xx_mhccif_read_raw_int_sts(md->t7xx_dev);
 	raw_mask = t7xx_mhccif_raw_mask_get(md->t7xx_dev);
 	sw_sts = t7xx_mhccif_read_sw_int_sts(md->t7xx_dev);
@@ -706,12 +738,13 @@ void t7xx_md_event_notify(struct t7xx_modem *md, enum md_event_id evt_id)
 
 	switch (evt_id) {
 	case FSM_PRE_START:
-		t7xx_mhccif_mask_clr(md->t7xx_dev, D2H_INT_PORT_ENUM | D2H_INT_ASYNC_MD_HK |
-						   D2H_INT_ASYNC_AP_HK);
+		t7xx_mhccif_mask_clr(md->t7xx_dev, port_enum_bit | async_md_bit |
+						   async_ap_bit);
 		break;
 
 	case FSM_START:
-		t7xx_mhccif_mask_set(md->t7xx_dev, D2H_INT_PORT_ENUM);
+		if (port_enum_bit)
+			t7xx_mhccif_mask_set(md->t7xx_dev, port_enum_bit);
 
 		spin_lock_irqsave(&md->exp_lock, flags);
 		int_sta = t7xx_get_interrupt_status(md->t7xx_dev);
@@ -721,30 +754,30 @@ void t7xx_md_event_notify(struct t7xx_modem *md, enum md_event_id evt_id)
 		if (md->exp_id & D2H_INT_EXCEPTION_INIT) {
 			ctl->exp_flg = true;
 			md->exp_id &= ~D2H_INT_EXCEPTION_INIT;
-			md->exp_id &= ~D2H_INT_ASYNC_MD_HK;
-			md->exp_id &= ~D2H_INT_ASYNC_AP_HK;
+			md->exp_id &= ~async_md_bit;
+			md->exp_id &= ~async_ap_bit;
 		} else if (ctl->exp_flg) {
-			md->exp_id &= ~D2H_INT_ASYNC_MD_HK;
-			md->exp_id &= ~D2H_INT_ASYNC_AP_HK;
+			md->exp_id &= ~async_md_bit;
+			md->exp_id &= ~async_ap_bit;
 		} else {
-			if (md->exp_id & D2H_INT_ASYNC_MD_HK) {
+			if (md->exp_id & async_md_bit) {
 				if (queue_work(md->handshake_wq, &md->handshake_work)) {
 					atomic_inc(&md->t7xx_dev->mhccif_queued_events);
 					q_md = true;
 				}
-				md->exp_id &= ~D2H_INT_ASYNC_MD_HK;
-				t7xx_mhccif_ack_sw_int(md->t7xx_dev, D2H_INT_ASYNC_MD_HK);
-				t7xx_mhccif_mask_set(md->t7xx_dev, D2H_INT_ASYNC_MD_HK);
+				md->exp_id &= ~async_md_bit;
+				t7xx_mhccif_ack_sw_int(md->t7xx_dev, async_md_bit);
+				t7xx_mhccif_mask_set(md->t7xx_dev, async_md_bit);
 			}
 
-			if (md->exp_id & D2H_INT_ASYNC_AP_HK) {
+			if (md->exp_id & async_ap_bit) {
 				if (queue_work(md->handshake_wq, &md->ap_handshake_work)) {
 					atomic_inc(&md->t7xx_dev->mhccif_queued_events);
 					q_ap = true;
 				}
-				md->exp_id &= ~D2H_INT_ASYNC_AP_HK;
-				t7xx_mhccif_ack_sw_int(md->t7xx_dev, D2H_INT_ASYNC_AP_HK);
-				t7xx_mhccif_mask_set(md->t7xx_dev, D2H_INT_ASYNC_AP_HK);
+				md->exp_id &= ~async_ap_bit;
+				t7xx_mhccif_ack_sw_int(md->t7xx_dev, async_ap_bit);
+				t7xx_mhccif_mask_set(md->t7xx_dev, async_ap_bit);
 			}
 		}
 		spin_unlock_irqrestore(&md->exp_lock, flags);
@@ -758,8 +791,8 @@ void t7xx_md_event_notify(struct t7xx_modem *md, enum md_event_id evt_id)
 		break;
 
 	case FSM_READY:
-		t7xx_mhccif_mask_set(md->t7xx_dev, D2H_INT_ASYNC_MD_HK);
-		t7xx_mhccif_mask_set(md->t7xx_dev, D2H_INT_ASYNC_AP_HK);
+		t7xx_mhccif_mask_set(md->t7xx_dev, async_md_bit);
+		t7xx_mhccif_mask_set(md->t7xx_dev, async_ap_bit);
 		t7xx_a900a_log_hs_snapshot(md->t7xx_dev, "md_event_fsm_ready");
 		break;
 
