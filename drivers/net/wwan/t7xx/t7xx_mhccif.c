@@ -84,14 +84,56 @@ static void t7xx_mhccif_clear_interrupts(struct t7xx_pci_dev *t7xx_dev, u32 mask
 	t7xx_pcie_mac_clear_int_status(t7xx_dev, MHCCIF_INT);
 }
 
+static u32 t7xx_a900a_h2d_sw_bit(u32 channel)
+{
+	/* Match Stock D1 mtk_pm_* / mtk_pci_dev_reset_m9xx SW bit assignments */
+	switch (channel) {
+	case H2D_CH_EXCEPTION_ACK:
+		return BIT(0);
+	case H2D_CH_EXCEPTION_CLEARQ_ACK:
+		return BIT(1);
+	case H2D_CH_DS_LOCK:
+		return BIT(5);
+	case H2D_CH_SUSPEND_REQ:
+		return BIT(11);
+	case H2D_CH_RESUME_REQ:
+		return BIT(12);
+	case H2D_CH_SUSPEND_REQ_AP:
+		return BIT(13);
+	case H2D_CH_RESUME_REQ_AP:
+		return BIT(14);
+	case H2D_CH_DEVICE_RESET:
+		return BIT(2);
+	case H2D_CH_DRM_DISABLE_AP:
+		return BIT(15);
+	default:
+		return BIT(channel - 1);
+	}
+}
+
+static void t7xx_a900a_mac_active_ctrl(struct t7xx_pci_dev *t7xx_dev, bool disable)
+{
+	void __iomem *ctrl_reg = IREG_BASE(t7xx_dev) + T7XX_PCIE_MISC_CTRL;
+	u32 val;
+
+	val = ioread32(ctrl_reg);
+	if (disable)
+		val |= T7XX_PCIE_MISC_M9XX_MAC_ACTIVE_DIS;
+	else
+		val &= ~T7XX_PCIE_MISC_M9XX_MAC_ACTIVE_DIS;
+	iowrite32(val, ctrl_reg);
+}
+
 static irqreturn_t t7xx_mhccif_isr_thread(int irq, void *data)
 {
 	struct t7xx_pci_dev *t7xx_dev = data;
 	u32 raw_sts, raw_mask, sw_mask, post_raw_sts;
 	int pre_q, pre_c, post_q, post_c;
-	u32 int_status, val;
+	u32 int_status, val, sr_ack;
 	u64 ts_ns;
 
+	if (t7xx_is_a900a(t7xx_dev))
+		t7xx_a900a_mac_active_ctrl(t7xx_dev, true);
 	val = T7XX_L1_1_BIT(1) | T7XX_L1_2_BIT(1);
 	iowrite32(val, IREG_BASE(t7xx_dev) + DISABLE_ASPM_LOWPWR);
 
@@ -139,16 +181,21 @@ static irqreturn_t t7xx_mhccif_isr_thread(int irq, void *data)
 			     post_raw_sts,
 			     atomic_read(&t7xx_dev->irq_counts[MHCCIF_INT]));
 
-	if (int_status & D2H_INT_DS_LOCK_ACK)
+	if (int_status & t7xx_mhccif_d2h_ds_lock_ack_bit(t7xx_dev))
 		complete_all(&t7xx_dev->sleep_lock_acquire);
 
-	if (int_status & D2H_INT_SR_ACK)
+	sr_ack = t7xx_is_a900a(t7xx_dev) ? M9XX_D2H_INT_SR_ACK : D2H_INT_SR_ACK;
+	if (int_status & sr_ack)
 		complete(&t7xx_dev->pm_sr_ack);
 
+	if (t7xx_is_a900a(t7xx_dev))
+		t7xx_a900a_mac_active_ctrl(t7xx_dev, false);
 	iowrite32(T7XX_L1_BIT(1), IREG_BASE(t7xx_dev) + ENABLE_ASPM_LOWPWR);
 
 	int_status = t7xx_mhccif_read_sw_int_sts(t7xx_dev);
 	if (!int_status) {
+		if (t7xx_is_a900a(t7xx_dev))
+			t7xx_a900a_mac_active_ctrl(t7xx_dev, false);
 		val = T7XX_L1_1_BIT(1) | T7XX_L1_2_BIT(1);
 		iowrite32(val, IREG_BASE(t7xx_dev) + ENABLE_ASPM_LOWPWR);
 	}
@@ -230,7 +277,7 @@ void t7xx_mhccif_h2d_swint_trigger(struct t7xx_pci_dev *t7xx_dev, u32 channel)
 	u32 hw_bit;
 
 	if (t7xx_is_a900a(t7xx_dev)) {
-		hw_bit = t7xx_a900a_rc2ep_sw_to_hw(BIT(channel - 1));
+		hw_bit = t7xx_a900a_rc2ep_sw_to_hw(t7xx_a900a_h2d_sw_bit(channel));
 		iowrite32(hw_bit, mhccif_pbase + REG_RC2EP_SW_BSY);
 		iowrite32(hw_bit ? ffs(hw_bit) - 1 : channel,
 			  mhccif_pbase + REG_RC2EP_SW_TCHNUM);

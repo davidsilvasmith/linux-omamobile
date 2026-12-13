@@ -41,7 +41,9 @@
 #define Q_IDX_CTRL			0
 #define Q_IDX_MBIM_MIPC		2
 #define Q_IDX_ADB			3
+#define Q_IDX_MD_RFS			4
 #define Q_IDX_AT_CMD			5
+#define Q_IDX_AP_RFS			7
 
 #define INVALID_SEQ_NUM			GENMASK(15, 0)
 
@@ -52,6 +54,56 @@
 
 #define T7XX_MAX_POSSIBLE_PORTS_NUM	\
 	(max(ARRAY_SIZE(t7xx_port_conf), ARRAY_SIZE(t7xx_early_port_conf)))
+
+static int t7xx_port_rfs_init(struct t7xx_port *port)
+{
+	port->rx_length_th = RX_QUEUE_MAXLEN;
+	return 0;
+}
+
+static int t7xx_port_rfs_recv_skb(struct t7xx_port *port, struct sk_buff *skb)
+{
+	const struct t7xx_port_conf *port_conf = port->port_conf;
+	struct t7xx_pci_dev *t7xx_dev = port->t7xx_dev;
+	unsigned int idx = port_conf->path_id == CLDMA_ID_MD ? 0 : 1;
+	u32 word0 = 0;
+
+	if (skb->len >= sizeof(u32))
+		word0 = le32_to_cpu(*(__le32 *)skb->data);
+
+	atomic_inc(&t7xx_dev->rfs_rx_cnt[idx]);
+	t7xx_dev->rfs_last_len[idx] = skb->len;
+	t7xx_dev->rfs_last_op[idx] = word0;
+	dev_info_ratelimited(port->dev,
+			     "a900a_hs_trace rfs_rx port=%s rx_ch=0x%x len=%u op=0x%08x cnt=%d\n",
+			     port_conf->name, port_conf->rx_ch, skb->len, word0,
+			     atomic_read(&t7xx_dev->rfs_rx_cnt[idx]));
+	dev_kfree_skb_any(skb);
+	return 0;
+}
+
+static int t7xx_port_rfs_enable_chl(struct t7xx_port *port)
+{
+	spin_lock(&port->port_update_lock);
+	port->chan_enable = true;
+	spin_unlock(&port->port_update_lock);
+	return 0;
+}
+
+static int t7xx_port_rfs_disable_chl(struct t7xx_port *port)
+{
+	spin_lock(&port->port_update_lock);
+	port->chan_enable = false;
+	spin_unlock(&port->port_update_lock);
+	return 0;
+}
+
+static struct port_ops t7xx_rfs_port_ops = {
+	.init = t7xx_port_rfs_init,
+	.recv_skb = t7xx_port_rfs_recv_skb,
+	.enable_chl = t7xx_port_rfs_enable_chl,
+	.disable_chl = t7xx_port_rfs_disable_chl,
+};
 
 static const struct t7xx_port_conf t7xx_port_conf[] = {
 	{
@@ -122,6 +174,22 @@ static const struct t7xx_port_conf t7xx_port_conf[] = {
 		.name = "mipc",
 		.port_type = WWAN_PORT_MIPC,
 		.debug = true,
+	}, {
+		.tx_ch = PORT_CH_MD_RFS_TX,
+		.rx_ch = PORT_CH_MD_RFS_RX,
+		.txq_index = Q_IDX_MD_RFS,
+		.rxq_index = Q_IDX_MD_RFS,
+		.path_id = CLDMA_ID_MD,
+		.ops = &t7xx_rfs_port_ops,
+		.name = "mdrfs",
+	}, {
+		.tx_ch = PORT_CH_AP_RFS_TX,
+		.rx_ch = PORT_CH_AP_RFS_RX,
+		.txq_index = Q_IDX_AP_RFS,
+		.rxq_index = Q_IDX_AP_RFS,
+		.path_id = CLDMA_ID_AP,
+		.ops = &t7xx_rfs_port_ops,
+		.name = "saprfs",
 	}
 };
 

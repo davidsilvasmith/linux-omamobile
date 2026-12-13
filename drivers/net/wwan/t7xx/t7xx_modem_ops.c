@@ -90,6 +90,8 @@ int t7xx_pci_mhccif_isr(struct t7xx_pci_dev *t7xx_dev)
 	int ret = 0;
 	u32 mask;
 
+	u32 ex_init = t7xx_mhccif_d2h_ex_init_bit(t7xx_dev);
+
 	ctl = md->fsm_ctl;
 	if (!ctl) {
 		dev_err_ratelimited(&t7xx_dev->pdev->dev,
@@ -107,12 +109,12 @@ int t7xx_pci_mhccif_isr(struct t7xx_pci_dev *t7xx_dev)
 	if (int_sta)
 		atomic_inc(&t7xx_dev->mhccif_consumed_events);
 
-	if (md->exp_id & D2H_INT_EXCEPTION_INIT) {
+	if (md->exp_id & ex_init) {
 		if (ctl->md_state == MD_STATE_INVALID ||
 		    ctl->md_state == MD_STATE_WAITING_FOR_HS1 ||
 		    ctl->md_state == MD_STATE_WAITING_FOR_HS2 ||
 		    ctl->md_state == MD_STATE_READY) {
-			md->exp_id &= ~D2H_INT_EXCEPTION_INIT;
+			md->exp_id &= ~ex_init;
 			ret = t7xx_fsm_recv_md_intr(ctl, MD_IRQ_CCIF_EX);
 			if (!ret)
 				atomic_inc(&t7xx_dev->mhccif_queued_events);
@@ -365,8 +367,12 @@ static void t7xx_cldma_exception(struct cldma_ctrl *md_ctrl, enum hif_ex_stage s
 		t7xx_cldma_stop_all_qs(md_ctrl, MTK_RX);
 		t7xx_cldma_stop(md_ctrl);
 
-		if (md_ctrl->hif_id == CLDMA_ID_MD)
-			t7xx_cldma_hw_reset(md_ctrl->t7xx_dev->base_addr.infracfg_ao_base);
+		if (md_ctrl->hif_id == CLDMA_ID_MD) {
+			if (md_ctrl->hw_info.is_m9xx)
+				t7xx_cldma_hw_reset_m9xx(&md_ctrl->hw_info);
+			else
+				t7xx_cldma_hw_reset(md_ctrl->t7xx_dev->base_addr.infracfg_ao_base);
+		}
 
 		t7xx_cldma_clear_all_qs(md_ctrl, MTK_RX);
 		break;
@@ -743,6 +749,8 @@ void t7xx_md_event_notify(struct t7xx_modem *md, enum md_event_id evt_id)
 		break;
 
 	case FSM_START:
+		u32 ex_init = t7xx_mhccif_d2h_ex_init_bit(md->t7xx_dev);
+
 		if (port_enum_bit)
 			t7xx_mhccif_mask_set(md->t7xx_dev, port_enum_bit);
 
@@ -751,9 +759,9 @@ void t7xx_md_event_notify(struct t7xx_modem *md, enum md_event_id evt_id)
 		md->exp_id |= int_sta;
 		if (int_sta)
 			atomic_inc(&md->t7xx_dev->mhccif_consumed_events);
-		if (md->exp_id & D2H_INT_EXCEPTION_INIT) {
+		if (md->exp_id & ex_init) {
 			ctl->exp_flg = true;
-			md->exp_id &= ~D2H_INT_EXCEPTION_INIT;
+			md->exp_id &= ~ex_init;
 			md->exp_id &= ~async_md_bit;
 			md->exp_id &= ~async_ap_bit;
 		} else if (ctl->exp_flg) {
@@ -783,10 +791,7 @@ void t7xx_md_event_notify(struct t7xx_modem *md, enum md_event_id evt_id)
 		spin_unlock_irqrestore(&md->exp_lock, flags);
 
 		t7xx_mhccif_mask_clr(md->t7xx_dev,
-				     D2H_INT_EXCEPTION_INIT |
-				     D2H_INT_EXCEPTION_INIT_DONE |
-				     D2H_INT_EXCEPTION_CLEARQ_DONE |
-				     D2H_INT_EXCEPTION_ALLQ_RESET);
+				     t7xx_mhccif_d2h_ex_mask(md->t7xx_dev));
 		t7xx_a900a_log_hs_snapshot(md->t7xx_dev, "md_event_fsm_start");
 		break;
 
@@ -812,22 +817,25 @@ void t7xx_md_event_notify(struct t7xx_modem *md, enum md_event_id evt_id)
 void t7xx_md_exception_handshake(struct t7xx_modem *md)
 {
 	struct device *dev = &md->t7xx_dev->pdev->dev;
+	u32 init_done = t7xx_mhccif_d2h_ex_init_done_bit(md->t7xx_dev);
+	u32 clearq_done = t7xx_mhccif_d2h_ex_clearq_done_bit(md->t7xx_dev);
+	u32 allq_reset = t7xx_mhccif_d2h_ex_allq_reset_bit(md->t7xx_dev);
 	int ret;
 
 	t7xx_md_exception(md, HIF_EX_INIT);
-	ret = t7xx_wait_hif_ex_hk_event(md, D2H_INT_EXCEPTION_INIT_DONE);
+	ret = t7xx_wait_hif_ex_hk_event(md, init_done);
 	if (ret)
-		dev_err(dev, "EX CCIF HS timeout, RCH 0x%lx\n", D2H_INT_EXCEPTION_INIT_DONE);
+		dev_err(dev, "EX CCIF HS timeout, RCH 0x%x\n", init_done);
 
 	t7xx_md_exception(md, HIF_EX_INIT_DONE);
-	ret = t7xx_wait_hif_ex_hk_event(md, D2H_INT_EXCEPTION_CLEARQ_DONE);
+	ret = t7xx_wait_hif_ex_hk_event(md, clearq_done);
 	if (ret)
-		dev_err(dev, "EX CCIF HS timeout, RCH 0x%lx\n", D2H_INT_EXCEPTION_CLEARQ_DONE);
+		dev_err(dev, "EX CCIF HS timeout, RCH 0x%x\n", clearq_done);
 
 	t7xx_md_exception(md, HIF_EX_CLEARQ_DONE);
-	ret = t7xx_wait_hif_ex_hk_event(md, D2H_INT_EXCEPTION_ALLQ_RESET);
+	ret = t7xx_wait_hif_ex_hk_event(md, allq_reset);
 	if (ret)
-		dev_err(dev, "EX CCIF HS timeout, RCH 0x%lx\n", D2H_INT_EXCEPTION_ALLQ_RESET);
+		dev_err(dev, "EX CCIF HS timeout, RCH 0x%x\n", allq_reset);
 
 	t7xx_md_exception(md, HIF_EX_ALLQ_RESET);
 }

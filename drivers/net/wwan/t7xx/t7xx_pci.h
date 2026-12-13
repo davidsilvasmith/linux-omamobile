@@ -99,6 +99,9 @@ struct t7xx_pci_dev {
 	atomic_t		spurious_shared_irqs;
 	atomic_t		mhccif_queued_events;
 	atomic_t		mhccif_consumed_events;
+	atomic_t		rfs_rx_cnt[2];
+	u32			rfs_last_len[2];
+	u32			rfs_last_op[2];
 	unsigned long		shared_wake_mask;
 	int			nvec_alloc;
 	const char		*irq_mode_used;
