@@ -29,6 +29,7 @@
 #include <linux/io-64-nonatomic-lo-hi.h>
 #include <linux/iopoll.h>
 #include <linux/jiffies.h>
+#include <linux/ktime.h>
 #include <linux/list.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -295,6 +296,145 @@ static ssize_t a900a_stage4_store(struct device *dev,
 	return ret ? ret : count;
 }
 
+static void t7xx_a900a_format_cldma(struct t7xx_pci_dev *t7xx_dev,
+				    enum cldma_id hif_id,
+				    char *buf, size_t sz)
+{
+	struct cldma_ctrl *ctrl = t7xx_dev->md ? t7xx_dev->md->md_ctrl[hif_id] : NULL;
+	u32 l2risar0 = 0, l2rimr0 = 0, l2tisar0 = 0, l2timr0 = 0;
+	u32 ul_sts = 0, dl_sts = 0;
+	u32 base_addr = (hif_id == CLDMA_ID_MD) ? CLDMA1_M9XX_BASE : CLDMA0_M9XX_BASE;
+	bool acc;
+	struct cldma_queue *txq, *rxq;
+
+	if (!ctrl) {
+		snprintf(buf, sz, "cldma%d=null", hif_id == CLDMA_ID_MD ? 1 : 0);
+		return;
+	}
+
+	acc = t7xx_cldma_is_accessible(ctrl);
+	if (acc)
+		t7xx_cldma_diag_dump(ctrl, &l2risar0, &l2rimr0,
+				     &l2tisar0, &l2timr0, &ul_sts, &dl_sts);
+
+	txq = &ctrl->txq[0];
+	rxq = &ctrl->rxq[0];
+	snprintf(buf, sz,
+		 "cldma%d base=0x%08x acc=%d late=%d irq_id=%u irq=%d tx_act=0x%x rx_act=0x%x tx_st=0x%x ul_sts=0x%08x dl_sts=0x%08x l2tisar=0x%08x l2timr=0x%08x l2risar=0x%08x l2rimr=0x%08x q0(txp=%d txc=%d rxp=%d rxc=%d db=%d cmp=%d)",
+		 hif_id == CLDMA_ID_MD ? 1 : 0, base_addr, acc,
+		 ctrl->is_late_init, ctrl->hw_info.phy_interrupt_id,
+		 atomic_read(&t7xx_dev->irq_counts[ctrl->hw_info.phy_interrupt_id]),
+		 ctrl->txq_active, ctrl->rxq_active, ctrl->txq_started,
+		 ul_sts, dl_sts, l2tisar0, l2timr0, l2risar0, l2rimr0,
+		 atomic_read(&txq->tx_prod_cnt),
+		 atomic_read(&txq->tx_cons_cnt),
+		 atomic_read(&rxq->rx_prod_cnt),
+		 atomic_read(&rxq->rx_cons_cnt),
+		 atomic_read(&txq->doorbell_cnt) + atomic_read(&rxq->doorbell_cnt),
+		 atomic_read(&txq->completion_cnt) + atomic_read(&rxq->completion_cnt));
+}
+
+void t7xx_a900a_log_hs_snapshot(struct t7xx_pci_dev *t7xx_dev, const char *tag)
+{
+	u32 raw_sts, raw_mask, sw_sts, sw_mask, dev_sts;
+	char c0[256], c1[256];
+	u64 ts_ns;
+
+	if (!t7xx_dev || !t7xx_dev->chip || !t7xx_dev->chip->is_a900a)
+		return;
+
+	ts_ns = ktime_get_ns();
+	dev_sts = ioread32(IREG_BASE(t7xx_dev) + T7XX_PCIE_MISC_DEV_STATUS);
+	raw_sts = t7xx_mhccif_read_raw_int_sts(t7xx_dev);
+	raw_mask = t7xx_mhccif_raw_mask_get(t7xx_dev);
+	sw_sts = t7xx_mhccif_read_sw_int_sts(t7xx_dev);
+	sw_mask = t7xx_mhccif_mask_get(t7xx_dev);
+	t7xx_a900a_format_cldma(t7xx_dev, CLDMA_ID_AP, c0, sizeof(c0));
+	t7xx_a900a_format_cldma(t7xx_dev, CLDMA_ID_MD, c1, sizeof(c1));
+
+	dev_info(&t7xx_dev->pdev->dev,
+		 "a900a_hs_trace snap[%s] t_ns=%llu dev_sts=0x%08x raw_sts=0x%08x raw_mask=0x%08x sw_sts=0x%08x sw_mask=0x%08x fsm=%u md_st=%d md_rdy=%d ap_rdy=%d exp_id=0x%x mh_q=%d mh_c=%d msix=%d,%d,%d,%d,%d,%d,%d,%d\n",
+		 tag ? tag : "snap", (unsigned long long)ts_ns, dev_sts,
+		 raw_sts, raw_mask, sw_sts, sw_mask,
+		 t7xx_dev->md && t7xx_dev->md->fsm_ctl ?
+		 t7xx_dev->md->fsm_ctl->curr_state : 99,
+		 t7xx_dev->md && t7xx_dev->md->fsm_ctl ?
+		 (int)t7xx_dev->md->fsm_ctl->md_state : -1,
+		 t7xx_dev->md ? t7xx_dev->md->core_md.ready : 0,
+		 t7xx_dev->md ? t7xx_dev->md->core_ap.ready : 0,
+		 t7xx_dev->md ? t7xx_dev->md->exp_id : 0,
+		 atomic_read(&t7xx_dev->mhccif_queued_events),
+		 atomic_read(&t7xx_dev->mhccif_consumed_events),
+		 atomic_read(&t7xx_dev->irq_counts[0]),
+		 atomic_read(&t7xx_dev->irq_counts[1]),
+		 atomic_read(&t7xx_dev->irq_counts[2]),
+		 atomic_read(&t7xx_dev->irq_counts[3]),
+		 atomic_read(&t7xx_dev->irq_counts[4]),
+		 atomic_read(&t7xx_dev->irq_counts[5]),
+		 atomic_read(&t7xx_dev->irq_counts[6]),
+		 atomic_read(&t7xx_dev->irq_counts[7]));
+	dev_info(&t7xx_dev->pdev->dev,
+		 "a900a_hs_trace snap[%s] t_ns=%llu %s\n",
+		 tag ? tag : "snap", (unsigned long long)ts_ns, c0);
+	dev_info(&t7xx_dev->pdev->dev,
+		 "a900a_hs_trace snap[%s] t_ns=%llu %s\n",
+		 tag ? tag : "snap", (unsigned long long)ts_ns, c1);
+}
+
+static ssize_t a900a_hs_diag_show(struct device *dev,
+				  struct device_attribute *attr,
+				  char *buf)
+{
+	struct pci_dev *pdev = to_pci_dev(dev);
+	struct t7xx_pci_dev *t7xx_dev = pci_get_drvdata(pdev);
+	u32 raw_sts, raw_mask, sw_sts, sw_mask, dev_sts;
+	char c0[256], c1[256];
+	u64 ts_ns;
+	int len = 0;
+
+	if (!t7xx_dev)
+		return -ENODEV;
+
+	if (!t7xx_dev->chip || !t7xx_dev->chip->is_a900a)
+		return sysfs_emit(buf, "unsupported\n");
+
+	ts_ns = ktime_get_ns();
+	dev_sts = ioread32(IREG_BASE(t7xx_dev) + T7XX_PCIE_MISC_DEV_STATUS);
+	raw_sts = t7xx_mhccif_read_raw_int_sts(t7xx_dev);
+	raw_mask = t7xx_mhccif_raw_mask_get(t7xx_dev);
+	sw_sts = t7xx_mhccif_read_sw_int_sts(t7xx_dev);
+	sw_mask = t7xx_mhccif_mask_get(t7xx_dev);
+	t7xx_a900a_format_cldma(t7xx_dev, CLDMA_ID_AP, c0, sizeof(c0));
+	t7xx_a900a_format_cldma(t7xx_dev, CLDMA_ID_MD, c1, sizeof(c1));
+
+	len += sysfs_emit_at(buf, len,
+			     "t_ns=%llu dev_sts=0x%08x stage=%u raw_sts=0x%08x raw_mask=0x%08x sw_sts=0x%08x sw_mask=0x%08x fsm=%u md_st=%d md_rdy=%d ap_rdy=%d exp_id=0x%x mh_q=%d mh_c=%d msix=%d,%d,%d,%d,%d,%d,%d,%d\n",
+			     (unsigned long long)ts_ns, dev_sts,
+			     (u32)FIELD_GET(MISC_STAGE_MASK, dev_sts),
+			     raw_sts, raw_mask, sw_sts, sw_mask,
+			     t7xx_dev->md && t7xx_dev->md->fsm_ctl ?
+			     t7xx_dev->md->fsm_ctl->curr_state : 99,
+			     t7xx_dev->md && t7xx_dev->md->fsm_ctl ?
+			     (int)t7xx_dev->md->fsm_ctl->md_state : -1,
+			     t7xx_dev->md ? t7xx_dev->md->core_md.ready : 0,
+			     t7xx_dev->md ? t7xx_dev->md->core_ap.ready : 0,
+			     t7xx_dev->md ? t7xx_dev->md->exp_id : 0,
+			     atomic_read(&t7xx_dev->mhccif_queued_events),
+			     atomic_read(&t7xx_dev->mhccif_consumed_events),
+			     atomic_read(&t7xx_dev->irq_counts[0]),
+			     atomic_read(&t7xx_dev->irq_counts[1]),
+			     atomic_read(&t7xx_dev->irq_counts[2]),
+			     atomic_read(&t7xx_dev->irq_counts[3]),
+			     atomic_read(&t7xx_dev->irq_counts[4]),
+			     atomic_read(&t7xx_dev->irq_counts[5]),
+			     atomic_read(&t7xx_dev->irq_counts[6]),
+			     atomic_read(&t7xx_dev->irq_counts[7]));
+	len += sysfs_emit_at(buf, len, "%s\n%s\n", c0, c1);
+	return len;
+}
+
+static DEVICE_ATTR_RO(a900a_hs_diag);
+
 static DEVICE_ATTR_RW(a900a_stage4);
 
 static struct attribute *t7xx_attr[] = {
@@ -302,6 +442,7 @@ static struct attribute *t7xx_attr[] = {
 	&dev_attr_t7xx_debug_ports.attr,
 	&dev_attr_a900a_stage3.attr,
 	&dev_attr_a900a_stage4.attr,
+	&dev_attr_a900a_hs_diag.attr,
 	NULL
 };
 

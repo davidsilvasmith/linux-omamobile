@@ -18,6 +18,7 @@
 #ifndef __T7XX_HIF_CLDMA_H__
 #define __T7XX_HIF_CLDMA_H__
 
+#include <linux/atomic.h>
 #include <linux/bits.h>
 #include <linux/device.h>
 #include <linux/dmapool.h>
@@ -93,6 +94,12 @@ struct cldma_queue {
 	struct workqueue_struct *worker;
 	struct work_struct cldma_work;
 	int (*recv_skb)(struct cldma_queue *queue, struct sk_buff *skb);
+	atomic_t tx_prod_cnt;
+	atomic_t tx_cons_cnt;
+	atomic_t rx_prod_cnt;
+	atomic_t rx_cons_cnt;
+	atomic_t doorbell_cnt;
+	atomic_t completion_cnt;
 };
 
 struct cldma_ctrl {
@@ -137,5 +144,6 @@ void t7xx_cldma_set_raw_rx(struct cldma_ctrl *md_ctrl, unsigned int qno,
 void t7xx_cldma_poll_q0(struct cldma_ctrl *md_ctrl);
 void t7xx_cldma_diag_dump(struct cldma_ctrl *md_ctrl, u32 *l2risar0, u32 *l2rimr0,
 			  u32 *l2tisar0, u32 *l2timr0, u32 *ul_sts, u32 *dl_sts);
+bool t7xx_cldma_is_accessible(struct cldma_ctrl *md_ctrl);
 
 #endif /* __T7XX_HIF_CLDMA_H__ */

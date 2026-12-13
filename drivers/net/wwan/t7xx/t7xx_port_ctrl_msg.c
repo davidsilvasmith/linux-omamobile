@@ -19,6 +19,7 @@
 #include <linux/device.h>
 #include <linux/err.h>
 #include <linux/kthread.h>
+#include <linux/ktime.h>
 #include <linux/netdevice.h>
 #include <linux/skbuff.h>
 #include <linux/spinlock.h>
@@ -129,11 +130,16 @@ int t7xx_port_enum_msg_handler(struct t7xx_modem *md, void *msg, size_t msg_len)
 {
 	struct device *dev = &md->t7xx_dev->pdev->dev;
 	unsigned int version, port_count, i;
+	unsigned int ok_ports = 0, miss_ports = 0;
 	struct port_msg *port_msg = msg;
+	u64 ts_ns = ktime_get_ns();
 
 	if (msg_len < sizeof(*port_msg)) {
 		dev_err(dev, "Port enum msg too short for header: need %zu, have %zu\n",
 			sizeof(*port_msg), msg_len);
+		dev_info(dev,
+			 "a900a_hs_trace port_enum t_ns=%llu msg_len=%zu ret=-EINVAL\n",
+			 (unsigned long long)ts_ns, msg_len);
 		return -EINVAL;
 	}
 
@@ -144,6 +150,11 @@ int t7xx_port_enum_msg_handler(struct t7xx_modem *md, void *msg, size_t msg_len)
 		dev_err(dev, "Invalid port control message %x:%x:%x\n",
 			version, le32_to_cpu(port_msg->head_pattern),
 			le32_to_cpu(port_msg->tail_pattern));
+		dev_info(dev,
+			 "a900a_hs_trace port_enum t_ns=%llu ver=0x%x head=0x%x tail=0x%x ret=-EFAULT\n",
+			 (unsigned long long)ts_ns, version,
+			 le32_to_cpu(port_msg->head_pattern),
+			 le32_to_cpu(port_msg->tail_pattern));
 		return -EFAULT;
 	}
 
@@ -152,6 +163,9 @@ int t7xx_port_enum_msg_handler(struct t7xx_modem *md, void *msg, size_t msg_len)
 	if (msg_len < struct_size(port_msg, data, port_count)) {
 		dev_err(dev, "Port enum msg too short: need %zu, have %zu\n",
 			struct_size(port_msg, data, port_count), msg_len);
+		dev_info(dev,
+			 "a900a_hs_trace port_enum t_ns=%llu port_count=%u msg_len=%zu ret=-EINVAL\n",
+			 (unsigned long long)ts_ns, port_count, msg_len);
 		return -EINVAL;
 	}
 
@@ -162,10 +176,18 @@ int t7xx_port_enum_msg_handler(struct t7xx_modem *md, void *msg, size_t msg_len)
 
 		ch_id = FIELD_GET(PORT_INFO_CH_ID, port_info);
 		en_flag = port_info & PORT_INFO_ENFLG;
-		if (t7xx_port_proxy_chl_enable_disable(md->port_prox, ch_id, en_flag))
+		if (t7xx_port_proxy_chl_enable_disable(md->port_prox, ch_id, en_flag)) {
+			miss_ports++;
 			dev_dbg(dev, "Port:%x not found\n", ch_id);
+		} else {
+			ok_ports++;
+		}
 	}
 
+	dev_info(dev,
+		 "a900a_hs_trace port_enum t_ns=%llu msg_len=%zu ver=0x%x port_count=%u ok=%u miss=%u ret=0\n",
+		 (unsigned long long)ts_ns, msg_len, version, port_count,
+		 ok_ports, miss_ports);
 	return 0;
 }
 
@@ -174,10 +196,15 @@ static int control_msg_handler(struct t7xx_port *port, struct sk_buff *skb)
 	const struct t7xx_port_conf *port_conf = port->port_conf;
 	struct t7xx_fsm_ctl *ctl = port->t7xx_dev->md->fsm_ctl;
 	struct ctrl_msg_header *ctrl_msg_h;
+	u32 msg_id, ex_msg, data_len;
+	u64 ts_ns = ktime_get_ns();
 	int ret = 0;
 
 	ctrl_msg_h = (struct ctrl_msg_header *)skb->data;
-	switch (le32_to_cpu(ctrl_msg_h->ctrl_msg_id)) {
+	msg_id = le32_to_cpu(ctrl_msg_h->ctrl_msg_id);
+	ex_msg = le32_to_cpu(ctrl_msg_h->ex_msg);
+	data_len = le32_to_cpu(ctrl_msg_h->data_length);
+	switch (msg_id) {
 	case CTL_ID_HS2_MSG:
 		skb_pull(skb, sizeof(*ctrl_msg_h));
 
@@ -220,6 +247,11 @@ static int control_msg_handler(struct t7xx_port *port, struct sk_buff *skb)
 			le32_to_cpu(ctrl_msg_h->ctrl_msg_id));
 		break;
 	}
+
+	dev_info(port->dev,
+		 "a900a_hs_trace ctrl_msg t_ns=%llu port=%s rx_ch=0x%x msg_id=0x%x ex_msg=0x%x data_len=%u ret=%d\n",
+		 (unsigned long long)ts_ns, port_conf->name, port_conf->rx_ch,
+		 msg_id, ex_msg, data_len, ret);
 
 	if (ret)
 		dev_err(port->dev, "%s control message handle error: %d\n", port_conf->name, ret);

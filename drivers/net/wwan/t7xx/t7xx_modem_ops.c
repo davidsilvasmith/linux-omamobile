@@ -24,6 +24,7 @@
 #include <linux/io.h>
 #include <linux/irqreturn.h>
 #include <linux/kthread.h>
+#include <linux/ktime.h>
 #include <linux/skbuff.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
@@ -82,7 +83,10 @@ int t7xx_pci_mhccif_isr(struct t7xx_pci_dev *t7xx_dev)
 {
 	struct t7xx_modem *md = t7xx_dev->md;
 	struct t7xx_fsm_ctl *ctl;
+	const char *action = "none";
 	unsigned int int_sta;
+	u32 raw_sts, raw_mask;
+	u64 ts_ns;
 	int ret = 0;
 	u32 mask;
 
@@ -93,9 +97,16 @@ int t7xx_pci_mhccif_isr(struct t7xx_pci_dev *t7xx_dev)
 		return -EINVAL;
 	}
 
+	ts_ns = ktime_get_ns();
+	raw_sts = t7xx_mhccif_read_raw_int_sts(t7xx_dev);
+	raw_mask = t7xx_mhccif_raw_mask_get(t7xx_dev);
+
 	spin_lock_bh(&md->exp_lock);
 	int_sta = t7xx_get_interrupt_status(t7xx_dev);
 	md->exp_id |= int_sta;
+	if (int_sta)
+		atomic_inc(&t7xx_dev->mhccif_consumed_events);
+
 	if (md->exp_id & D2H_INT_EXCEPTION_INIT) {
 		if (ctl->md_state == MD_STATE_INVALID ||
 		    ctl->md_state == MD_STATE_WAITING_FOR_HS1 ||
@@ -103,21 +114,38 @@ int t7xx_pci_mhccif_isr(struct t7xx_pci_dev *t7xx_dev)
 		    ctl->md_state == MD_STATE_READY) {
 			md->exp_id &= ~D2H_INT_EXCEPTION_INIT;
 			ret = t7xx_fsm_recv_md_intr(ctl, MD_IRQ_CCIF_EX);
+			if (!ret)
+				atomic_inc(&t7xx_dev->mhccif_queued_events);
+			action = "ccif_ex";
 		}
 	} else if (md->exp_id & D2H_INT_PORT_ENUM) {
 		md->exp_id &= ~D2H_INT_PORT_ENUM;
 
 		if (ctl->curr_state == FSM_STATE_INIT || ctl->curr_state == FSM_STATE_PRE_START ||
-		    ctl->curr_state == FSM_STATE_STOPPED)
+		    ctl->curr_state == FSM_STATE_STOPPED) {
 			ret = t7xx_fsm_recv_md_intr(ctl, MD_IRQ_PORT_ENUM);
+			if (!ret)
+				atomic_inc(&t7xx_dev->mhccif_queued_events);
+			action = "port_enum";
+		} else {
+			action = "port_enum_ignored_state";
+		}
 	} else if (ctl->md_state == MD_STATE_WAITING_FOR_HS1) {
 		mask = t7xx_mhccif_mask_get(t7xx_dev);
 		if ((md->exp_id & D2H_INT_ASYNC_MD_HK) && !(mask & D2H_INT_ASYNC_MD_HK)) {
 			md->exp_id &= ~D2H_INT_ASYNC_MD_HK;
-			queue_work(md->handshake_wq, &md->handshake_work);
+			if (queue_work(md->handshake_wq, &md->handshake_work))
+				atomic_inc(&t7xx_dev->mhccif_queued_events);
+			action = "async_md_hk";
 		}
 	}
 	spin_unlock_bh(&md->exp_lock);
+
+	dev_info_ratelimited(&t7xx_dev->pdev->dev,
+			     "a900a_hs_trace pci_mhccif_isr t_ns=%llu raw_sts=0x%08x raw_mask=0x%08x sw_sta=0x%08x exp_id=0x%x md_st=%d fsm=%u action=%s ret=%d\n",
+			     (unsigned long long)ts_ns, raw_sts, raw_mask,
+			     int_sta, md->exp_id, (int)ctl->md_state,
+			     ctl->curr_state, action, ret);
 
 	return ret;
 }
@@ -385,6 +413,8 @@ static void t7xx_prepare_host_rt_data_query(struct t7xx_sys_info *core)
 {
 	struct feature_query *ft_query;
 	struct sk_buff *skb;
+	u64 ts_ns = ktime_get_ns();
+	int ret;
 
 	skb = t7xx_ctrl_alloc_skb(sizeof(*ft_query));
 	if (!skb)
@@ -396,7 +426,12 @@ static void t7xx_prepare_host_rt_data_query(struct t7xx_sys_info *core)
 	ft_query->tail_pattern = cpu_to_le32(MD_FEATURE_QUERY_ID);
 
 	/* Send HS1 message to device */
-	t7xx_port_send_ctl_skb(core->ctl_port, skb, CTL_ID_HS1_MSG, 0);
+	ret = t7xx_port_send_ctl_skb(core->ctl_port, skb, CTL_ID_HS1_MSG, 0);
+	dev_info(core->ctl_port->dev,
+		 "a900a_hs_trace hs1_request t_ns=%llu port=%s ret=%d\n",
+		 (unsigned long long)ts_ns, core->ctl_port->port_conf->name, ret);
+	if (ret)
+		dev_kfree_skb_any(skb);
 }
 
 static int t7xx_prepare_device_rt_data(struct t7xx_sys_info *core, struct device *dev,
@@ -444,7 +479,19 @@ static int t7xx_prepare_device_rt_data(struct t7xx_sys_info *core, struct device
 	}
 
 	/* Send HS3 message to device */
-	t7xx_port_send_ctl_skb(core->ctl_port, skb, CTL_ID_HS3_MSG, 0);
+	{
+		u64 ts_ns = ktime_get_ns();
+		int send_ret = t7xx_port_send_ctl_skb(core->ctl_port, skb,
+						      CTL_ID_HS3_MSG, 0);
+
+		dev_info(dev,
+			 "a900a_hs_trace hs2_response_sent t_ns=%llu port=%s rt_len=%u ret=%d\n",
+			 (unsigned long long)ts_ns,
+			 core->ctl_port->port_conf->name,
+			 rt_data_len, send_ret);
+		if (send_ret)
+			dev_kfree_skb_any(skb);
+	}
 	return 0;
 }
 
@@ -552,10 +599,36 @@ static void t7xx_core_hk_handler(struct t7xx_modem *md, struct t7xx_sys_info *co
 			goto err_free_event;
 	}
 
-	if (!event || ctl->exp_flg)
+	if (!event || ctl->exp_flg) {
+		dev_err(dev,
+			"a900a_hs_trace hs2_error t_ns=%llu port=%s exp_flg=%d has_evt=%d\n",
+			(unsigned long long)ktime_get_ns(),
+			core_info->ctl_port->port_conf->name,
+			ctl->exp_flg, !!event);
 		goto err_free_event;
+	}
+
+	{
+		u32 head = 0, tail = 0;
+
+		if (event->length >= sizeof(struct feature_query)) {
+			struct feature_query *fq = (struct feature_query *)event->data;
+
+			head = le32_to_cpu(fq->head_pattern);
+			tail = le32_to_cpu(fq->tail_pattern);
+		}
+		dev_info(dev,
+			 "a900a_hs_trace hs2_feature_query_received t_ns=%llu port=%s len=%u head=0x%08x tail=0x%08x\n",
+			 (unsigned long long)ktime_get_ns(),
+			 core_info->ctl_port->port_conf->name,
+			 event->length, head, tail);
+	}
 
 	ret = t7xx_parse_host_rt_data(ctl, core_info, dev, event->data, event->length);
+	dev_info(dev,
+		 "a900a_hs_trace hs2_feature_query_validated t_ns=%llu port=%s ret=%d\n",
+		 (unsigned long long)ktime_get_ns(),
+		 core_info->ctl_port->port_conf->name, ret);
 	if (ret) {
 		dev_err(dev, "Host failure parsing runtime data: %d\n", ret);
 		goto err_free_event;
@@ -572,6 +645,10 @@ static void t7xx_core_hk_handler(struct t7xx_modem *md, struct t7xx_sys_info *co
 
 	core_info->ready = true;
 	core_info->handshake_ongoing = false;
+	dev_info(dev,
+		 "a900a_hs_trace hs_complete t_ns=%llu port=%s\n",
+		 (unsigned long long)ktime_get_ns(),
+		 core_info->ctl_port->port_conf->name);
 	wake_up(&ctl->async_hk_wq);
 err_free_event:
 	kfree(event);
@@ -582,10 +659,14 @@ static void t7xx_md_hk_wq(struct work_struct *work)
 	struct t7xx_modem *md = container_of(work, struct t7xx_modem, handshake_work);
 	struct t7xx_fsm_ctl *ctl = md->fsm_ctl;
 
+	dev_info(&md->t7xx_dev->pdev->dev,
+		 "a900a_hs_trace hk_wq_start t_ns=%llu core=md\n",
+		 (unsigned long long)ktime_get_ns());
 	/* Clear the HS2 EXIT event appended in core_reset() */
 	t7xx_fsm_clr_event(ctl, FSM_EVENT_MD_HS2_EXIT);
 	t7xx_cldma_switch_cfg(md->md_ctrl[CLDMA_ID_MD], CLDMA_SHARED_Q_CFG);
 	t7xx_cldma_start(md->md_ctrl[CLDMA_ID_MD]);
+	t7xx_a900a_log_hs_snapshot(md->t7xx_dev, "md_hk_wq_started");
 	t7xx_fsm_broadcast_state(ctl, MD_STATE_WAITING_FOR_HS2);
 	md->core_md.handshake_ongoing = true;
 	t7xx_core_hk_handler(md, &md->core_md, ctl, FSM_EVENT_MD_HS2, FSM_EVENT_MD_HS2_EXIT);
@@ -596,11 +677,15 @@ static void t7xx_ap_hk_wq(struct work_struct *work)
 	struct t7xx_modem *md = container_of(work, struct t7xx_modem, ap_handshake_work);
 	struct t7xx_fsm_ctl *ctl = md->fsm_ctl;
 
+	dev_info(&md->t7xx_dev->pdev->dev,
+		 "a900a_hs_trace hk_wq_start t_ns=%llu core=ap\n",
+		 (unsigned long long)ktime_get_ns());
 	 /* Clear the HS2 EXIT event appended in t7xx_core_reset(). */
 	t7xx_fsm_clr_event(ctl, FSM_EVENT_AP_HS2_EXIT);
 	t7xx_cldma_stop(md->md_ctrl[CLDMA_ID_AP]);
 	t7xx_cldma_switch_cfg(md->md_ctrl[CLDMA_ID_AP], CLDMA_SHARED_Q_CFG);
 	t7xx_cldma_start(md->md_ctrl[CLDMA_ID_AP]);
+	t7xx_a900a_log_hs_snapshot(md->t7xx_dev, "ap_hk_wq_started");
 	md->core_ap.handshake_ongoing = true;
 	t7xx_core_hk_handler(md, &md->core_ap, ctl, FSM_EVENT_AP_HS2, FSM_EVENT_AP_HS2_EXIT);
 }
@@ -608,8 +693,16 @@ static void t7xx_ap_hk_wq(struct work_struct *work)
 void t7xx_md_event_notify(struct t7xx_modem *md, enum md_event_id evt_id)
 {
 	struct t7xx_fsm_ctl *ctl = md->fsm_ctl;
+	u32 raw_sts, raw_mask, sw_sts, sw_mask;
 	unsigned int int_sta;
 	unsigned long flags;
+	bool q_md = false, q_ap = false;
+	u64 ts_ns = ktime_get_ns();
+
+	raw_sts = t7xx_mhccif_read_raw_int_sts(md->t7xx_dev);
+	raw_mask = t7xx_mhccif_raw_mask_get(md->t7xx_dev);
+	sw_sts = t7xx_mhccif_read_sw_int_sts(md->t7xx_dev);
+	sw_mask = t7xx_mhccif_mask_get(md->t7xx_dev);
 
 	switch (evt_id) {
 	case FSM_PRE_START:
@@ -623,6 +716,8 @@ void t7xx_md_event_notify(struct t7xx_modem *md, enum md_event_id evt_id)
 		spin_lock_irqsave(&md->exp_lock, flags);
 		int_sta = t7xx_get_interrupt_status(md->t7xx_dev);
 		md->exp_id |= int_sta;
+		if (int_sta)
+			atomic_inc(&md->t7xx_dev->mhccif_consumed_events);
 		if (md->exp_id & D2H_INT_EXCEPTION_INIT) {
 			ctl->exp_flg = true;
 			md->exp_id &= ~D2H_INT_EXCEPTION_INIT;
@@ -633,14 +728,20 @@ void t7xx_md_event_notify(struct t7xx_modem *md, enum md_event_id evt_id)
 			md->exp_id &= ~D2H_INT_ASYNC_AP_HK;
 		} else {
 			if (md->exp_id & D2H_INT_ASYNC_MD_HK) {
-				queue_work(md->handshake_wq, &md->handshake_work);
+				if (queue_work(md->handshake_wq, &md->handshake_work)) {
+					atomic_inc(&md->t7xx_dev->mhccif_queued_events);
+					q_md = true;
+				}
 				md->exp_id &= ~D2H_INT_ASYNC_MD_HK;
 				t7xx_mhccif_ack_sw_int(md->t7xx_dev, D2H_INT_ASYNC_MD_HK);
 				t7xx_mhccif_mask_set(md->t7xx_dev, D2H_INT_ASYNC_MD_HK);
 			}
 
 			if (md->exp_id & D2H_INT_ASYNC_AP_HK) {
-				queue_work(md->handshake_wq, &md->ap_handshake_work);
+				if (queue_work(md->handshake_wq, &md->ap_handshake_work)) {
+					atomic_inc(&md->t7xx_dev->mhccif_queued_events);
+					q_ap = true;
+				}
 				md->exp_id &= ~D2H_INT_ASYNC_AP_HK;
 				t7xx_mhccif_ack_sw_int(md->t7xx_dev, D2H_INT_ASYNC_AP_HK);
 				t7xx_mhccif_mask_set(md->t7xx_dev, D2H_INT_ASYNC_AP_HK);
@@ -653,16 +754,26 @@ void t7xx_md_event_notify(struct t7xx_modem *md, enum md_event_id evt_id)
 				     D2H_INT_EXCEPTION_INIT_DONE |
 				     D2H_INT_EXCEPTION_CLEARQ_DONE |
 				     D2H_INT_EXCEPTION_ALLQ_RESET);
+		t7xx_a900a_log_hs_snapshot(md->t7xx_dev, "md_event_fsm_start");
 		break;
 
 	case FSM_READY:
 		t7xx_mhccif_mask_set(md->t7xx_dev, D2H_INT_ASYNC_MD_HK);
 		t7xx_mhccif_mask_set(md->t7xx_dev, D2H_INT_ASYNC_AP_HK);
+		t7xx_a900a_log_hs_snapshot(md->t7xx_dev, "md_event_fsm_ready");
 		break;
 
 	default:
 		break;
 	}
+
+	dev_info(&md->t7xx_dev->pdev->dev,
+		 "a900a_hs_trace md_event_notify t_ns=%llu evt=%d raw_sts=0x%08x raw_mask=0x%08x sw_sts=0x%08x sw_mask=0x%08x post_raw_sts=0x%08x post_raw_mask=0x%08x exp_id=0x%x q_md=%d q_ap=%d\n",
+		 (unsigned long long)ts_ns, evt_id, raw_sts, raw_mask,
+		 sw_sts, sw_mask,
+		 t7xx_mhccif_read_raw_int_sts(md->t7xx_dev),
+		 t7xx_mhccif_raw_mask_get(md->t7xx_dev),
+		 md->exp_id, q_md, q_ap);
 }
 
 void t7xx_md_exception_handshake(struct t7xx_modem *md)
