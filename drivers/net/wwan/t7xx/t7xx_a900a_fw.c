@@ -35,6 +35,7 @@
 #include "t7xx_reg.h"
 
 #define A900A_FW_PRELOADER		"mediatek/a900a/preloader.bin"
+#define A900A_FW_PRELOADER_CUST		"mediatek/a900a/preloader_cust.bin"
 #define A900A_FW_AUTH_BUNDLE		"mediatek/a900a/auth-bundle.img"
 #define A900A_FW_BOOT_BUNDLE		"mediatek/a900a/boot-bundle.img"
 #define A900A_FW_SYS_BUNDLE		"mediatek/a900a/sys-bundle.img"
@@ -523,30 +524,42 @@ static int a900a_load_preloader_brom(struct t7xx_pci_dev *t7xx_dev,
 	struct a900a_flb_status_rsp rsp;
 	const struct firmware *fw = NULL;
 	bool pubk_enabled = false;
+	const char *fw_name;
 	u16 local_csum;
 	int ret;
 
+	/* Stock D1 mtk_thinmd queries BROM efuse public key BEFORE selecting preloader */
+	ret = a900a_brom_connect(t7xx_dev, ap_ctrl, &pubk_enabled);
+	if (ret)
+		return ret;
+
 	ctx->last_step = "request_preloader";
-	ret = firmware_request_nowarn(&fw, A900A_FW_PRELOADER, dev);
+	fw_name = pubk_enabled ? A900A_FW_PRELOADER_CUST : A900A_FW_PRELOADER;
+	ret = firmware_request_nowarn(&fw, fw_name, dev);
+	if (ret == -ENOENT && pubk_enabled) {
+		dev_warn(dev,
+			 "a900a stage4: %s absent, falling back to %s\n",
+			 fw_name, A900A_FW_PRELOADER);
+		fw_name = A900A_FW_PRELOADER;
+		ret = firmware_request_nowarn(&fw, fw_name, dev);
+	}
 	if (ret) {
 		dev_info(dev, "a900a stage4: firmware %s unavailable (%d); skipping download\n",
-			 A900A_FW_PRELOADER, ret);
+			 fw_name, ret);
 		ctx->state = A900A_FW_NO_FIRMWARE;
 		return ret;
 	}
 
 	if (fw->size <= A900A_FLB_GFH_HDR_LEN ||
 	    memcmp(fw->data, "MMM", 3) != 0) {
-		dev_err(dev, "a900a stage4: invalid preloader image (size=%zu)\n",
-			fw->size);
+		dev_err(dev, "a900a stage4: invalid preloader image %s (size=%zu)\n",
+			fw_name, fw->size);
 		ret = -EINVAL;
 		goto out_release;
 	}
 
-	/* Stock D1 mtk_thinmd executes Connect (0xC2) then Handshake (0xC0) */
-	ret = a900a_brom_connect(t7xx_dev, ap_ctrl, &pubk_enabled);
-	if (ret)
-		goto out_release;
+	dev_info(dev, "a900a stage4: using %s (%zu bytes, pubk=%d)\n",
+		 fw_name, fw->size, pubk_enabled);
 
 	ctx->last_step = "brom_handshake_cmd";
 	ret = a900a_send_cmd_echo(ctx, ap_ctrl, A900A_BROM_CMD_FLB_HANDSHAKE);
@@ -634,11 +647,13 @@ out_release:
 static int a900a_send_pl_image(struct t7xx_pci_dev *t7xx_dev,
 			       struct cldma_ctrl *ap_ctrl,
 			       const char *fw_name, u8 pl_cmd,
-			       bool trailing_echo, bool required, bool *sent)
+			       bool check_pl_status, bool required, bool *sent)
 {
 	struct t7xx_a900a_fw_ctx *ctx = t7xx_dev->a900a_fw;
 	struct device *dev = &t7xx_dev->pdev->dev;
 	const struct firmware *fw = NULL;
+	__le32 pl_rsp = 0;
+	u32 pl_status;
 	int ret;
 
 	ret = firmware_request_nowarn(&fw, fw_name, dev);
@@ -662,10 +677,22 @@ static int a900a_send_pl_image(struct t7xx_pci_dev *t7xx_dev,
 	if (ret)
 		goto out_release;
 
-	if (trailing_echo) {
-		ret = a900a_send_cmd_echo(ctx, ap_ctrl, pl_cmd);
+	if (check_pl_status) {
+		ret = a900a_cldma_recv_buf(ap_ctrl, ctx, &pl_rsp,
+					   sizeof(pl_rsp),
+					   A900A_FW_RX_TIMEOUT_MS);
 		if (ret)
 			goto out_release;
+
+		pl_status = le32_to_cpu(pl_rsp);
+		if (pl_status) {
+			dev_err(dev,
+				"a900a stage4: PL status error step=%s cmd=0x%02x status=0x%08x\n",
+				ctx->last_step ? ctx->last_step : "none",
+				pl_cmd, pl_status);
+			ret = -EIO;
+			goto out_release;
+		}
 	}
 
 	if (sent)
@@ -798,7 +825,7 @@ int t7xx_a900a_boot_firmware(struct t7xx_modem *md, u32 *out_status)
 
 	ctx->last_step = "pl_boot_bundle";
 	ret = a900a_send_pl_image(t7xx_dev, ap_ctrl, A900A_FW_BOOT_BUNDLE,
-				  A900A_PL_CMD_SEND_BUNDLE_IMG, false, true,
+				  A900A_PL_CMD_SEND_BUNDLE_IMG, true, true,
 				  &ctx->boot_sent);
 	if (ret) {
 		if (ret != -ENOENT)
@@ -808,7 +835,7 @@ int t7xx_a900a_boot_firmware(struct t7xx_modem *md, u32 *out_status)
 
 	ctx->last_step = "pl_sys_bundle";
 	ret = a900a_send_pl_image(t7xx_dev, ap_ctrl, A900A_FW_SYS_BUNDLE,
-				  A900A_PL_CMD_SEND_BUNDLE_IMG, false, true,
+				  A900A_PL_CMD_SEND_BUNDLE_IMG, true, true,
 				  &ctx->sys_sent);
 	if (ret) {
 		if (ret != -ENOENT)
@@ -818,7 +845,7 @@ int t7xx_a900a_boot_firmware(struct t7xx_modem *md, u32 *out_status)
 
 	ctx->last_step = "pl_modem_bundle";
 	ret = a900a_send_pl_image(t7xx_dev, ap_ctrl, A900A_FW_MODEM_BUNDLE,
-				  A900A_PL_CMD_SEND_BUNDLE_IMG, false, true,
+				  A900A_PL_CMD_SEND_BUNDLE_IMG, true, true,
 				  &ctx->modem_sent);
 	if (ret) {
 		if (ret != -ENOENT)
