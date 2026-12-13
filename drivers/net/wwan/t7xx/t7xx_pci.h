@@ -110,6 +110,7 @@ struct t7xx_pci_dev {
 	struct t7xx_ccmni_ctrl	*ccmni_ctlb;
 	bool			rgu_pci_irq_en;
 	struct completion	init_done;
+	atomic_t		rpm_probe_ref;
 	atomic_t		aer_errors;
 
 	/* Low Power Items */

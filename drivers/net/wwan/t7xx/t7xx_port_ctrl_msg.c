@@ -134,6 +134,9 @@ int t7xx_port_enum_msg_handler(struct t7xx_modem *md, void *msg, size_t msg_len)
 	struct port_msg *port_msg = msg;
 	u64 ts_ns = ktime_get_ns();
 
+	char ch_list[384];
+	size_t pos = 0;
+
 	if (msg_len < sizeof(*port_msg)) {
 		dev_err(dev, "Port enum msg too short for header: need %zu, have %zu\n",
 			sizeof(*port_msg), msg_len);
@@ -169,25 +172,37 @@ int t7xx_port_enum_msg_handler(struct t7xx_modem *md, void *msg, size_t msg_len)
 		return -EINVAL;
 	}
 
+	ch_list[0] = '\0';
 	for (i = 0; i < port_count; i++) {
 		u32 port_info = le32_to_cpu(port_msg->data[i]);
 		unsigned int ch_id;
 		bool en_flag;
+		bool matched;
 
 		ch_id = FIELD_GET(PORT_INFO_CH_ID, port_info);
 		en_flag = port_info & PORT_INFO_ENFLG;
-		if (t7xx_port_proxy_chl_enable_disable(md->port_prox, ch_id, en_flag)) {
+		matched = !t7xx_port_proxy_chl_enable_disable(md->port_prox, ch_id, en_flag);
+		if (!matched) {
 			miss_ports++;
 			dev_dbg(dev, "Port:%x not found\n", ch_id);
 		} else {
 			ok_ports++;
 		}
+		if (md->t7xx_dev->chip && md->t7xx_dev->chip->is_a900a &&
+		    pos < sizeof(ch_list) - 1)
+			pos += scnprintf(ch_list + pos, sizeof(ch_list) - pos,
+					 "%s0x%x:%d:%c", pos ? "," : "",
+					 ch_id, en_flag, matched ? 'y' : 'n');
 	}
 
 	dev_info(dev,
 		 "a900a_hs_trace port_enum t_ns=%llu msg_len=%zu ver=0x%x port_count=%u ok=%u miss=%u ret=0\n",
 		 (unsigned long long)ts_ns, msg_len, version, port_count,
 		 ok_ports, miss_ports);
+	if (md->t7xx_dev->chip && md->t7xx_dev->chip->is_a900a)
+		dev_info(dev,
+			 "a900a_hs_trace port_enum_chs t_ns=%llu list=%s\n",
+			 (unsigned long long)ts_ns, ch_list);
 	return 0;
 }
 

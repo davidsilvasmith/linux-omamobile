@@ -512,6 +512,7 @@ static int t7xx_pci_pm_init(struct t7xx_pci_dev *t7xx_dev)
 				DPM_FLAG_NO_DIRECT_COMPLETE);
 
 	iowrite32(T7XX_L1_BIT(0), IREG_BASE(t7xx_dev) + DISABLE_ASPM_LOWPWR);
+	atomic_set(&t7xx_dev->rpm_probe_ref, 1);
 	pm_runtime_set_autosuspend_delay(&pdev->dev, PM_AUTOSUSPEND_MS);
 	pm_runtime_use_autosuspend(&pdev->dev);
 
@@ -532,7 +533,8 @@ void t7xx_pci_pm_init_late(struct t7xx_pci_dev *t7xx_dev)
 
 	pm_runtime_mark_last_busy(&t7xx_dev->pdev->dev);
 	pm_runtime_allow(&t7xx_dev->pdev->dev);
-	pm_runtime_put_noidle(&t7xx_dev->pdev->dev);
+	if (atomic_cmpxchg(&t7xx_dev->rpm_probe_ref, 1, 0) == 1)
+		pm_runtime_put_noidle(&t7xx_dev->pdev->dev);
 	complete_all(&t7xx_dev->init_done);
 }
 
@@ -543,7 +545,8 @@ static int t7xx_pci_pm_reinit(struct t7xx_pci_dev *t7xx_dev)
 	 */
 	atomic_set(&t7xx_dev->md_pm_state, MTK_PM_INIT);
 
-	pm_runtime_get_noresume(&t7xx_dev->pdev->dev);
+	if (atomic_cmpxchg(&t7xx_dev->rpm_probe_ref, 0, 1) == 0)
+		pm_runtime_get_noresume(&t7xx_dev->pdev->dev);
 
 	iowrite32(T7XX_L1_BIT(0), IREG_BASE(t7xx_dev) + DISABLE_ASPM_LOWPWR);
 	return t7xx_wait_pm_config(t7xx_dev);
@@ -827,7 +830,8 @@ int t7xx_pci_reprobe_early(struct t7xx_pci_dev *t7xx_dev)
 	enum t7xx_mode mode = READ_ONCE(t7xx_dev->mode);
 	int ret;
 
-	if (mode == T7XX_FASTBOOT_DOWNLOAD)
+	if (mode == T7XX_FASTBOOT_DOWNLOAD &&
+	    atomic_cmpxchg(&t7xx_dev->rpm_probe_ref, 1, 0) == 1)
 		pm_runtime_put_noidle(&t7xx_dev->pdev->dev);
 
 	ret = t7xx_send_fsm_command(t7xx_dev, FSM_CMD_STOP);
@@ -1564,18 +1568,16 @@ static int t7xx_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	if (t7xx_dev->chip->is_a900a) {
 		ret = t7xx_a900a_stage3_probe(t7xx_dev);
 		if (ret)
-			return ret;
+			goto err_pm_exit;
 
 		ret = t7xx_a900a_fw_init(t7xx_dev);
 		if (ret)
-			return ret;
+			goto err_pm_exit;
 	}
 
 	ret = t7xx_md_init(t7xx_dev);
-	if (ret) {
-		t7xx_a900a_fw_exit(t7xx_dev);
-		return ret;
-	}
+	if (ret)
+		goto err_fw_exit;
 
 	t7xx_pcie_mac_interrupts_dis(t7xx_dev);
 
@@ -1609,7 +1611,10 @@ err_remove_group:
 err_md_exit:
 	if (t7xx_dev->md)
 		t7xx_md_exit(t7xx_dev);
+err_fw_exit:
 	t7xx_a900a_fw_exit(t7xx_dev);
+err_pm_exit:
+	pm_runtime_dont_use_autosuspend(&pdev->dev);
 	return ret;
 }
 
@@ -1627,6 +1632,15 @@ static void t7xx_pci_remove(struct pci_dev *pdev)
 	if (t7xx_dev->md)
 		t7xx_md_exit(t7xx_dev);
 	t7xx_a900a_fw_exit(t7xx_dev);
+
+	/* Balance pm_runtime_allow() and the single pm_runtime_put_noidle()
+	 * performed by t7xx_pci_pm_init_late() before pci_device_remove()
+	 * drops the local_pci_probe() reference.
+	 */
+	pm_runtime_dont_use_autosuspend(&pdev->dev);
+	pm_runtime_forbid(&pdev->dev);
+	if (atomic_cmpxchg(&t7xx_dev->rpm_probe_ref, 0, 1) == 0)
+		pm_runtime_get_noresume(&pdev->dev);
 }
 
 static const struct pci_device_id t7xx_pci_table[] = {
