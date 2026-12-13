@@ -61,35 +61,47 @@ static void __iomem *dpmaif_ul_l2timsr(const struct dpmaif_hw_info *hw_info)
 static int t7xx_dpmaif_init_intr(struct dpmaif_hw_info *hw_info)
 {
 	struct dpmaif_isr_en_mask *isr_en_msk = &hw_info->isr_en_mask;
-	u32 value, ul_intr_enable, ul_intr_dis, dl_intr_enable, dl_intr_dis;
+	u32 value, ul_intr_enable, ul_intr_ao_dis, ul_intr_dis;
+	u32 dl_intr_enable, dl_intr_dis;
 	int ret;
 
 	ul_intr_enable = hw_info->is_m9xx ? M9XX_DPMAIF_UL_EN_MSK :
 			 (DP_UL_INT_ERR_MSK | DP_UL_INT_QDONE_MSK);
 	ul_intr_dis = hw_info->is_m9xx ? M9XX_DPMAIF_UL_DIS_MSK : ~ul_intr_enable;
+	ul_intr_ao_dis = hw_info->is_m9xx ? M9XX_DPMAIF_AO_UL_DIS_MSK : ul_intr_dis;
 	isr_en_msk->ap_ul_l2intr_en_msk = ul_intr_enable;
 	iowrite32(DPMAIF_AP_ALL_L2TISAR0_MASK, hw_info->pcie_base + DPMAIF_AP_L2TISAR0);
 
 	/* Set AO UL interrupt enable mask */
 	iowrite32(ul_intr_enable, dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_AP_L2TIMCR0));
-	iowrite32(ul_intr_dis, dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_AP_L2TIMSR0));
+	iowrite32(ul_intr_ao_dis, dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_AP_L2TIMSR0));
 
 	/* Check AO UL mask status (masked bits must read back 1) */
 	ret = ioread32_poll_timeout_atomic(dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_AP_L2TIMR0),
-					   value, (~value & ul_intr_dis) == 0, 0,
+					   value, (~value & ul_intr_ao_dis) == 0,
+					   DPMAIF_CHECK_DELAY_US,
 					   DPMAIF_CHECK_INIT_TIMEOUT_US);
-	if (ret)
+	if (ret) {
+		dev_err(hw_info->dev,
+			"DPMAIF AO UL intr mask timeout val=0x%08x exp=0x%08x\n",
+			value, ul_intr_ao_dis);
 		return ret;
+	}
 
 	if (hw_info->is_m9xx) {
 		iowrite32(DPMAIF_AP_ALL_L2TISAR0_MASK, hw_info->pcie_base + DPMAIF_AP_L2TISAR0);
 		iowrite32(ul_intr_enable, dpmaif_ul_l2timcr(hw_info));
 		iowrite32(ul_intr_dis, dpmaif_ul_l2timsr(hw_info));
 		ret = ioread32_poll_timeout_atomic(dpmaif_ul_l2timr(hw_info),
-						   value, (~value & ul_intr_dis) == 0, 0,
+						   value, (~value & ul_intr_dis) == 0,
+						   DPMAIF_CHECK_DELAY_US,
 						   DPMAIF_CHECK_INIT_TIMEOUT_US);
-		if (ret)
+		if (ret) {
+			dev_err(hw_info->dev,
+				"DPMAIF PD UL intr mask timeout val=0x%08x exp=0x%08x\n",
+				value, ul_intr_dis);
 			return ret;
+		}
 	}
 
 	isr_en_msk->ap_dl_l2intr_err_en_msk = DP_DL_INT_PITCNT_LEN_ERR | DP_DL_INT_BATCNT_LEN_ERR;
@@ -108,16 +120,35 @@ static int t7xx_dpmaif_init_intr(struct dpmaif_hw_info *hw_info)
 	iowrite32(dl_intr_enable, dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_APDL_L2TIMCR0));
 	iowrite32(dl_intr_dis, dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_APDL_L2TIMSR0));
 	ret = ioread32_poll_timeout_atomic(dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_APDL_L2TIMR0),
-					   value, (~value & dl_intr_dis) == 0, 0,
+					   value, (~value & dl_intr_dis) == 0,
+					   DPMAIF_CHECK_DELAY_US,
 					   DPMAIF_CHECK_INIT_TIMEOUT_US);
-	if (ret)
+	if (ret) {
+		dev_err(hw_info->dev,
+			"DPMAIF DL intr mask timeout val=0x%08x exp=0x%08x\n",
+			value, dl_intr_dis);
 		return ret;
+	}
 
 	if (hw_info->is_m9xx) {
 		iowrite32(DPMAIF_AP_APDL_ALL_L2TISAR0_MASK,
 			  hw_info->pcie_base + M9XX_DPMAIF_AP_APDL_L2TISAR1);
+		iowrite32(M9XX_DPMAIF_DL_EXT_EN_MSK,
+			  hw_info->pcie_base + M9XX_DPMAIF_PD_DL_EXT_L2TIMCR0);
 		iowrite32(M9XX_DPMAIF_DL_EXT_DIS_MSK,
 			  hw_info->pcie_base + M9XX_DPMAIF_PD_DL_EXT_L2TIMSR0);
+		ret = ioread32_poll_timeout_atomic(hw_info->pcie_base +
+						   M9XX_DPMAIF_PD_DL_EXT_L2TIMR0,
+						   value,
+						   (~value & M9XX_DPMAIF_DL_EXT_DIS_MSK) == 0,
+						   DPMAIF_CHECK_DELAY_US,
+						   DPMAIF_CHECK_INIT_TIMEOUT_US);
+		if (ret) {
+			dev_err(hw_info->dev,
+				"DPMAIF DL ext intr mask timeout val=0x%08x exp=0x%08x\n",
+				value, M9XX_DPMAIF_DL_EXT_DIS_MSK);
+			return ret;
+		}
 	}
 
 	isr_en_msk->ap_udl_ip_busy_en_msk = DPMAIF_UDL_IP_BUSY;
@@ -149,8 +180,8 @@ static void t7xx_dpmaif_mask_ulq_intr(struct dpmaif_hw_info *hw_info, unsigned i
 	iowrite32(ul_int_que_done, dpmaif_ul_l2timsr(hw_info));
 
 	ret = ioread32_poll_timeout_atomic(dpmaif_ul_l2timr(hw_info),
-					   value, (value & ul_int_que_done) == ul_int_que_done, 0,
-					   DPMAIF_CHECK_TIMEOUT_US);
+					   value, (value & ul_int_que_done) == ul_int_que_done,
+					   DPMAIF_CHECK_DELAY_US, DPMAIF_CHECK_TIMEOUT_US);
 	if (ret)
 		dev_err(hw_info->dev,
 			"Could not mask the UL interrupt. DPMAIF_AO_UL_AP_L2TIMR0 is 0x%x\n",
@@ -172,8 +203,8 @@ void t7xx_dpmaif_unmask_ulq_intr(struct dpmaif_hw_info *hw_info, unsigned int q_
 		return;
 
 	ret = ioread32_poll_timeout_atomic(dpmaif_ul_l2timr(hw_info),
-					   value, (value & ul_int_que_done) != ul_int_que_done, 0,
-					   DPMAIF_CHECK_TIMEOUT_US);
+					   value, (value & ul_int_que_done) != ul_int_que_done,
+					   DPMAIF_CHECK_DELAY_US, DPMAIF_CHECK_TIMEOUT_US);
 	if (ret)
 		dev_err(hw_info->dev,
 			"Could not unmask the UL interrupt. DPMAIF_AO_UL_AP_L2TIMR0 is 0x%x\n",
@@ -479,7 +510,8 @@ static int t7xx_dpmaif_dynamic_sram_init_m9xx(struct dpmaif_hw_info *hw_info)
 		iowrite32(cfg[i].mask, mask_reg);
 		iowrite32(cfg[i].data, data_reg);
 		ret = ioread32_poll_timeout_atomic(data_reg, value, !(value & BIT(31)),
-						   0, DPMAIF_CHECK_INIT_TIMEOUT_US);
+						   DPMAIF_CHECK_DELAY_US,
+						   DPMAIF_CHECK_INIT_TIMEOUT_US);
 		if (ret)
 			return ret;
 	}
@@ -497,8 +529,8 @@ static int t7xx_dpmaif_sram_init(struct dpmaif_hw_info *hw_info)
 	iowrite32(value, hw_info->pcie_base + DPMAIF_AP_MEM_CLR);
 
 	ret = ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_AP_MEM_CLR,
-					   value, !(value & DPMAIF_MEM_CLR), 0,
-					   DPMAIF_CHECK_INIT_TIMEOUT_US);
+					   value, !(value & DPMAIF_MEM_CLR),
+					   DPMAIF_CHECK_DELAY_US, DPMAIF_CHECK_INIT_TIMEOUT_US);
 	if (ret || !hw_info->is_m9xx)
 		return ret;
 
@@ -675,8 +707,8 @@ static int t7xx_dpmaif_dl_bat_init_done(struct dpmaif_hw_info *hw_info, bool frg
 	dl_bat_init |= DPMAIF_DL_BAT_INIT_EN;
 
 	ret = ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_DL_BAT_INIT,
-					   value, !(value & DPMAIF_DL_BAT_INIT_NOT_READY), 0,
-					   DPMAIF_CHECK_INIT_TIMEOUT_US);
+					   value, !(value & DPMAIF_DL_BAT_INIT_NOT_READY),
+					   DPMAIF_CHECK_DELAY_US, DPMAIF_CHECK_INIT_TIMEOUT_US);
 	if (ret) {
 		dev_err(hw_info->dev, "Data plane modem DL BAT is not ready\n");
 		return ret;
@@ -685,8 +717,8 @@ static int t7xx_dpmaif_dl_bat_init_done(struct dpmaif_hw_info *hw_info, bool frg
 	iowrite32(dl_bat_init, hw_info->pcie_base + DPMAIF_DL_BAT_INIT);
 
 	ret = ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_DL_BAT_INIT,
-					   value, !(value & DPMAIF_DL_BAT_INIT_NOT_READY), 0,
-					   DPMAIF_CHECK_INIT_TIMEOUT_US);
+					   value, !(value & DPMAIF_DL_BAT_INIT_NOT_READY),
+					   DPMAIF_CHECK_DELAY_US, DPMAIF_CHECK_INIT_TIMEOUT_US);
 	if (ret)
 		dev_err(hw_info->dev, "Data plane modem DL BAT initialization failed\n");
 
@@ -948,15 +980,15 @@ static void t7xx_dpmaif_dl_all_q_en(struct dpmaif_hw_info *hw_info, bool enable)
 	dl_bat_init |= DPMAIF_DL_BAT_INIT_EN;
 
 	timeout = ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_DL_BAT_INIT,
-					       value, !(value & DPMAIF_DL_BAT_INIT_NOT_READY), 0,
-					       DPMAIF_CHECK_TIMEOUT_US);
+					       value, !(value & DPMAIF_DL_BAT_INIT_NOT_READY),
+					       DPMAIF_CHECK_DELAY_US, DPMAIF_CHECK_TIMEOUT_US);
 	if (timeout)
 		dev_err(hw_info->dev, "Timeout updating BAT setting to HW\n");
 
 	iowrite32(dl_bat_init, hw_info->pcie_base + DPMAIF_DL_BAT_INIT);
 	timeout = ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_DL_BAT_INIT,
-					       value, !(value & DPMAIF_DL_BAT_INIT_NOT_READY), 0,
-					       DPMAIF_CHECK_TIMEOUT_US);
+					       value, !(value & DPMAIF_DL_BAT_INIT_NOT_READY),
+					       DPMAIF_CHECK_DELAY_US, DPMAIF_CHECK_TIMEOUT_US);
 	if (timeout)
 		dev_err(hw_info->dev, "Data plane modem DL BAT is not ready\n");
 }
@@ -1085,8 +1117,8 @@ static int t7xx_dpmaif_hw_init_done(struct dpmaif_hw_info *hw_info)
 	iowrite32(ap_cfg, hw_info->pcie_base + DPMAIF_AP_OVERWRITE_CFG);
 
 	ret = ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_AP_OVERWRITE_CFG,
-					   ap_cfg, !(ap_cfg & DPMAIF_SRAM_SYNC), 0,
-					   DPMAIF_CHECK_TIMEOUT_US);
+					   ap_cfg, !(ap_cfg & DPMAIF_SRAM_SYNC),
+					   DPMAIF_CHECK_DELAY_US, DPMAIF_CHECK_TIMEOUT_US);
 	if (ret)
 		return ret;
 

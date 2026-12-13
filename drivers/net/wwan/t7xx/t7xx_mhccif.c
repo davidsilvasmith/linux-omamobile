@@ -120,7 +120,7 @@ static irqreturn_t t7xx_mhccif_isr_thread(int irq, void *data)
 		return IRQ_HANDLED;
 	}
 
-	if (int_status & D2H_SW_INT_MASK) {
+	if (int_status & t7xx_mhccif_d2h_sw_int_mask(t7xx_dev)) {
 		int ret = t7xx_pci_mhccif_isr(t7xx_dev);
 
 		if (ret)

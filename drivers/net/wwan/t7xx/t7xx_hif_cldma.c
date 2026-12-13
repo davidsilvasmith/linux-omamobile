@@ -1328,7 +1328,7 @@ static int t7xx_cldma_resume(struct t7xx_pci_dev *t7xx_dev, void *entity_param)
 	spin_unlock_irqrestore(&md_ctrl->cldma_lock, flags);
 
 	if (md_ctrl->hif_id == CLDMA_ID_MD)
-		t7xx_mhccif_mask_clr(t7xx_dev, D2H_SW_INT_MASK);
+		t7xx_mhccif_mask_clr(t7xx_dev, t7xx_mhccif_d2h_sw_int_mask(t7xx_dev));
 
 	return 0;
 }
@@ -1358,7 +1358,7 @@ static int t7xx_cldma_suspend(struct t7xx_pci_dev *t7xx_dev, void *entity_param)
 	unsigned long flags;
 
 	if (md_ctrl->hif_id == CLDMA_ID_MD)
-		t7xx_mhccif_mask_set(t7xx_dev, D2H_SW_INT_MASK);
+		t7xx_mhccif_mask_set(t7xx_dev, t7xx_mhccif_d2h_sw_int_mask(t7xx_dev));
 
 	hw_info = &md_ctrl->hw_info;
 

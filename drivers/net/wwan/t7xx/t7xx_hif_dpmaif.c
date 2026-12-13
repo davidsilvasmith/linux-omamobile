@@ -511,14 +511,26 @@ int t7xx_dpmaif_md_state_callback(struct dpmaif_ctrl *dpmaif_ctrl, enum md_state
 
 	switch (state) {
 	case MD_STATE_WAITING_FOR_HS1:
-		ret = t7xx_dpmaif_start(dpmaif_ctrl);
+		if (!dpmaif_ctrl->hw_info.is_m9xx)
+			ret = t7xx_dpmaif_start(dpmaif_ctrl);
+		break;
+
+	case MD_STATE_READY:
+		if (dpmaif_ctrl->hw_info.is_m9xx)
+			ret = t7xx_dpmaif_start(dpmaif_ctrl);
 		break;
 
 	case MD_STATE_EXCEPTION:
+		if (dpmaif_ctrl->hw_info.is_m9xx &&
+		    dpmaif_ctrl->state == DPMAIF_STATE_PWROFF)
+			break;
 		ret = t7xx_dpmaif_stop(dpmaif_ctrl);
 		break;
 
 	case MD_STATE_STOPPED:
+		if (dpmaif_ctrl->hw_info.is_m9xx &&
+		    dpmaif_ctrl->state == DPMAIF_STATE_PWROFF)
+			break;
 		ret = t7xx_dpmaif_stop(dpmaif_ctrl);
 		break;
 

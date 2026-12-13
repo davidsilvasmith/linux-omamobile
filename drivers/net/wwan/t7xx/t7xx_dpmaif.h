@@ -38,10 +38,12 @@
 #define M9XX_DPMAIF_PCIE_DOMAIN_VAL	0x000a9aaa
 #define M9XX_DPMAIF_AO_DL_IRQ_MASK_VAL	0x0c000000
 #define M9XX_DPMAIF_UL_EN_MSK		DP_UL_INT_QDONE_MSK
+#define M9XX_DPMAIF_AO_UL_DIS_MSK	0x01ffffe0
 #define M9XX_DPMAIF_UL_DIS_MSK		0x3fffffe0
 #define M9XX_DPMAIF_DL_EN_MSK		0x0f84
 #define M9XX_DPMAIF_DL_DIS_MSK		0x107b
-#define M9XX_DPMAIF_DL_EXT_DIS_MSK	0x00ffffff
+#define M9XX_DPMAIF_DL_EXT_EN_MSK	0x0000008d
+#define M9XX_DPMAIF_DL_EXT_DIS_MSK	0x00ff0072
 
 struct dpmaif_isr_en_mask {
 	unsigned int			ap_ul_l2intr_en_msk;
