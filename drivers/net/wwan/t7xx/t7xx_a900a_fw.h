@@ -27,6 +27,10 @@ struct t7xx_a900a_fw_ctx {
 	int			last_err;
 	const char		*last_step;
 	u32			dev_sts;
+	u32			rx_skbs;
+	u32			rx_bytes;
+	u32			last_rx_len;
+	u8			last_rx_preview[16];
 	bool			auth_sent;
 	bool			boot_sent;
 	bool			sys_sent;

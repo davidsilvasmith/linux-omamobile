@@ -143,6 +143,14 @@ static int t7xx_a900a_raw_rx_skb(struct cldma_queue *queue, struct sk_buff *skb)
 		return 0;
 	}
 
+	ctx->rx_skbs++;
+	ctx->rx_bytes += skb->len;
+	ctx->last_rx_len = skb->len;
+	memset(ctx->last_rx_preview, 0, sizeof(ctx->last_rx_preview));
+	if (skb->len > 0)
+		memcpy(ctx->last_rx_preview, skb->data,
+		       min_t(size_t, skb->len, sizeof(ctx->last_rx_preview)));
+
 	skb_queue_tail(&ctx->rx_queue, skb);
 	wake_up_all(&ctx->rx_wq);
 	return 0;
@@ -305,7 +313,11 @@ static int a900a_cldma_recv_buf(struct cldma_ctrl *ap_ctrl,
 		copy_len = min_t(size_t, expected - got, skb->len);
 		memcpy(out + got, skb->data, copy_len);
 		got += copy_len;
-		dev_kfree_skb_any(skb);
+		skb_pull(skb, copy_len);
+		if (skb->len > 0)
+			skb_queue_head(&ctx->rx_queue, skb);
+		else
+			dev_kfree_skb_any(skb);
 	}
 
 	return 0;
@@ -314,6 +326,7 @@ static int a900a_cldma_recv_buf(struct cldma_ctrl *ap_ctrl,
 static int a900a_send_cmd_echo(struct t7xx_a900a_fw_ctx *ctx,
 			       struct cldma_ctrl *md_ctrl, u8 cmd)
 {
+	struct device *dev = &md_ctrl->t7xx_dev->pdev->dev;
 	u8 ack = 0;
 	int ret;
 
@@ -326,8 +339,18 @@ static int a900a_send_cmd_echo(struct t7xx_a900a_fw_ctx *ctx,
 	if (ret)
 		return ret;
 
-	if (ack != cmd)
+	if (ack != cmd) {
+		size_t preview_len = min_t(size_t, ctx->last_rx_len,
+					   sizeof(ctx->last_rx_preview));
+
+		dev_err(dev,
+			"a900a stage4: echo mismatch step=%s sent=0x%02x got=0x%02x rx_skbs=%u rx_bytes=%u last_rx_len=%u rx_qlen=%u preview=%*ph\n",
+			ctx->last_step ? ctx->last_step : "none", cmd, ack,
+			ctx->rx_skbs, ctx->rx_bytes, ctx->last_rx_len,
+			skb_queue_len(&ctx->rx_queue),
+			(int)preview_len, ctx->last_rx_preview);
 		return -EPROTO;
+	}
 
 	return 0;
 }
@@ -336,6 +359,7 @@ static int a900a_wait_flb_rsp(struct cldma_ctrl *ap_ctrl,
 			      struct t7xx_a900a_fw_ctx *ctx, u32 expected_id,
 			      size_t rsp_len, u16 *out_csum)
 {
+	struct device *dev = &ap_ctrl->t7xx_dev->pdev->dev;
 	struct a900a_flb_status_rsp rsp;
 	u32 magic, msg_id, status;
 	int ret;
@@ -351,13 +375,23 @@ static int a900a_wait_flb_rsp(struct cldma_ctrl *ap_ctrl,
 
 	magic = le32_to_cpu(rsp.hdr.magic);
 	msg_id = le32_to_cpu(rsp.hdr.msg_id);
-	if (magic != A900A_FLB_MAGIC || msg_id != expected_id)
+	if (magic != A900A_FLB_MAGIC || msg_id != expected_id) {
+		dev_err(dev,
+			"a900a stage4: flb hdr mismatch step=%s magic=0x%08x msg_id=0x%08x expected=0x%08x len=%u\n",
+			ctx->last_step ? ctx->last_step : "none", magic,
+			msg_id, expected_id, le32_to_cpu(rsp.hdr.length));
 		return -EPROTO;
+	}
 
 	if (rsp_len >= offsetofend(struct a900a_flb_status_rsp, status)) {
 		status = le32_to_cpu(rsp.status);
-		if (status)
+		if (status) {
+			dev_err(dev,
+				"a900a stage4: flb status error step=%s msg_id=0x%08x status=%u\n",
+				ctx->last_step ? ctx->last_step : "none",
+				msg_id, status);
 			return -EIO;
+		}
 	}
 
 	if (out_csum && rsp_len >= sizeof(rsp))
@@ -570,6 +604,10 @@ int t7xx_a900a_boot_firmware(struct t7xx_modem *md, u32 *out_status)
 
 	ctx->state = A900A_FW_LOADING;
 	ctx->last_err = 0;
+	ctx->rx_skbs = 0;
+	ctx->rx_bytes = 0;
+	ctx->last_rx_len = 0;
+	memset(ctx->last_rx_preview, 0, sizeof(ctx->last_rx_preview));
 	ctx->poll_active = t7xx_a900a_brom_poll_enabled();
 	skb_queue_purge(&ctx->rx_queue);
 
