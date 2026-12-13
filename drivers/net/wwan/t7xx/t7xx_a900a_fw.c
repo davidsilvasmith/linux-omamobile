@@ -59,6 +59,10 @@
 #define A900A_PL_CMD_SEND_MODEM_BIN	0x76
 #define A900A_PL_CMD_SEND_AUTH_BUNDLE	0x78
 #define A900A_PL_CMD_RECV_DEVINFO	0x7a
+#define A900A_PL_CMD_SEND_DDR		0x7e
+
+#define A900A_PL_ERR_ZERO_DDR_LEN	0x80000009U
+#define A900A_PL_ERR_NO_DDR_K		0x80000024U
 
 #define A900A_PL_DEVCFG_WORDS		8U
 #define A900A_PL_DEVINFO_LEN		36U
@@ -77,7 +81,7 @@
 
 #define A900A_FLB_MAX_PUBK_LEN		512U
 
-#define A900A_FW_RX_TIMEOUT_MS		2000U
+#define A900A_FW_RX_TIMEOUT_MS		5000U
 #define A900A_FW_CHUNK_SZ		SZ_2K
 #define A900A_STAGE_POLL_STEP_US	50000U
 #define A900A_STAGE_POLL_TIMEOUT_US	5000000U
@@ -781,6 +785,39 @@ static int a900a_pl_init_session(struct t7xx_pci_dev *t7xx_dev,
 		return ret;
 	dev_info(dev, "a900a stage4: PL boot_info=0x%02x\n", boot_info);
 
+	/*
+	 * PL_CMD_SEND_DDR (0x7e) exits PH1_MID, initializes DRAM (setting bit 17
+	 * in dev_sts), and enters PH2 even with ddr_len=0, where preloader_cust
+	 * reports 0x80000009 (zero DDR payload) or 0x80000024 (no cached DDR-K).
+	 */
+	ctx->last_step = "pl_send_ddr";
+	{
+		__le32 ddr_len = 0, ddr_rsp = 0;
+		u32 ddr_status;
+
+		ret = a900a_send_cmd_echo(ctx, ap_ctrl, A900A_PL_CMD_SEND_DDR);
+		if (ret)
+			return ret;
+		ret = a900a_cldma_send_buf(ctx, ap_ctrl, &ddr_len,
+					   sizeof(ddr_len));
+		if (ret)
+			return ret;
+		ret = a900a_cldma_recv_buf(ap_ctrl, ctx, &ddr_rsp,
+					   sizeof(ddr_rsp),
+					   A900A_FW_RX_TIMEOUT_MS);
+		if (ret)
+			return ret;
+		ddr_status = le32_to_cpu(ddr_rsp);
+		if (ddr_status && ddr_status != A900A_PL_ERR_ZERO_DDR_LEN &&
+		    ddr_status != A900A_PL_ERR_NO_DDR_K) {
+			dev_err(dev, "a900a stage4: PL send_ddr error status=0x%08x\n",
+				ddr_status);
+			return -EIO;
+		}
+		dev_info(dev, "a900a stage4: PL PH2 entered (ddr_status=0x%08x)\n",
+			 ddr_status);
+	}
+
 	ctx->last_step = "pl_recv_devinfo";
 	ret = a900a_send_cmd_echo(ctx, ap_ctrl, A900A_PL_CMD_RECV_DEVINFO);
 	if (ret)
@@ -1037,10 +1074,10 @@ int t7xx_a900a_boot_firmware(struct t7xx_modem *md, u32 *out_status)
 		goto err_stop_cldma;
 	}
 
-	ctx->last_step = "pl_boot_bundle";
-	ret = a900a_send_pl_image(t7xx_dev, ap_ctrl, A900A_FW_BOOT_BUNDLE,
-				  A900A_PL_CMD_SEND_BUNDLE_IMG, true, true,
-				  &ctx->boot_sent);
+	/* Stock D1 order: md/modem-bundle -> sap/sys-bundle -> sap/boot-bundle (jumps to LK) */
+	ctx->last_step = "pl_modem_bundle";
+	ret = a900a_send_modem_bundle(t7xx_dev, ap_ctrl, A900A_FW_MODEM_BUNDLE,
+				      &ctx->modem_sent);
 	if (ret) {
 		if (ret != -ENOENT)
 			a900a_log_diag(t7xx_dev, ap_ctrl, ctx->last_step, ret);
@@ -1057,9 +1094,10 @@ int t7xx_a900a_boot_firmware(struct t7xx_modem *md, u32 *out_status)
 		goto err_stop_cldma;
 	}
 
-	ctx->last_step = "pl_modem_bundle";
-	ret = a900a_send_modem_bundle(t7xx_dev, ap_ctrl, A900A_FW_MODEM_BUNDLE,
-				      &ctx->modem_sent);
+	ctx->last_step = "pl_boot_bundle";
+	ret = a900a_send_pl_image(t7xx_dev, ap_ctrl, A900A_FW_BOOT_BUNDLE,
+				  A900A_PL_CMD_SEND_BUNDLE_IMG, true, true,
+				  &ctx->boot_sent);
 	if (ret) {
 		if (ret != -ENOENT)
 			a900a_log_diag(t7xx_dev, ap_ctrl, ctx->last_step, ret);
