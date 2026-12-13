@@ -18,6 +18,7 @@
 #include <linux/jiffies.h>
 #include <linux/minmax.h>
 #include <linux/netdevice.h>
+#include <linux/of.h>
 #include <linux/overflow.h>
 #include <linux/sizes.h>
 #include <linux/skbuff.h>
@@ -60,10 +61,14 @@
 #define A900A_PL_CMD_SEND_AUTH_BUNDLE	0x78
 #define A900A_PL_CMD_RECV_DEVINFO	0x7a
 #define A900A_PL_CMD_SEND_DDR		0x7e
+#define A900A_PL_CMD_RECV_LOG		0x90
+#define A900A_PL_CMD_SEND_CDT_HANDOVER	0xa0
 
 #define A900A_PL_ERR_ZERO_DDR_LEN	0x80000009U
 #define A900A_PL_ERR_NO_DDR_K		0x80000024U
 
+#define A900A_PL_CDT_LEN		161U
+#define A900A_PL_MAX_DBG_LOG_LEN	SZ_64K
 #define A900A_PL_DEVCFG_WORDS		8U
 #define A900A_PL_DEVINFO_LEN		36U
 #define A900A_PL_MODEM_HDR_LEN		2048U
@@ -832,6 +837,139 @@ static int a900a_pl_init_session(struct t7xx_pci_dev *t7xx_dev,
 	return 0;
 }
 
+static void a900a_pl_dump_dbg_log(struct t7xx_pci_dev *t7xx_dev,
+				  struct cldma_ctrl *ap_ctrl)
+{
+	struct t7xx_a900a_fw_ctx *ctx = t7xx_dev->a900a_fw;
+	struct device *dev = &t7xx_dev->pdev->dev;
+	char *buf;
+	__le32 le_len = 0;
+	u32 log_len, pos = 0;
+	int ret;
+
+	if (!ctx || ctx->dev_sts == 0xffffffffU)
+		return;
+
+	ret = a900a_send_cmd_echo(ctx, ap_ctrl, A900A_PL_CMD_RECV_LOG);
+	if (ret)
+		return;
+
+	ret = a900a_cldma_recv_buf(ap_ctrl, ctx, &le_len, sizeof(le_len),
+				   A900A_FW_RX_TIMEOUT_MS);
+	if (ret)
+		return;
+
+	log_len = le32_to_cpu(le_len);
+	dev_info(dev, "a900a pl_log: len=%u\n", log_len);
+	if (!log_len || log_len > A900A_PL_MAX_DBG_LOG_LEN)
+		return;
+
+	buf = kvmalloc(log_len + 1, GFP_KERNEL);
+	if (!buf)
+		return;
+
+	ret = a900a_cldma_recv_buf(ap_ctrl, ctx, buf, log_len,
+				   A900A_FW_RX_TIMEOUT_MS);
+	if (ret) {
+		kvfree(buf);
+		return;
+	}
+	buf[log_len] = '\0';
+
+	while (pos < log_len) {
+		char *cur, *nl;
+
+		if (!buf[pos]) {
+			pos++;
+			continue;
+		}
+		cur = &buf[pos];
+		pos += strlen(cur) + 1;
+		while (cur && *cur) {
+			nl = strchr(cur, '\n');
+			if (nl)
+				*nl++ = '\0';
+			if (*cur)
+				dev_info(dev, "a900a pl_log: %s\n", cur);
+			cur = nl;
+		}
+	}
+	kvfree(buf);
+}
+
+static int a900a_pl_send_cdt_handover(struct t7xx_pci_dev *t7xx_dev,
+				      struct cldma_ctrl *ap_ctrl)
+{
+	static const char *const plat_props[] = {
+		"platform", "product", "stage", "major", "minor",
+		"variant", "modem_sku", "modem_hw", "rf_sub", "rfid",
+	};
+	struct t7xx_a900a_fw_ctx *ctx = t7xx_dev->a900a_fw;
+	struct device *dev = &t7xx_dev->pdev->dev;
+	struct device_node *plat_np, *cfg_np;
+	const char *cfg_str;
+	__le32 le_len;
+	u32 vals[ARRAY_SIZE(plat_props)] = { };
+	u8 *cdt;
+	__le32 *words;
+	int i, ret;
+
+	plat_np = of_find_node_by_path("/chosen/plat");
+	if (!plat_np)
+		return 0;
+
+	for (i = 0; i < ARRAY_SIZE(plat_props); i++)
+		of_property_read_u32(plat_np, plat_props[i], &vals[i]);
+	of_node_put(plat_np);
+
+	cdt = kzalloc(A900A_PL_CDT_LEN, GFP_KERNEL);
+	if (!cdt)
+		return -ENOMEM;
+
+	words = (__le32 *)cdt;
+	words[0] = cpu_to_le32(1);
+	for (i = 0; i < ARRAY_SIZE(plat_props); i++)
+		words[i + 1] = cpu_to_le32(vals[i]);
+
+	/* Pass DT /chosen/config identity fields solely in-RAM without logging */
+	cfg_np = of_find_node_by_path("/chosen/config");
+	if (cfg_np) {
+		if (!of_property_read_string(cfg_np, "imei1", &cfg_str))
+			strscpy(cdt + 0x40, cfg_str, 16);
+		if (!of_property_read_string(cfg_np, "imei2", &cfg_str))
+			strscpy(cdt + 0x50, cfg_str, 16);
+		if (!of_property_read_string(cfg_np, "mddata", &cfg_str))
+			strscpy(cdt + 0x60, cfg_str, 65);
+		of_node_put(cfg_np);
+	}
+
+	ctx->last_step = "pl_cdt_handover";
+	ret = a900a_send_cmd_echo(ctx, ap_ctrl, A900A_PL_CMD_SEND_CDT_HANDOVER);
+	if (ret)
+		goto out_free;
+
+	le_len = cpu_to_le32(A900A_PL_CDT_LEN);
+	ret = a900a_cldma_send_buf(ctx, ap_ctrl, &le_len, sizeof(le_len));
+	if (ret)
+		goto out_free;
+
+	ret = a900a_cldma_send_buf(ctx, ap_ctrl, cdt, A900A_PL_CDT_LEN);
+	if (ret)
+		goto out_free;
+
+	ret = a900a_pl_recv_status(ctx, ap_ctrl,
+				   A900A_PL_CMD_SEND_CDT_HANDOVER);
+	if (!ret)
+		dev_info(dev,
+			 "a900a stage4: PL CDT handover ok (platform=%u product=%u stage=%u)\n",
+			 vals[0], vals[1], vals[2]);
+
+out_free:
+	memzero_explicit(cdt, A900A_PL_CDT_LEN);
+	kfree(cdt);
+	return ret;
+}
+
 static int a900a_send_modem_bundle(struct t7xx_pci_dev *t7xx_dev,
 				   struct cldma_ctrl *ap_ctrl,
 				   const char *fw_name, bool *sent)
@@ -1058,6 +1196,12 @@ int t7xx_a900a_boot_firmware(struct t7xx_modem *md, u32 *out_status)
 				 status);
 	}
 
+	ret = a900a_pl_send_cdt_handover(t7xx_dev, ap_ctrl);
+	if (ret) {
+		a900a_log_diag(t7xx_dev, ap_ctrl, ctx->last_step, ret);
+		goto err_stop_cldma;
+	}
+
 	ctx->last_step = "pl_auth_bundle";
 	ret = a900a_send_pl_image(t7xx_dev, ap_ctrl, A900A_FW_AUTH_BUNDLE,
 				  A900A_PL_CMD_SEND_AUTH_BUNDLE, true, false,
@@ -1129,6 +1273,9 @@ int t7xx_a900a_boot_firmware(struct t7xx_modem *md, u32 *out_status)
 	return 0;
 
 err_stop_cldma:
+	if (ret && ret != -ENOENT && ret != -ETIMEDOUT &&
+	    ctx->last_step && !strncmp(ctx->last_step, "pl_", 3))
+		a900a_pl_dump_dbg_log(t7xx_dev, ap_ctrl);
 	t7xx_cldma_set_raw_rx(ap_ctrl, 0, NULL);
 	t7xx_cldma_stop(ap_ctrl);
 	/* Drop rings (and any still-queued TX skb) so a retry starts clean */
