@@ -20,6 +20,7 @@
 
 #include <linux/bits.h>
 #include <linux/device.h>
+#include <linux/miscdevice.h>
 #include <linux/mutex.h>
 #include <linux/sched.h>
 #include <linux/skbuff.h>
@@ -141,6 +142,10 @@ struct t7xx_port {
 		struct {
 			struct rchan			*relaych;
 		} log;
+		struct {
+			struct miscdevice		miscdev;
+			bool				misc_registered;
+		} rfs;
 	};
 };
 
