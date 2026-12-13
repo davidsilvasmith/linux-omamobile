@@ -471,10 +471,12 @@ int t7xx_port_proxy_recv_skb(struct cldma_queue *queue, struct sk_buff *skb)
 	if (!port) {
 		dev_err_ratelimited(dev, "Packet drop on channel 0x%x, port not found\n", channel);
 		dev_info_ratelimited(dev,
-				     "a900a_hs_trace rx_skb t_ns=%llu hif=%d q=%u ch=0x%x len=%u md_st=%d found=0 ret=-ENOENT\n",
+				     "a900a_hs_trace rx_skb t_ns=%llu hif=%d q=%u ch=0x%x len=%u md_st=%d found=0 pkt_hdr=0x%08x ex_msg=0x%08x ret=-ENOENT\n",
 				     (unsigned long long)ts_ns,
 				     queue->md_ctrl->hif_id, queue->index,
-				     channel, skb_len, md_st);
+				     channel, skb_len, md_st,
+				     le32_to_cpu(ccci_h->packet_header),
+				     le32_to_cpu(ccci_h->ex_msg));
 		goto drop_skb;
 	}
 
