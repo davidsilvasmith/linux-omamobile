@@ -67,7 +67,7 @@
 #define A900A_FLB_MAX_PUBK_LEN		512U
 
 #define A900A_FW_RX_TIMEOUT_MS		2000U
-#define A900A_FW_CHUNK_SZ		SZ_16K
+#define A900A_FW_CHUNK_SZ		SZ_2K
 #define A900A_STAGE_POLL_STEP_US	50000U
 #define A900A_STAGE_POLL_TIMEOUT_US	5000000U
 
@@ -257,18 +257,28 @@ static int a900a_cldma_send_buf(struct t7xx_a900a_fw_ctx *ctx,
 		struct sk_buff *skb;
 		int ret;
 
-		if (a900a_poll_mode(ctx) &&
-		    READ_ONCE(md_ctrl->txq[0].budget) <= 0) {
+		if (READ_ONCE(md_ctrl->txq[0].budget) <= 0) {
 			unsigned long tx_deadline =
 				jiffies + msecs_to_jiffies(A900A_FW_RX_TIMEOUT_MS);
 
-			while (READ_ONCE(md_ctrl->txq[0].budget) <= 0) {
-				t7xx_cldma_poll_q0(md_ctrl);
-				if (READ_ONCE(md_ctrl->txq[0].budget) > 0)
-					break;
-				if (time_after_eq(jiffies, tx_deadline))
+			if (a900a_poll_mode(ctx)) {
+				while (READ_ONCE(md_ctrl->txq[0].budget) <= 0) {
+					t7xx_cldma_poll_q0(md_ctrl);
+					if (READ_ONCE(md_ctrl->txq[0].budget) > 0)
+						break;
+					if (time_after_eq(jiffies, tx_deadline))
+						return -ETIMEDOUT;
+					usleep_range(900, 1100);
+				}
+			} else {
+				long tmo = msecs_to_jiffies(A900A_FW_RX_TIMEOUT_MS);
+				struct cldma_queue *txq = &md_ctrl->txq[0];
+
+				if (wait_event_interruptible_timeout(txq->req_wq,
+								     READ_ONCE(txq->budget) > 0,
+								     tmo) <= 0 &&
+				    READ_ONCE(txq->budget) <= 0)
 					return -ETIMEDOUT;
-				usleep_range(900, 1100);
 			}
 		}
 
