@@ -293,7 +293,9 @@ void t7xx_cldma_hw_init(struct t7xx_cldma_hw *hw_info)
 	}
 
 	iowrite32(ul_cfg, hw_info->ap_pdn_base + REG_CLDMA_UL_CFG);
-	dl_cfg |= DL_CFG_UP_HW_LAST;
+	/* Stock M9xx drv_init only sets MODE_BIT_64 in DL_CFG without UP_HW_LAST */
+	if (!hw_info->is_m9xx)
+		dl_cfg |= DL_CFG_UP_HW_LAST;
 	iowrite32(dl_cfg, hw_info->ap_ao_base + REG_CLDMA_DL_CFG);
 	if (!hw_info->is_m9xx) {
 		iowrite32(0, hw_info->ap_ao_base + REG_CLDMA_INT_MASK);

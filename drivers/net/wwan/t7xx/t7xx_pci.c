@@ -746,8 +746,11 @@ static int __t7xx_pci_pm_suspend(struct pci_dev *pdev)
 
 	if (atomic_read(&t7xx_dev->md_pm_state) <= MTK_PM_INIT ||
 	    READ_ONCE(t7xx_dev->mode) != T7XX_READY) {
-		dev_err(&pdev->dev, "[PM] Exiting suspend, modem in invalid state\n");
-		return -EFAULT;
+		dev_warn_ratelimited(&pdev->dev,
+				     "[PM] Skipping suspend, modem in state pm=%d mode=%d\n",
+				     atomic_read(&t7xx_dev->md_pm_state),
+				     READ_ONCE(t7xx_dev->mode));
+		return -EBUSY;
 	}
 
 	t7xx_pcie_aspm_l1_ctrl(t7xx_dev, false);
@@ -885,6 +888,10 @@ int t7xx_pci_reprobe_early(struct t7xx_pci_dev *t7xx_dev)
 	if (mode == T7XX_FASTBOOT_DOWNLOAD &&
 	    atomic_cmpxchg(&t7xx_dev->rpm_probe_ref, 1, 0) == 1)
 		pm_runtime_put_noidle(&t7xx_dev->pdev->dev);
+
+	if (t7xx_dev->md && t7xx_dev->md->fsm_ctl &&
+	    t7xx_fsm_get_ctl_state(t7xx_dev->md->fsm_ctl) == FSM_STATE_STOPPED)
+		return 0;
 
 	ret = t7xx_send_fsm_command(t7xx_dev, FSM_CMD_STOP);
 	if (ret)

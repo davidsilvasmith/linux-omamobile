@@ -236,6 +236,10 @@ static void t7xx_port_wwan_md_state_notify(struct t7xx_port *port, unsigned int 
 	if (state != MD_STATE_READY)
 		return;
 
+	/* On A900A, PORT_ENUM may omit UART2/AT (0x200a); skip unenumerated WWAN nodes. */
+	if (port->t7xx_dev->chip && port->t7xx_dev->chip->is_a900a && !port->chan_enable)
+		return;
+
 	t7xx_port_wwan_create(port);
 }
 
