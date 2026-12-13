@@ -46,6 +46,11 @@
 
 #define RT_ID_MD_PORT_ENUM	0
 #define RT_ID_AP_PORT_ENUM	1
+/* A900A MD->AP HS2 runtime feature query indices (from Stock D1 support_rtft_action) */
+#define RT_ID_MD_SBP_ID		0
+#define RT_ID_MD_TIMESYNC	2
+#define RT_ID_MD_SKIP_MDEE_HS	3
+#define RT_TIMESYNC_PAYLOAD_LEN	32
 /* Modem feature query identification code - "ICCC" */
 #define MD_FEATURE_QUERY_ID	0x49434343
 
@@ -62,6 +67,8 @@ enum mtk_feature_support_type {
 	MTK_FEATURE_DOES_NOT_EXIST,
 	MTK_FEATURE_NOT_SUPPORTED,
 	MTK_FEATURE_MUST_BE_SUPPORTED,
+	MTK_FEATURE_OPTIONAL_SUPPORT,
+	MTK_FEATURE_SUPPORT_W_OPTIONAL,
 };
 
 static unsigned int t7xx_get_interrupt_status(struct t7xx_pci_dev *t7xx_dev)
@@ -199,40 +206,35 @@ void t7xx_clear_rgu_irq(struct t7xx_pci_dev *t7xx_dev)
 
 static int t7xx_acpi_reset(struct t7xx_pci_dev *t7xx_dev, char *fn_name)
 {
-#ifdef CONFIG_ACPI
-	struct acpi_buffer buffer = { ACPI_ALLOCATE_BUFFER, NULL };
-	struct device *dev = &t7xx_dev->pdev->dev;
-	acpi_status acpi_ret;
-	acpi_handle handle;
-
-	handle = ACPI_HANDLE(dev);
-	if (!handle) {
-		dev_err(dev, "ACPI handle not found\n");
-		return -EFAULT;
-	}
-
-	if (!acpi_has_method(handle, fn_name)) {
-		dev_err(dev, "%s method not found\n", fn_name);
-		return -EFAULT;
-	}
-
-	acpi_ret = acpi_evaluate_object(handle, fn_name, NULL, &buffer);
-	if (ACPI_FAILURE(acpi_ret)) {
-		dev_err(dev, "%s method fail: %s\n", fn_name, acpi_format_exception(acpi_ret));
-		return -EFAULT;
-	}
-
-	kfree(buffer.pointer);
-#else
 	struct device *dev = &t7xx_dev->pdev->dev;
 	int ret;
 
+#ifdef CONFIG_ACPI
+	acpi_handle handle = ACPI_HANDLE(dev);
+
+	if (handle) {
+		struct acpi_buffer buffer = { ACPI_ALLOCATE_BUFFER, NULL };
+		acpi_status acpi_ret;
+
+		if (acpi_has_method(handle, fn_name)) {
+			acpi_ret = acpi_evaluate_object(handle, fn_name, NULL, &buffer);
+			if (ACPI_FAILURE(acpi_ret)) {
+				dev_err(dev, "%s method fail: %s\n", fn_name,
+					acpi_format_exception(acpi_ret));
+				return -EFAULT;
+			}
+			kfree(buffer.pointer);
+			return 0;
+		}
+		dev_dbg(dev, "%s ACPI method not found, falling back to FLR\n", fn_name);
+	}
+#endif
 	ret = pci_reset_function(t7xx_dev->pdev);
 	if (ret) {
 		dev_err(dev, "Failed to reset device, error:%d\n", ret);
 		return ret;
 	}
-#endif
+
 	return 0;
 }
 
@@ -468,13 +470,51 @@ static void t7xx_prepare_host_rt_data_query(struct t7xx_sys_info *core)
 		dev_kfree_skb_any(skb);
 }
 
+static u8 t7xx_a900a_rtft_resolve(u8 md_ft, unsigned int ft_id)
+{
+	u8 md_type = FIELD_GET(FEATURE_MSK, md_ft);
+
+	if (md_type < MTK_FEATURE_OPTIONAL_SUPPORT)
+		return md_ft;
+
+	/* Stock D1 mtk_fsm_init enables host_rt_data_cfg[0..3] = MUST_BE_SUPPORTED */
+	if (md_type == MTK_FEATURE_OPTIONAL_SUPPORT ||
+	    md_type == MTK_FEATURE_SUPPORT_W_OPTIONAL)
+		return ft_id <= RT_ID_MD_SKIP_MDEE_HS ?
+		       FIELD_PREP(FEATURE_MSK, MTK_FEATURE_MUST_BE_SUPPORTED) :
+		       FIELD_PREP(FEATURE_MSK, MTK_FEATURE_NOT_SUPPORTED);
+
+	return FIELD_PREP(FEATURE_MSK, MTK_FEATURE_DOES_NOT_EXIST);
+}
+
+static unsigned int t7xx_a900a_rtft_data_len(unsigned int ft_id, u8 resolved)
+{
+	if (FIELD_GET(FEATURE_MSK, resolved) != MTK_FEATURE_MUST_BE_SUPPORTED)
+		return 0;
+
+	switch (ft_id) {
+	case RT_ID_MD_SBP_ID:
+		return 1;
+	case RT_ID_MD_TIMESYNC:
+		return RT_TIMESYNC_PAYLOAD_LEN;
+	case RT_ID_MD_SKIP_MDEE_HS:
+		return sizeof(u32);
+	default:
+		return 0;
+	}
+}
+
 static int t7xx_prepare_device_rt_data(struct t7xx_sys_info *core, struct device *dev,
 				       void *data)
 {
+	struct t7xx_pci_dev *t7xx_dev = core->ctl_port ? core->ctl_port->t7xx_dev : NULL;
+	bool is_a900a_md = t7xx_dev && t7xx_dev->chip && t7xx_dev->chip->is_a900a &&
+			   t7xx_dev->md && core == &t7xx_dev->md->core_md;
 	struct feature_query *md_feature = data;
 	struct mtk_runtime_feature *rt_feature;
 	unsigned int i, rt_data_len = 0;
 	struct sk_buff *skb;
+	u8 *cursor;
 
 	/* Parse MD runtime data query */
 	if (le32_to_cpu(md_feature->head_pattern) != MD_FEATURE_QUERY_ID ||
@@ -485,31 +525,66 @@ static int t7xx_prepare_device_rt_data(struct t7xx_sys_info *core, struct device
 		return -EINVAL;
 	}
 
+	if (is_a900a_md)
+		dev_info(dev, "a900a_hs_trace hs2_md_query f0_15=%16ph\n",
+			 md_feature->feature_set);
+
 	for (i = 0; i < FEATURE_COUNT; i++) {
-		if (FIELD_GET(FEATURE_MSK, md_feature->feature_set[i]) !=
-		    MTK_FEATURE_MUST_BE_SUPPORTED)
+		u8 md_ft = md_feature->feature_set[i];
+
+		if (is_a900a_md) {
+			u8 resolved = t7xx_a900a_rtft_resolve(md_ft, i);
+
+			rt_data_len += sizeof(*rt_feature) +
+				       t7xx_a900a_rtft_data_len(i, resolved);
+		} else if (FIELD_GET(FEATURE_MSK, md_ft) != MTK_FEATURE_MUST_BE_SUPPORTED) {
 			rt_data_len += sizeof(*rt_feature);
+		}
 	}
 
 	skb = t7xx_ctrl_alloc_skb(rt_data_len);
 	if (!skb)
 		return -ENOMEM;
 
-	rt_feature = skb_put(skb, rt_data_len);
-	memset(rt_feature, 0, rt_data_len);
+	cursor = skb_put(skb, rt_data_len);
+	memset(cursor, 0, rt_data_len);
 
 	/* Fill runtime feature */
 	for (i = 0; i < FEATURE_COUNT; i++) {
-		u8 md_feature_mask = FIELD_GET(FEATURE_MSK, md_feature->feature_set[i]);
+		u8 md_ft = md_feature->feature_set[i];
+		u8 md_feature_mask = FIELD_GET(FEATURE_MSK, md_ft);
+
+		if (is_a900a_md) {
+			u8 resolved = t7xx_a900a_rtft_resolve(md_ft, i);
+			unsigned int payload_len = t7xx_a900a_rtft_data_len(i, resolved);
+			struct mtk_runtime_feature entry = {
+				.feature_id = i,
+				.support_info = resolved,
+				.data_len = cpu_to_le32(payload_len),
+			};
+
+			memcpy(cursor, &entry, sizeof(entry));
+			if (payload_len && i == RT_ID_MD_TIMESYNC) {
+				struct timespec64 ts;
+				__le64 tv_sec;
+
+				ktime_get_real_ts64(&ts);
+				tv_sec = cpu_to_le64((u64)ts.tv_sec);
+				memcpy(cursor + sizeof(entry), &tv_sec, sizeof(tv_sec));
+			}
+			cursor += sizeof(entry) + payload_len;
+			continue;
+		}
 
 		if (md_feature_mask == MTK_FEATURE_MUST_BE_SUPPORTED)
 			continue;
 
+		rt_feature = (struct mtk_runtime_feature *)cursor;
 		rt_feature->feature_id = i;
 		if (md_feature_mask == MTK_FEATURE_DOES_NOT_EXIST)
 			rt_feature->support_info = md_feature->feature_set[i];
 
-		rt_feature++;
+		cursor += sizeof(*rt_feature);
 	}
 
 	/* Send HS3 message to device */
@@ -521,7 +596,7 @@ static int t7xx_prepare_device_rt_data(struct t7xx_sys_info *core, struct device
 		dev_info(dev,
 			 "a900a_hs_trace hs2_response_sent t_ns=%llu port=%s rt_len=%u ret=%d\n",
 			 (unsigned long long)ts_ns,
-			 core->ctl_port->port_conf->name,
+			 core->ctl_port ? core->ctl_port->port_conf->name : "unknown",
 			 rt_data_len, send_ret);
 		if (send_ret)
 			dev_kfree_skb_any(skb);
@@ -798,6 +873,8 @@ void t7xx_md_event_notify(struct t7xx_modem *md, enum md_event_id evt_id)
 	case FSM_READY:
 		t7xx_mhccif_mask_set(md->t7xx_dev, async_md_bit);
 		t7xx_mhccif_mask_set(md->t7xx_dev, async_ap_bit);
+		t7xx_cldma_unmask_if_accessible(md->md_ctrl[CLDMA_ID_MD]);
+		t7xx_cldma_unmask_if_accessible(md->md_ctrl[CLDMA_ID_AP]);
 		t7xx_a900a_log_hs_snapshot(md->t7xx_dev, "md_event_fsm_ready");
 		break;
 

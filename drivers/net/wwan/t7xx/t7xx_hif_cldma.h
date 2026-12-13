@@ -120,6 +120,7 @@ struct cldma_ctrl {
 	struct md_pm_entity *pm_entity;
 	struct t7xx_cldma_hw hw_info;
 	bool is_late_init;
+	bool irq_suppressed;
 };
 
 #define CLDMA_Q_IDX_DUMP	1
@@ -145,5 +146,6 @@ void t7xx_cldma_poll_q0(struct cldma_ctrl *md_ctrl);
 void t7xx_cldma_diag_dump(struct cldma_ctrl *md_ctrl, u32 *l2risar0, u32 *l2rimr0,
 			  u32 *l2tisar0, u32 *l2timr0, u32 *ul_sts, u32 *dl_sts);
 bool t7xx_cldma_is_accessible(struct cldma_ctrl *md_ctrl);
+void t7xx_cldma_unmask_if_accessible(struct cldma_ctrl *md_ctrl);
 
 #endif /* __T7XX_HIF_CLDMA_H__ */

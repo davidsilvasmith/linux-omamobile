@@ -74,10 +74,17 @@ static int t7xx_port_rfs_recv_skb(struct t7xx_port *port, struct sk_buff *skb)
 	atomic_inc(&t7xx_dev->rfs_rx_cnt[idx]);
 	t7xx_dev->rfs_last_len[idx] = skb->len;
 	t7xx_dev->rfs_last_op[idx] = word0;
-	dev_info_ratelimited(port->dev,
-			     "a900a_hs_trace rfs_rx port=%s rx_ch=0x%x len=%u op=0x%08x cnt=%d\n",
-			     port_conf->name, port_conf->rx_ch, skb->len, word0,
-			     atomic_read(&t7xx_dev->rfs_rx_cnt[idx]));
+	if (atomic_read(&t7xx_dev->rfs_rx_cnt[idx]) <= 8)
+		dev_info(port->dev,
+			 "a900a_hs_trace rfs_rx port=%s rx_ch=0x%x len=%u op=0x%08x cnt=%d head=%*ph\n",
+			 port_conf->name, port_conf->rx_ch, skb->len, word0,
+			 atomic_read(&t7xx_dev->rfs_rx_cnt[idx]),
+			 min_t(int, skb->len, 64), skb->data);
+	else
+		dev_info_ratelimited(port->dev,
+				     "a900a_hs_trace rfs_rx port=%s rx_ch=0x%x len=%u op=0x%08x cnt=%d\n",
+				     port_conf->name, port_conf->rx_ch, skb->len, word0,
+				     atomic_read(&t7xx_dev->rfs_rx_cnt[idx]));
 	dev_kfree_skb_any(skb);
 	return 0;
 }
