@@ -1168,6 +1168,12 @@ static void t7xx_cldma_adjust_config(struct cldma_ctrl *md_ctrl, enum cldma_cfg 
 		md_ctrl->rx_ring[0].pkt_size = SZ_32K;
 		t7xx_cldma_set_recv_skb(&md_ctrl->rxq[0], t7xx_cldma_default_recv_skb);
 	}
+
+	if (cfg_id != CLDMA_BROM_FW_CFG && md_ctrl->hw_info.is_m9xx &&
+	    md_ctrl->hif_id == CLDMA_ID_MD) {
+		md_ctrl->tx_ring[4].pkt_size = CLDMA_JUMBO_BUFF_SZ;
+		md_ctrl->rx_ring[4].pkt_size = CLDMA_JUMBO_BUFF_SZ;
+	}
 }
 
 void t7xx_cldma_set_raw_rx(struct cldma_ctrl *md_ctrl, unsigned int qno,

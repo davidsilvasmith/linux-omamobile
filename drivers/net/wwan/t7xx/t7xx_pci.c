@@ -37,6 +37,7 @@
 #include <linux/pm.h>
 #include <linux/pm_runtime.h>
 #include <linux/spinlock.h>
+#include <linux/workqueue.h>
 
 #include "t7xx_a900a_fw.h"
 #include "t7xx_mhccif.h"
@@ -320,7 +321,7 @@ static void t7xx_a900a_format_cldma(struct t7xx_pci_dev *t7xx_dev,
 	txq = &ctrl->txq[0];
 	rxq = &ctrl->rxq[0];
 	snprintf(buf, sz,
-		 "cldma%d base=0x%08x acc=%d late=%d irq_id=%u irq=%d tx_act=0x%x rx_act=0x%x tx_st=0x%x ul_sts=0x%08x dl_sts=0x%08x l2tisar=0x%08x l2timr=0x%08x l2risar=0x%08x l2rimr=0x%08x q0(txp=%d txc=%d rxp=%d rxc=%d db=%d cmp=%d) q2(txp=%d txc=%d rxp=%d rxc=%d db=%d cmp=%d)",
+		 "cldma%d base=0x%08x acc=%d late=%d irq_id=%u irq=%d tx_act=0x%x rx_act=0x%x tx_st=0x%x ul_sts=0x%08x dl_sts=0x%08x l2tisar=0x%08x l2timr=0x%08x l2risar=0x%08x l2rimr=0x%08x q0(txp=%d txc=%d rxp=%d rxc=%d db=%d cmp=%d) q2(txp=%d txc=%d rxp=%d rxc=%d db=%d cmp=%d) q4(txp=%d txc=%d rxp=%d rxc=%d)",
 		 hif_id == CLDMA_ID_MD ? 1 : 0, base_addr, acc,
 		 ctrl->is_late_init, ctrl->hw_info.phy_interrupt_id,
 		 atomic_read(&t7xx_dev->irq_counts[ctrl->hw_info.phy_interrupt_id]),
@@ -339,7 +340,11 @@ static void t7xx_a900a_format_cldma(struct t7xx_pci_dev *t7xx_dev,
 		 atomic_read(&ctrl->txq[2].doorbell_cnt) +
 		 atomic_read(&ctrl->rxq[2].doorbell_cnt),
 		 atomic_read(&ctrl->txq[2].completion_cnt) +
-		 atomic_read(&ctrl->rxq[2].completion_cnt));
+		 atomic_read(&ctrl->rxq[2].completion_cnt),
+		 atomic_read(&ctrl->txq[4].tx_prod_cnt),
+		 atomic_read(&ctrl->txq[4].tx_cons_cnt),
+		 atomic_read(&ctrl->rxq[4].rx_prod_cnt),
+		 atomic_read(&ctrl->rxq[4].rx_cons_cnt));
 }
 
 void t7xx_a900a_log_hs_snapshot(struct t7xx_pci_dev *t7xx_dev, const char *tag)
@@ -416,7 +421,7 @@ static ssize_t a900a_hs_diag_show(struct device *dev,
 	t7xx_a900a_format_cldma(t7xx_dev, CLDMA_ID_MD, c1, sizeof(c1));
 
 	len += sysfs_emit_at(buf, len,
-			     "t_ns=%llu dev_sts=0x%08x stage=%u raw_sts=0x%08x raw_mask=0x%08x sw_sts=0x%08x sw_mask=0x%08x fsm=%u md_st=%d md_rdy=%d ap_rdy=%d exp_id=0x%x mh_q=%d mh_c=%d rfs_md=%d:%u:0x%08x rfs_ap=%d:%u:0x%08x msix=%d,%d,%d,%d,%d,%d,%d,%d\n",
+			     "t_ns=%llu dev_sts=0x%08x stage=%u raw_sts=0x%08x raw_mask=0x%08x sw_sts=0x%08x sw_mask=0x%08x fsm=%u md_st=%d md_rdy=%d ap_rdy=%d exp_id=0x%x mh_q=%d mh_c=%d rfs_md=%d:%u:0x%08x rfs_ap=%d:%u:0x%08x rfs_tx=%d:%d msix=%d,%d,%d,%d,%d,%d,%d,%d\n",
 			     (unsigned long long)ts_ns, dev_sts,
 			     (u32)FIELD_GET(MISC_STAGE_MASK, dev_sts),
 			     raw_sts, raw_mask, sw_sts, sw_mask,
@@ -435,6 +440,8 @@ static ssize_t a900a_hs_diag_show(struct device *dev,
 			     atomic_read(&t7xx_dev->rfs_rx_cnt[1]),
 			     t7xx_dev->rfs_last_len[1],
 			     t7xx_dev->rfs_last_op[1],
+			     atomic_read(&t7xx_dev->rfs_tx_cnt[0]),
+			     atomic_read(&t7xx_dev->rfs_tx_cnt[1]),
 			     atomic_read(&t7xx_dev->irq_counts[0]),
 			     atomic_read(&t7xx_dev->irq_counts[1]),
 			     atomic_read(&t7xx_dev->irq_counts[2]),
@@ -544,6 +551,21 @@ static int t7xx_wait_pm_config(struct t7xx_pci_dev *t7xx_dev)
 	return ret;
 }
 
+#define T7XX_A900A_DS_UNLOCK_DELAY_MS	100
+
+static void t7xx_a900a_ds_unlock_work_fn(struct work_struct *work)
+{
+	struct t7xx_pci_dev *t7xx_dev =
+		container_of(work, struct t7xx_pci_dev, ds_unlock_work.work);
+	unsigned long flags;
+
+	spin_lock_irqsave(&t7xx_dev->md_pm_lock, flags);
+	if (t7xx_dev->sleep_disable_count == 0 &&
+	    atomic_read(&t7xx_dev->md_pm_state) >= MTK_PM_RESUMED)
+		t7xx_dev_set_sleep_capability(t7xx_dev, true);
+	spin_unlock_irqrestore(&t7xx_dev->md_pm_lock, flags);
+}
+
 static int t7xx_pci_pm_init(struct t7xx_pci_dev *t7xx_dev)
 {
 	struct pci_dev *pdev = t7xx_dev->pdev;
@@ -551,6 +573,7 @@ static int t7xx_pci_pm_init(struct t7xx_pci_dev *t7xx_dev)
 	INIT_LIST_HEAD(&t7xx_dev->md_pm_entities);
 	mutex_init(&t7xx_dev->md_pm_entity_mtx);
 	spin_lock_init(&t7xx_dev->md_pm_lock);
+	INIT_DELAYED_WORK(&t7xx_dev->ds_unlock_work, t7xx_a900a_ds_unlock_work_fn);
 	init_completion(&t7xx_dev->sleep_lock_acquire);
 	init_completion(&t7xx_dev->pm_sr_ack);
 	init_completion(&t7xx_dev->init_done);
@@ -680,6 +703,9 @@ void t7xx_pci_disable_sleep(struct t7xx_pci_dev *t7xx_dev)
 		u32 msk = t7xx_pcie_resource_sts_msk(t7xx_dev);
 		u32 status;
 
+		if (t7xx_mhccif_is_a900a(t7xx_dev))
+			cancel_delayed_work(&t7xx_dev->ds_unlock_work);
+
 		reinit_completion(&t7xx_dev->sleep_lock_acquire);
 		t7xx_dev_set_sleep_capability(t7xx_dev, false);
 
@@ -712,8 +738,13 @@ void t7xx_pci_enable_sleep(struct t7xx_pci_dev *t7xx_dev)
 	if (atomic_read(&t7xx_dev->md_pm_state) < MTK_PM_RESUMED)
 		goto unlock;
 
-	if (t7xx_dev->sleep_disable_count == 0)
-		t7xx_dev_set_sleep_capability(t7xx_dev, true);
+	if (t7xx_dev->sleep_disable_count == 0) {
+		if (t7xx_mhccif_is_a900a(t7xx_dev))
+			mod_delayed_work(system_wq, &t7xx_dev->ds_unlock_work,
+					 msecs_to_jiffies(T7XX_A900A_DS_UNLOCK_DELAY_MS));
+		else
+			t7xx_dev_set_sleep_capability(t7xx_dev, true);
+	}
 
 unlock:
 	spin_unlock_irqrestore(&t7xx_dev->md_pm_lock, flags);
@@ -1076,7 +1107,27 @@ static int t7xx_pci_pm_thaw(struct device *dev)
 
 static int t7xx_pci_pm_runtime_suspend(struct device *dev)
 {
-	return __t7xx_pci_pm_suspend(to_pci_dev(dev));
+	struct pci_dev *pdev = to_pci_dev(dev);
+	struct t7xx_pci_dev *t7xx_dev = pci_get_drvdata(pdev);
+	unsigned long flags;
+	bool busy;
+	int ret;
+
+	if (t7xx_dev && t7xx_mhccif_is_a900a(t7xx_dev)) {
+		spin_lock_irqsave(&t7xx_dev->md_pm_lock, flags);
+		busy = t7xx_dev->sleep_disable_count > 0 ||
+		       delayed_work_pending(&t7xx_dev->ds_unlock_work);
+		spin_unlock_irqrestore(&t7xx_dev->md_pm_lock, flags);
+		if (busy)
+			return -EBUSY;
+	}
+
+	ret = __t7xx_pci_pm_suspend(pdev);
+	/* Keep Linux runtime PM out of 'error' state on transient modem timeouts */
+	if (ret && t7xx_dev && t7xx_mhccif_is_a900a(t7xx_dev))
+		return -EBUSY;
+
+	return ret;
 }
 
 static int t7xx_pci_pm_runtime_resume(struct device *dev)
@@ -1670,6 +1721,7 @@ err_md_exit:
 err_fw_exit:
 	t7xx_a900a_fw_exit(t7xx_dev);
 err_pm_exit:
+	cancel_delayed_work_sync(&t7xx_dev->ds_unlock_work);
 	pm_runtime_dont_use_autosuspend(&pdev->dev);
 	return ret;
 }
@@ -1688,6 +1740,7 @@ static void t7xx_pci_remove(struct pci_dev *pdev)
 	if (t7xx_dev->md)
 		t7xx_md_exit(t7xx_dev);
 	t7xx_a900a_fw_exit(t7xx_dev);
+	cancel_delayed_work_sync(&t7xx_dev->ds_unlock_work);
 
 	/* Balance pm_runtime_allow() and the single pm_runtime_put_noidle()
 	 * performed by t7xx_pci_pm_init_late() before pci_device_remove()
