@@ -596,8 +596,14 @@ static void t7xx_cldma_irq_work_dispatch(struct cldma_ctrl *md_ctrl, bool ignore
 	struct t7xx_cldma_hw *hw_info = &md_ctrl->hw_info;
 	int i;
 
-	if (!t7xx_cldma_hw_accessible(md_ctrl))
+	if (!t7xx_cldma_hw_accessible(md_ctrl)) {
+		dev_warn_ratelimited(md_ctrl->dev,
+				     "CLDMA%d access skipped while stage != LINUX (dev_sts=0x%08x)\n",
+				     md_ctrl->hif_id,
+				     ioread32(IREG_BASE(md_ctrl->t7xx_dev) +
+					      T7XX_PCIE_MISC_DEV_STATUS));
 		return;
+	}
 
 	/* L2 raw interrupt status */
 	l2_tx_int = ioread32(hw_info->ap_pdn_base + REG_CLDMA_L2TISAR0);
@@ -684,6 +690,15 @@ void t7xx_cldma_poll_q0(struct cldma_ctrl *md_ctrl)
 bool t7xx_cldma_is_accessible(struct cldma_ctrl *md_ctrl)
 {
 	return md_ctrl && t7xx_cldma_hw_accessible(md_ctrl);
+}
+
+void t7xx_cldma_unmask_if_accessible(struct cldma_ctrl *md_ctrl)
+{
+	if (!md_ctrl || !md_ctrl->irq_suppressed || !t7xx_cldma_hw_accessible(md_ctrl))
+		return;
+
+	md_ctrl->irq_suppressed = false;
+	t7xx_cldma_enable_irq(md_ctrl);
 }
 
 void t7xx_cldma_diag_dump(struct cldma_ctrl *md_ctrl, u32 *l2risar0, u32 *l2rimr0,
@@ -990,7 +1005,7 @@ static void t7xx_cldma_hw_start_send(struct cldma_ctrl *md_ctrl, int qno,
 {
 	struct t7xx_cldma_hw *hw_info = &md_ctrl->hw_info;
 
-	/* Check whether the device was powered off (CLDMA start address is not set) */
+	/* Sync UL start address whenever a queue is started fresh, matching Stock M9xx */
 	if (!t7xx_cldma_tx_addr_is_set(hw_info, qno)) {
 		t7xx_cldma_hw_init(hw_info);
 		t7xx_cldma_hw_set_start_addr(hw_info, qno, prev_req->gpd_addr, MTK_TX);
@@ -998,10 +1013,15 @@ static void t7xx_cldma_hw_start_send(struct cldma_ctrl *md_ctrl, int qno,
 	}
 
 	if (!t7xx_cldma_hw_queue_status(hw_info, qno, MTK_TX)) {
-		if (md_ctrl->txq_started & BIT(qno))
+		if (md_ctrl->txq_started & BIT(qno)) {
 			t7xx_cldma_hw_resume_queue(hw_info, qno, MTK_TX);
-		else
+		} else {
+			if (hw_info->is_m9xx)
+				t7xx_cldma_hw_set_start_addr(hw_info, qno,
+							     prev_req->gpd_addr,
+							     MTK_TX);
 			t7xx_cldma_hw_start_queue(hw_info, qno, MTK_TX);
+		}
 
 		atomic_inc(&md_ctrl->txq[qno].doorbell_cnt);
 		md_ctrl->txq_started |= BIT(qno);
@@ -1173,7 +1193,9 @@ static int t7xx_cldma_late_init(struct cldma_ctrl *md_ctrl)
 	snprintf(dma_pool_name, sizeof(dma_pool_name), "cldma_req_hif%d", md_ctrl->hif_id);
 
 	md_ctrl->gpd_dmapool = dma_pool_create(dma_pool_name, md_ctrl->dev,
-					       sizeof(struct cldma_gpd), GPD_DMAPOOL_ALIGN, 0);
+					       sizeof(struct cldma_gpd),
+					       md_ctrl->hw_info.is_m9xx ? 64 : GPD_DMAPOOL_ALIGN,
+					       0);
 	if (!md_ctrl->gpd_dmapool) {
 		dev_err(md_ctrl->dev, "DMA pool alloc fail\n");
 		return -ENOMEM;
@@ -1431,6 +1453,13 @@ static irqreturn_t t7xx_cldma_isr_handler(int irq, void *data)
 
 	interrupt = md_ctrl->hw_info.phy_interrupt_id;
 	t7xx_pcie_mac_clear_int(md_ctrl->t7xx_dev, interrupt);
+	if (!t7xx_cldma_hw_accessible(md_ctrl)) {
+		/* Avoid unacked MSI-X re-fire storm while stage != LINUX on A900A */
+		md_ctrl->irq_suppressed = true;
+		t7xx_pcie_mac_clear_int_status(md_ctrl->t7xx_dev, interrupt);
+		return IRQ_HANDLED;
+	}
+	md_ctrl->irq_suppressed = false;
 	spin_lock_irqsave(&md_ctrl->irq_work_lock, flags);
 	t7xx_cldma_irq_work_cb(md_ctrl);
 	spin_unlock_irqrestore(&md_ctrl->irq_work_lock, flags);
