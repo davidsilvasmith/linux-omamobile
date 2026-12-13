@@ -1723,6 +1723,10 @@ err_fw_exit:
 err_pm_exit:
 	cancel_delayed_work_sync(&t7xx_dev->ds_unlock_work);
 	pm_runtime_dont_use_autosuspend(&pdev->dev);
+	if (atomic_cmpxchg(&t7xx_dev->rpm_probe_ref, 0, 1) == 0) {
+		pm_runtime_forbid(&pdev->dev);
+		pm_runtime_get_noresume(&pdev->dev);
+	}
 	return ret;
 }
 
@@ -1731,6 +1735,9 @@ static void t7xx_pci_remove(struct pci_dev *pdev)
 	struct t7xx_pci_dev *t7xx_dev;
 
 	t7xx_dev = pci_get_drvdata(pdev);
+
+	pm_runtime_forbid(&pdev->dev);
+	pm_runtime_dont_use_autosuspend(&pdev->dev);
 
 	sysfs_remove_group(&t7xx_dev->pdev->dev.kobj,
 			   &t7xx_attribute_group);
@@ -1742,12 +1749,10 @@ static void t7xx_pci_remove(struct pci_dev *pdev)
 	t7xx_a900a_fw_exit(t7xx_dev);
 	cancel_delayed_work_sync(&t7xx_dev->ds_unlock_work);
 
-	/* Balance pm_runtime_allow() and the single pm_runtime_put_noidle()
-	 * performed by t7xx_pci_pm_init_late() before pci_device_remove()
-	 * drops the local_pci_probe() reference.
+	/* Balance the single pm_runtime_put_noidle() performed by
+	 * t7xx_pci_pm_init_late() before pci_device_remove() drops the
+	 * local_pci_probe() reference.
 	 */
-	pm_runtime_dont_use_autosuspend(&pdev->dev);
-	pm_runtime_forbid(&pdev->dev);
 	if (atomic_cmpxchg(&t7xx_dev->rpm_probe_ref, 0, 1) == 0)
 		pm_runtime_get_noresume(&pdev->dev);
 }

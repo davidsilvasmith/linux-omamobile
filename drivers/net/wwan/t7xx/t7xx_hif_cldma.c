@@ -1064,6 +1064,7 @@ int t7xx_cldma_send_skb(struct cldma_ctrl *md_ctrl, int qno, struct sk_buff *skb
 	struct cldma_request *tx_req;
 	struct cldma_queue *queue;
 	unsigned long flags;
+	bool rpm_got;
 	int ret;
 
 	if (qno >= CLDMA_TXQ_NUM)
@@ -1072,6 +1073,7 @@ int t7xx_cldma_send_skb(struct cldma_ctrl *md_ctrl, int qno, struct sk_buff *skb
 	ret = pm_runtime_resume_and_get(md_ctrl->dev);
 	if (ret < 0 && ret != -EACCES)
 		return ret;
+	rpm_got = !ret;
 
 	t7xx_pci_disable_sleep(md_ctrl->t7xx_dev);
 	queue = &md_ctrl->txq[qno];
@@ -1134,7 +1136,8 @@ int t7xx_cldma_send_skb(struct cldma_ctrl *md_ctrl, int qno, struct sk_buff *skb
 
 allow_sleep:
 	t7xx_pci_enable_sleep(md_ctrl->t7xx_dev);
-	pm_runtime_put_autosuspend(md_ctrl->dev);
+	if (rpm_got)
+		pm_runtime_put_autosuspend(md_ctrl->dev);
 	return ret;
 }
 
