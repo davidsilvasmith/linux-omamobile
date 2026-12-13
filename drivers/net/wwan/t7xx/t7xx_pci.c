@@ -256,7 +256,7 @@ static ssize_t a900a_stage4_show(struct device *dev,
 	dev_sts = ioread32(IREG_BASE(t7xx_dev) + T7XX_PCIE_MISC_DEV_STATUS);
 
 	return sysfs_emit(buf,
-			"state=%s last_step=%s last_err=%d dev_sts=0x%08x stage=%u auth=%d boot=%d sys=%d modem=%d irq_mode=%s nvec=%d poll=%d cldma0_irq=%d mhccif_irq=%d\n",
+			"state=%s last_step=%s last_err=%d dev_sts=0x%08x stage=%u auth=%d boot=%d sys=%d modem=%d irq_mode=%s nvec=%d poll=%d cldma0_irq=%d cldma2_irq=%d mhccif_irq=%d\n",
 			t7xx_a900a_fw_state_name(ctx->state),
 			ctx->last_step ? ctx->last_step : "none",
 			ctx->last_err, dev_sts,
@@ -267,6 +267,7 @@ static ssize_t a900a_stage4_show(struct device *dev,
 			t7xx_dev->nvec_alloc,
 			ctx->poll_active || t7xx_a900a_brom_poll_enabled(),
 			atomic_read(&t7xx_dev->irq_counts[CLDMA0_INT]),
+			atomic_read(&t7xx_dev->irq_counts[CLDMA2_INT]),
 			atomic_read(&t7xx_dev->irq_counts[MHCCIF_INT]));
 }
 

@@ -8,6 +8,7 @@
 
 #include <linux/bitfield.h>
 #include <linux/bits.h>
+#include <linux/build_bug.h>
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/errno.h>
@@ -22,6 +23,7 @@
 #include <linux/skbuff.h>
 #include <linux/slab.h>
 #include <linux/string.h>
+#include <linux/timekeeping.h>
 #include <linux/types.h>
 #include <linux/wait.h>
 
@@ -40,19 +42,33 @@
 #define A900A_FW_SYS_BUNDLE		"mediatek/a900a/sys-bundle.img"
 #define A900A_FW_MODEM_BUNDLE		"mediatek/a900a/modem-bundle.img"
 
-/* FLB (Flashless Boot) protocol constants */
+/* FLB (Flashless Boot) and Preloader protocol constants (decoded from D1 stock) */
 #define A900A_FLB_MAGIC			0x464c4254U	/* "TBLF" LE */
+#define A900A_BUNDLE_MAGIC		0x524c4248U	/* "HBLR" LE */
 #define A900A_FLB_GFH_HDR_LEN		512U
 #define A900A_FLB_VERSION		0U
+#define A900A_FLB_PUBK_HASH_LEN		0xd0U
+#define A900A_MODEM_BUNDLE_HDR_LEN	SZ_2K
+#define A900A_MODEM_RSP_MAX_SEGS	11U
 
-#define A900A_BROM_CMD_FLB_LOAD_BL	0x60
+#define A900A_BROM_SYNC_TRAILER_LEN	4U
+
+/* BROM FLB command bytes (note: 0x60 is PL_CMD_SEND_CTP_IMAGE, not FLB_LOAD_BL) */
+#define A900A_BROM_CMD_FLB_LOAD_BL	0xc0
 #define A900A_BROM_CMD_SET_IO_TIMEOUT	0xc1
 #define A900A_BROM_CMD_GET_EFUSE_PUBLIC	0xc2
 #define A900A_BROM_CMD_GET_DEVICE_INFO	0xc3
 #define A900A_BROM_CMD_SET_WDT		0xc4
 
+/* Preloader command bytes */
+#define A900A_PL_CMD_SEND_CTP_IMAGE	0x60
 #define A900A_PL_CMD_SEND_BUNDLE_IMG	0x72
+#define A900A_PL_CMD_RECV_BOOT_INFO	0x73
+#define A900A_PL_CMD_SEND_DEVCFG	0x74
+#define A900A_PL_CMD_RECV_MODEM_CAP	0x75
+#define A900A_PL_CMD_SEND_MODEM_BIN	0x76
 #define A900A_PL_CMD_SEND_AUTH_BUNDLE	0x78
+#define A900A_PL_CMD_RECV_DEVINFO	0x7a
 
 #define A900A_FLB_MSG_LOAD_BIN_HEADER	0xc000U
 #define A900A_FLB_MSG_ACK_BIN_HEADER	0xc001U
@@ -60,11 +76,15 @@
 #define A900A_FLB_MSG_LOAD_BIN_BODY	0xc004U
 #define A900A_FLB_MSG_ACK_BIN_BODY	0xc005U
 #define A900A_FLB_MSG_BIN_BODY_STATUS	0xc007U
+#define A900A_FLB_MSG_GET_PUBK_HASH	0xc203U
+#define A900A_FLB_MSG_ACK_PUBK_HASH	0xc204U
+#define A900A_FLB_MSG_PUBK_INFO_STATUS	0xc2ffU
 
 #define A900A_FW_RX_TIMEOUT_MS		2000U
+#define A900A_FW_PL_STATUS_TIMEOUT_MS	10000U
 #define A900A_FW_CHUNK_SZ		SZ_16K
 #define A900A_STAGE_POLL_STEP_US	50000U
-#define A900A_STAGE_POLL_TIMEOUT_US	5000000U
+#define A900A_STAGE_POLL_TIMEOUT_US	15000000U
 
 struct a900a_flb_msg_header {
 	__le32 magic;
@@ -84,11 +104,55 @@ struct a900a_flb_bin_body_info {
 	__le32 reserved;
 } __packed;
 
+/* 32-byte FLBMsgStatus verified against D1 CheckStatusInfo() */
 struct a900a_flb_status_rsp {
-	struct a900a_flb_msg_header hdr;
+	__le32 magic;
+	__le32 version;
+	__le32 msg_id;
 	__le32 status;
-	__le32 checksum;
+	__le16 csum_or_len_lo;
+	__le16 ext[4];
+	u8 reserved[6];
 } __packed;
+
+struct a900a_pl_devcfg {
+	__le32 size;
+	__le32 tz;
+	__le32 dst;
+	__le32 utc_sec;
+	__le32 utc_usec;
+	u8 reserved[16];
+} __packed;
+
+struct a900a_pl_modem_hdr_rsp {
+	__le32 status;
+	__le32 hdr_total_len;
+	u8 reserved[88];
+} __packed;
+
+struct a900a_pl_modem_seg {
+	__le32 offset;
+	__le32 length;
+} __packed;
+
+struct a900a_pl_modem_seg_rsp {
+	__le32 status;
+	__le32 num_segs;
+	struct a900a_pl_modem_seg segs[A900A_MODEM_RSP_MAX_SEGS];
+} __packed;
+
+struct a900a_brom_sync_step {
+	u8 tx;
+	u8 rx_ack;
+};
+
+static const struct a900a_brom_sync_step a900a_brom_sync_seq[] = {
+	{ 0xa0, 0x5f },
+	{ 0x0a, 0xf5 },
+	{ 0x50, 0xaf },
+	{ 0x05, 0xfa },
+	{ 0xd6, 0xd6 },
+};
 
 static const char * const a900a_fw_state_names[] = {
 	[A900A_FW_IDLE] = "idle",
@@ -323,6 +387,20 @@ static int a900a_cldma_recv_buf(struct cldma_ctrl *ap_ctrl,
 	return 0;
 }
 
+static void a900a_log_rx_mismatch(struct device *dev, struct t7xx_a900a_fw_ctx *ctx,
+				  const char *label, u32 expected, u32 got)
+{
+	size_t preview_len = min_t(size_t, ctx->last_rx_len,
+				   sizeof(ctx->last_rx_preview));
+
+	dev_err(dev,
+		"a900a stage4: %s step=%s expected=0x%02x got=0x%02x rx_skbs=%u rx_bytes=%u last_rx_len=%u rx_qlen=%u preview=%*ph\n",
+		label, ctx->last_step ? ctx->last_step : "none",
+		expected, got, ctx->rx_skbs, ctx->rx_bytes,
+		ctx->last_rx_len, skb_queue_len(&ctx->rx_queue),
+		(int)preview_len, ctx->last_rx_preview);
+}
+
 static int a900a_send_cmd_echo(struct t7xx_a900a_fw_ctx *ctx,
 			       struct cldma_ctrl *md_ctrl, u8 cmd)
 {
@@ -330,6 +408,7 @@ static int a900a_send_cmd_echo(struct t7xx_a900a_fw_ctx *ctx,
 	u8 ack = 0;
 	int ret;
 
+	skb_queue_purge(&ctx->rx_queue);
 	ret = a900a_cldma_send_buf(ctx, md_ctrl, &cmd, sizeof(cmd));
 	if (ret)
 		return ret;
@@ -340,16 +419,56 @@ static int a900a_send_cmd_echo(struct t7xx_a900a_fw_ctx *ctx,
 		return ret;
 
 	if (ack != cmd) {
-		size_t preview_len = min_t(size_t, ctx->last_rx_len,
-					   sizeof(ctx->last_rx_preview));
-
-		dev_err(dev,
-			"a900a stage4: echo mismatch step=%s sent=0x%02x got=0x%02x rx_skbs=%u rx_bytes=%u last_rx_len=%u rx_qlen=%u preview=%*ph\n",
-			ctx->last_step ? ctx->last_step : "none", cmd, ack,
-			ctx->rx_skbs, ctx->rx_bytes, ctx->last_rx_len,
-			skb_queue_len(&ctx->rx_queue),
-			(int)preview_len, ctx->last_rx_preview);
+		a900a_log_rx_mismatch(dev, ctx, "echo mismatch", cmd, ack);
 		return -EPROTO;
+	}
+
+	return 0;
+}
+
+static int a900a_brom_handshake(struct cldma_ctrl *ap_ctrl,
+				struct t7xx_a900a_fw_ctx *ctx)
+{
+	struct device *dev = &ap_ctrl->t7xx_dev->pdev->dev;
+	u8 trailer[A900A_BROM_SYNC_TRAILER_LEN];
+	size_t i;
+	int ret;
+
+	ctx->last_step = "brom_handshake";
+	skb_queue_purge(&ctx->rx_queue);
+
+	for (i = 0; i < ARRAY_SIZE(a900a_brom_sync_seq); i++) {
+		const struct a900a_brom_sync_step *step = &a900a_brom_sync_seq[i];
+		u8 ack = 0;
+
+		ret = a900a_cldma_send_buf(ctx, ap_ctrl, &step->tx, 1);
+		if (ret)
+			return ret;
+
+		ret = a900a_cldma_recv_buf(ap_ctrl, ctx, &ack, 1,
+					   A900A_FW_RX_TIMEOUT_MS);
+		if (ret)
+			return ret;
+
+		if (ack != step->rx_ack) {
+			a900a_log_rx_mismatch(dev, ctx, "brom sync mismatch",
+					      step->rx_ack, ack);
+			return -EPROTO;
+		}
+	}
+
+	memset(trailer, 0xff, sizeof(trailer));
+	ret = a900a_cldma_recv_buf(ap_ctrl, ctx, trailer, sizeof(trailer),
+				   A900A_FW_RX_TIMEOUT_MS);
+	if (ret)
+		return ret;
+
+	for (i = 0; i < sizeof(trailer); i++) {
+		if (trailer[i] != 0) {
+			a900a_log_rx_mismatch(dev, ctx, "brom trailer mismatch",
+					      0, trailer[i]);
+			return -EPROTO;
+		}
 	}
 
 	return 0;
@@ -357,46 +476,126 @@ static int a900a_send_cmd_echo(struct t7xx_a900a_fw_ctx *ctx,
 
 static int a900a_wait_flb_rsp(struct cldma_ctrl *ap_ctrl,
 			      struct t7xx_a900a_fw_ctx *ctx, u32 expected_id,
-			      size_t rsp_len, u16 *out_csum)
+			      u16 *out_csum, u32 *out_arg32)
 {
 	struct device *dev = &ap_ctrl->t7xx_dev->pdev->dev;
 	struct a900a_flb_status_rsp rsp;
 	u32 magic, msg_id, status;
 	int ret;
 
-	if (rsp_len < sizeof(struct a900a_flb_msg_header) || rsp_len > sizeof(rsp))
-		return -EINVAL;
-
+	BUILD_BUG_ON(sizeof(rsp) != 32);
 	memset(&rsp, 0, sizeof(rsp));
-	ret = a900a_cldma_recv_buf(ap_ctrl, ctx, &rsp, rsp_len,
+	ret = a900a_cldma_recv_buf(ap_ctrl, ctx, &rsp, sizeof(rsp),
 				   A900A_FW_RX_TIMEOUT_MS);
 	if (ret)
 		return ret;
 
-	magic = le32_to_cpu(rsp.hdr.magic);
-	msg_id = le32_to_cpu(rsp.hdr.msg_id);
+	magic = le32_to_cpu(rsp.magic);
+	msg_id = le32_to_cpu(rsp.msg_id);
 	if (magic != A900A_FLB_MAGIC || msg_id != expected_id) {
 		dev_err(dev,
-			"a900a stage4: flb hdr mismatch step=%s magic=0x%08x msg_id=0x%08x expected=0x%08x len=%u\n",
+			"a900a stage4: flb hdr mismatch step=%s magic=0x%08x msg_id=0x%08x expected=0x%08x err=0x%08x\n",
 			ctx->last_step ? ctx->last_step : "none", magic,
-			msg_id, expected_id, le32_to_cpu(rsp.hdr.length));
+			msg_id, expected_id, le32_to_cpu(rsp.status));
 		return -EPROTO;
 	}
 
-	if (rsp_len >= offsetofend(struct a900a_flb_status_rsp, status)) {
-		status = le32_to_cpu(rsp.status);
-		if (status) {
-			dev_err(dev,
-				"a900a stage4: flb status error step=%s msg_id=0x%08x status=%u\n",
-				ctx->last_step ? ctx->last_step : "none",
-				msg_id, status);
-			return -EIO;
+	status = le32_to_cpu(rsp.status);
+	if (status) {
+		dev_err(dev,
+			"a900a stage4: flb status error step=%s msg_id=0x%08x status=0x%08x\n",
+			ctx->last_step ? ctx->last_step : "none",
+			msg_id, status);
+		return -EIO;
+	}
+
+	if (expected_id == A900A_FLB_MSG_BIN_BODY_STATUS) {
+		int i;
+
+		for (i = 0; i < ARRAY_SIZE(rsp.ext); i++) {
+			if (rsp.ext[i]) {
+				dev_err(dev,
+					"a900a stage4: flb body ext[%d]=0x%04x nonzero\n",
+					i, le16_to_cpu(rsp.ext[i]));
+				return -EPROTO;
+			}
 		}
 	}
 
-	if (out_csum && rsp_len >= sizeof(rsp))
-		*out_csum = (u16)le32_to_cpu(rsp.checksum);
+	if (out_csum)
+		*out_csum = le16_to_cpu(rsp.csum_or_len_lo);
 
+	if (out_arg32)
+		*out_arg32 = le16_to_cpu(rsp.csum_or_len_lo) |
+			     ((u32)le16_to_cpu(rsp.ext[0]) << 16);
+
+	return 0;
+}
+
+static int a900a_brom_get_pubk_hash(struct cldma_ctrl *ap_ctrl,
+				    struct t7xx_a900a_fw_ctx *ctx)
+{
+	struct device *dev = &ap_ctrl->t7xx_dev->pdev->dev;
+	struct a900a_flb_msg_header req;
+	u32 data_len = 0;
+	u8 *hash_buf;
+	bool enabled = false;
+	u32 i;
+	int ret;
+
+	ctx->last_step = "brom_pubk_hash";
+	ret = a900a_send_cmd_echo(ctx, ap_ctrl, A900A_BROM_CMD_GET_EFUSE_PUBLIC);
+	if (ret)
+		return ret;
+
+	memset(&req, 0, sizeof(req));
+	req.magic = cpu_to_le32(A900A_FLB_MAGIC);
+	req.version = cpu_to_le32(A900A_FLB_VERSION);
+	req.msg_id = cpu_to_le32(A900A_FLB_MSG_GET_PUBK_HASH);
+
+	ret = a900a_cldma_send_buf(ctx, ap_ctrl, &req, sizeof(req));
+	if (ret)
+		return ret;
+
+	ret = a900a_wait_flb_rsp(ap_ctrl, ctx, A900A_FLB_MSG_ACK_PUBK_HASH,
+				 NULL, &data_len);
+	if (ret)
+		return ret;
+
+	if (data_len != A900A_FLB_PUBK_HASH_LEN) {
+		dev_err(dev,
+			"a900a stage4: unexpected pubk hash len=0x%x expected=0x%x\n",
+			data_len, A900A_FLB_PUBK_HASH_LEN);
+		return -EPROTO;
+	}
+
+	hash_buf = kmalloc(data_len, GFP_KERNEL);
+	if (!hash_buf)
+		return -ENOMEM;
+
+	ret = a900a_cldma_recv_buf(ap_ctrl, ctx, hash_buf, data_len,
+				   A900A_FW_RX_TIMEOUT_MS);
+	if (ret) {
+		kfree(hash_buf);
+		return ret;
+	}
+
+	for (i = 0; i < data_len; i++) {
+		if (hash_buf[i]) {
+			enabled = true;
+			break;
+		}
+	}
+	kfree(hash_buf);
+
+	ret = a900a_wait_flb_rsp(ap_ctrl, ctx, A900A_FLB_MSG_PUBK_INFO_STATUS,
+				 NULL, NULL);
+	if (ret)
+		return ret;
+
+	ctx->pubk_checked = true;
+	ctx->efuse_pubk_enabled = enabled;
+	dev_info(dev, "a900a stage4: BROM efuse_pubk_enabled=%d\n", enabled);
 	return 0;
 }
 
@@ -428,6 +627,14 @@ static int a900a_load_preloader_brom(struct t7xx_pci_dev *t7xx_dev,
 		goto out_release;
 	}
 
+	ret = a900a_brom_handshake(ap_ctrl, ctx);
+	if (ret)
+		goto out_release;
+
+	ret = a900a_brom_get_pubk_hash(ap_ctrl, ctx);
+	if (ret)
+		goto out_release;
+
 	ctx->last_step = "brom_load_bl_cmd";
 	ret = a900a_send_cmd_echo(ctx, ap_ctrl, A900A_BROM_CMD_FLB_LOAD_BL);
 	if (ret)
@@ -446,7 +653,7 @@ static int a900a_load_preloader_brom(struct t7xx_pci_dev *t7xx_dev,
 		goto out_release;
 
 	ret = a900a_wait_flb_rsp(ap_ctrl, ctx, A900A_FLB_MSG_ACK_BIN_HEADER,
-				 sizeof(struct a900a_flb_status_rsp), NULL);
+				 NULL, NULL);
 	if (ret)
 		goto out_release;
 
@@ -456,7 +663,7 @@ static int a900a_load_preloader_brom(struct t7xx_pci_dev *t7xx_dev,
 		goto out_release;
 
 	ret = a900a_wait_flb_rsp(ap_ctrl, ctx, A900A_FLB_MSG_BIN_HEADER_STATUS,
-				 sizeof(struct a900a_flb_status_rsp), &dev_csum);
+				 &dev_csum, NULL);
 	if (ret)
 		goto out_release;
 
@@ -479,20 +686,30 @@ static int a900a_load_preloader_brom(struct t7xx_pci_dev *t7xx_dev,
 		goto out_release;
 
 	ret = a900a_wait_flb_rsp(ap_ctrl, ctx, A900A_FLB_MSG_ACK_BIN_BODY,
-				 sizeof(struct a900a_flb_status_rsp), NULL);
+				 NULL, NULL);
 	if (ret)
 		goto out_release;
 
+	local_csum = a900a_xor16_csum(fw->data + A900A_FLB_GFH_HDR_LEN,
+				      fw->size - A900A_FLB_GFH_HDR_LEN);
 	ret = a900a_cldma_send_buf(ctx, ap_ctrl,
 				   fw->data + A900A_FLB_GFH_HDR_LEN,
 				   fw->size - A900A_FLB_GFH_HDR_LEN);
 	if (ret)
 		goto out_release;
 
+	dev_csum = 0;
 	ret = a900a_wait_flb_rsp(ap_ctrl, ctx, A900A_FLB_MSG_BIN_BODY_STATUS,
-				 sizeof(struct a900a_flb_status_rsp), NULL);
+				 &dev_csum, NULL);
 	if (ret)
 		goto out_release;
+
+	if (dev_csum && dev_csum != local_csum) {
+		dev_err(dev, "a900a stage4: PL body checksum mismatch host=0x%04x dev=0x%04x\n",
+			local_csum, dev_csum);
+		ret = -EPROTO;
+		goto out_release;
+	}
 
 	dev_info(dev, "a900a stage4: preloader download complete (%zu bytes, poll=%d)\n",
 		 fw->size, a900a_poll_mode(ctx));
@@ -502,10 +719,132 @@ out_release:
 	return ret;
 }
 
+static int a900a_check_pl_status(struct cldma_ctrl *ap_ctrl,
+				 struct t7xx_a900a_fw_ctx *ctx, u8 cmd,
+				 unsigned int timeout_ms)
+{
+	struct device *dev = &ap_ctrl->t7xx_dev->pdev->dev;
+	__le32 raw_status = 0;
+	u32 status;
+	int ret;
+
+	ret = a900a_cldma_recv_buf(ap_ctrl, ctx, &raw_status,
+				   sizeof(raw_status), timeout_ms);
+	if (ret)
+		return ret;
+
+	status = le32_to_cpu(raw_status);
+	if (status) {
+		dev_err(dev,
+			"a900a stage4: pl cmd 0x%02x status error step=%s status=0x%08x\n",
+			cmd, ctx->last_step ? ctx->last_step : "none", status);
+		return -EIO;
+	}
+
+	return 0;
+}
+
+static int a900a_send_pl_devcfg(struct cldma_ctrl *ap_ctrl,
+				struct t7xx_a900a_fw_ctx *ctx)
+{
+	struct a900a_pl_devcfg cfg;
+	struct timespec64 ts;
+	u64 utc_sec;
+	int ret;
+
+	BUILD_BUG_ON(sizeof(cfg) != 36);
+	ktime_get_real_ts64(&ts);
+	utc_sec = (u64)ts.tv_sec;
+
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.size = cpu_to_le32(sizeof(cfg));
+	cfg.tz = 0;
+	cfg.dst = 0;
+	cfg.utc_sec = cpu_to_le32((u32)utc_sec);
+	cfg.utc_usec = cpu_to_le32((u32)(utc_sec >> 32));
+
+	ret = a900a_send_cmd_echo(ctx, ap_ctrl, A900A_PL_CMD_SEND_DEVCFG);
+	if (ret)
+		return ret;
+
+	ret = a900a_cldma_send_buf(ctx, ap_ctrl, &cfg, sizeof(cfg));
+	if (ret)
+		return ret;
+
+	return a900a_check_pl_status(ap_ctrl, ctx, A900A_PL_CMD_SEND_DEVCFG,
+				     A900A_FW_RX_TIMEOUT_MS);
+}
+
+static int a900a_recv_pl_boot_info(struct cldma_ctrl *ap_ctrl,
+				   struct t7xx_a900a_fw_ctx *ctx)
+{
+	struct device *dev = &ap_ctrl->t7xx_dev->pdev->dev;
+	u8 info = 0;
+	int ret;
+
+	ret = a900a_send_cmd_echo(ctx, ap_ctrl, A900A_PL_CMD_RECV_BOOT_INFO);
+	if (ret)
+		return ret;
+
+	ret = a900a_cldma_recv_buf(ap_ctrl, ctx, &info, sizeof(info),
+				   A900A_FW_RX_TIMEOUT_MS);
+	if (ret)
+		return ret;
+
+	dev_info(dev, "a900a stage4: PL boot_info=0x%02x (mode=%u exp_type=%u)\n",
+		 info, info >> 6, (info >> 3) & 0x7);
+	return 0;
+}
+
+static int a900a_recv_pl_devinfo(struct cldma_ctrl *ap_ctrl,
+				 struct t7xx_a900a_fw_ctx *ctx)
+{
+	struct device *dev = &ap_ctrl->t7xx_dev->pdev->dev;
+	__le32 devinfo[9];
+	int ret;
+
+	memset(devinfo, 0, sizeof(devinfo));
+	ret = a900a_send_cmd_echo(ctx, ap_ctrl, A900A_PL_CMD_RECV_DEVINFO);
+	if (ret)
+		return ret;
+
+	ret = a900a_cldma_recv_buf(ap_ctrl, ctx, devinfo, sizeof(devinfo),
+				   A900A_FW_RX_TIMEOUT_MS);
+	if (ret)
+		return ret;
+
+	dev_info(dev, "a900a stage4: PL devinfo=[0x%08x 0x%08x 0x%08x 0x%08x]\n",
+		 le32_to_cpu(devinfo[0]), le32_to_cpu(devinfo[1]),
+		 le32_to_cpu(devinfo[2]), le32_to_cpu(devinfo[3]));
+	return 0;
+}
+
+static int a900a_recv_pl_modem_cap(struct cldma_ctrl *ap_ctrl,
+				   struct t7xx_a900a_fw_ctx *ctx)
+{
+	struct device *dev = &ap_ctrl->t7xx_dev->pdev->dev;
+	u8 cap[24];
+	int ret;
+
+	memset(cap, 0, sizeof(cap));
+	ret = a900a_send_cmd_echo(ctx, ap_ctrl, A900A_PL_CMD_RECV_MODEM_CAP);
+	if (ret)
+		return ret;
+
+	ret = a900a_cldma_recv_buf(ap_ctrl, ctx, cap, sizeof(cap),
+				   A900A_FW_RX_TIMEOUT_MS);
+	if (ret)
+		return ret;
+
+	dev_info(dev, "a900a stage4: PL modem_cap preloaded_nvram=%u ver=%u\n",
+		 cap[4], cap[5]);
+	return 0;
+}
+
 static int a900a_send_pl_image(struct t7xx_pci_dev *t7xx_dev,
 			       struct cldma_ctrl *ap_ctrl,
 			       const char *fw_name, u8 pl_cmd,
-			       bool trailing_echo, bool required, bool *sent)
+			       bool required, bool *sent)
 {
 	struct t7xx_a900a_fw_ctx *ctx = t7xx_dev->a900a_fw;
 	struct device *dev = &t7xx_dev->pdev->dev;
@@ -533,11 +872,10 @@ static int a900a_send_pl_image(struct t7xx_pci_dev *t7xx_dev,
 	if (ret)
 		goto out_release;
 
-	if (trailing_echo) {
-		ret = a900a_send_cmd_echo(ctx, ap_ctrl, pl_cmd);
-		if (ret)
-			goto out_release;
-	}
+	ret = a900a_check_pl_status(ap_ctrl, ctx, pl_cmd,
+				    A900A_FW_PL_STATUS_TIMEOUT_MS);
+	if (ret)
+		goto out_release;
 
 	if (sent)
 		*sent = true;
@@ -545,6 +883,136 @@ static int a900a_send_pl_image(struct t7xx_pci_dev *t7xx_dev,
 	dev_info(dev, "a900a stage4: sent %s (%zu bytes, cmd=0x%02x)\n",
 		 fw_name, fw->size, pl_cmd);
 
+out_release:
+	release_firmware(fw);
+	return ret;
+}
+
+static int a900a_send_pl_modem_bundle(struct t7xx_pci_dev *t7xx_dev,
+				      struct cldma_ctrl *ap_ctrl,
+				      const char *fw_name, bool *sent)
+{
+	struct t7xx_a900a_fw_ctx *ctx = t7xx_dev->a900a_fw;
+	struct device *dev = &t7xx_dev->pdev->dev;
+	struct a900a_pl_modem_hdr_rsp *hdr_rsp;
+	struct a900a_pl_modem_seg_rsp *seg_rsp;
+	const struct firmware *fw = NULL;
+	u32 hdr_total_len, num_segs, status, i;
+	int ret;
+
+	BUILD_BUG_ON(sizeof(*hdr_rsp) != 96);
+	BUILD_BUG_ON(sizeof(*seg_rsp) != 96);
+
+	ret = firmware_request_nowarn(&fw, fw_name, dev);
+	if (ret) {
+		dev_info(dev, "a900a stage4: firmware %s unavailable (%d)\n",
+			 fw_name, ret);
+		ctx->state = A900A_FW_NO_FIRMWARE;
+		return ret;
+	}
+
+	if (fw->size <= A900A_MODEM_BUNDLE_HDR_LEN) {
+		dev_err(dev, "a900a stage4: invalid modem bundle size=%zu\n",
+			fw->size);
+		ret = -EINVAL;
+		goto out_release;
+	}
+
+	hdr_rsp = kzalloc_obj(*hdr_rsp, GFP_KERNEL);
+	seg_rsp = kzalloc_obj(*seg_rsp, GFP_KERNEL);
+	if (!hdr_rsp || !seg_rsp) {
+		ret = -ENOMEM;
+		goto out_free;
+	}
+
+	ret = a900a_send_cmd_echo(ctx, ap_ctrl, A900A_PL_CMD_SEND_MODEM_BIN);
+	if (ret)
+		goto out_free;
+
+	ret = a900a_cldma_send_buf(ctx, ap_ctrl, fw->data,
+				   A900A_MODEM_BUNDLE_HDR_LEN);
+	if (ret)
+		goto out_free;
+
+	ret = a900a_cldma_recv_buf(ap_ctrl, ctx, hdr_rsp, sizeof(*hdr_rsp),
+				   A900A_FW_PL_STATUS_TIMEOUT_MS);
+	if (ret)
+		goto out_free;
+
+	status = le32_to_cpu(hdr_rsp->status);
+	if (status) {
+		dev_err(dev, "a900a stage4: modem hdr rsp error status=0x%08x\n",
+			status);
+		ret = -EIO;
+		goto out_free;
+	}
+
+	hdr_total_len = le32_to_cpu(hdr_rsp->hdr_total_len);
+	if (hdr_total_len <= A900A_MODEM_BUNDLE_HDR_LEN ||
+	    hdr_total_len > fw->size) {
+		dev_err(dev, "a900a stage4: invalid modem hdr_total_len=%u (fw=%zu)\n",
+			hdr_total_len, fw->size);
+		ret = -EPROTO;
+		goto out_free;
+	}
+
+	ret = a900a_cldma_send_buf(ctx, ap_ctrl,
+				   fw->data + A900A_MODEM_BUNDLE_HDR_LEN,
+				   hdr_total_len - A900A_MODEM_BUNDLE_HDR_LEN);
+	if (ret)
+		goto out_free;
+
+	ret = a900a_cldma_recv_buf(ap_ctrl, ctx, seg_rsp, sizeof(*seg_rsp),
+				   A900A_FW_PL_STATUS_TIMEOUT_MS);
+	if (ret)
+		goto out_free;
+
+	status = le32_to_cpu(seg_rsp->status);
+	if (status) {
+		dev_err(dev, "a900a stage4: modem seg rsp error status=0x%08x\n",
+			status);
+		ret = -EIO;
+		goto out_free;
+	}
+
+	num_segs = le32_to_cpu(seg_rsp->num_segs);
+	if (!num_segs || num_segs > A900A_MODEM_RSP_MAX_SEGS) {
+		dev_err(dev, "a900a stage4: invalid modem num_segs=%u\n", num_segs);
+		ret = -EPROTO;
+		goto out_free;
+	}
+
+	for (i = 0; i < num_segs; i++) {
+		u32 off = le32_to_cpu(seg_rsp->segs[i].offset);
+		u32 len = le32_to_cpu(seg_rsp->segs[i].length);
+
+		if (!len || off > fw->size || len > fw->size - off) {
+			dev_err(dev,
+				"a900a stage4: invalid modem seg[%u] off=0x%x len=0x%x (fw=%zu)\n",
+				i, off, len, fw->size);
+			ret = -EPROTO;
+			goto out_free;
+		}
+
+		ret = a900a_cldma_send_buf(ctx, ap_ctrl, fw->data + off, len);
+		if (ret)
+			goto out_free;
+	}
+
+	ret = a900a_check_pl_status(ap_ctrl, ctx, A900A_PL_CMD_SEND_MODEM_BIN,
+				    A900A_FW_PL_STATUS_TIMEOUT_MS);
+	if (ret)
+		goto out_free;
+
+	if (sent)
+		*sent = true;
+
+	dev_info(dev, "a900a stage4: sent %s (%zu bytes, %u segs, cmd=0x%02x)\n",
+		 fw_name, fw->size, num_segs, A900A_PL_CMD_SEND_MODEM_BIN);
+
+out_free:
+	kfree(seg_rsp);
+	kfree(hdr_rsp);
 out_release:
 	release_firmware(fw);
 	return ret;
@@ -565,14 +1033,25 @@ static int a900a_start_raw_cldma(struct cldma_ctrl *ap_ctrl)
 	return 0;
 }
 
+static bool a900a_should_fallback_poll(struct t7xx_a900a_fw_ctx *ctx)
+{
+	if (!ctx->last_step)
+		return false;
+
+	return strcmp(ctx->last_step, "brom_handshake") == 0 ||
+	       strcmp(ctx->last_step, "brom_pubk_hash") == 0 ||
+	       strcmp(ctx->last_step, "brom_load_bl_cmd") == 0;
+}
+
 /**
  * t7xx_a900a_boot_firmware() - Execute Stage-4 A900A BROM -> PL -> LK -> Linux boot.
  * @md: Modem context structure.
  * @out_status: Optional pointer receiving final T7XX_PCIE_MISC_DEV_STATUS value.
  *
- * Configures CLDMA0 (CLDMA_ID_AP) in raw BROM/FW download mode, streams preloader
- * and Preloader bundle images when present via firmware_request_nowarn(), and tears
- * down raw download queues cleanly on completion or failure.
+ * Configures CLDMA0 (CLDMA_ID_AP) in raw BROM/FW download mode, completes the
+ * BROM serial handshake and FLB Preloader load, streams Preloader bundle images
+ * via 0x78/0x74/0x73/0x7a/0x76/0x72, and tears down raw download queues cleanly
+ * on completion or failure.
  *
  * Return: 0 on reaching Linux/LK stage (or non-fatal firmware absence reported via
  * ctx->state), negative errno on transport/protocol errors.
@@ -615,15 +1094,13 @@ int t7xx_a900a_boot_firmware(struct t7xx_modem *md, u32 *out_status)
 	if (ret)
 		goto err_stop_cldma;
 
-	if (stage == T7XX_DEV_STAGE_BROM_PRE || stage == T7XX_DEV_STAGE_BROM_POST ||
-	    stage == T7XX_DEV_STAGE_INIT) {
+	if (stage == T7XX_DEV_STAGE_BROM_PRE || stage == T7XX_DEV_STAGE_INIT) {
 		ret = a900a_load_preloader_brom(t7xx_dev, ap_ctrl);
 		if (ret == -ETIMEDOUT) {
 			a900a_log_diag(t7xx_dev, ap_ctrl, ctx->last_step, ret);
 			if (!ctx->poll_active &&
 			    t7xx_a900a_auto_fallback_enabled() &&
-			    ctx->last_step &&
-			    strcmp(ctx->last_step, "brom_load_bl_cmd") == 0) {
+			    a900a_should_fallback_poll(ctx)) {
 				dev_warn(dev,
 					 "a900a stage4: retrying BROM load with 1 ms CLDMA0 polling fallback\n");
 				t7xx_cldma_set_raw_rx(ap_ctrl, 0, NULL);
@@ -645,6 +1122,7 @@ int t7xx_a900a_boot_firmware(struct t7xx_modem *md, u32 *out_status)
 		if (ret)
 			goto err_stop_cldma;
 
+		ctx->last_step = "wait_pl_stage";
 		ret = read_poll_timeout(ioread32, status,
 					FIELD_GET(MISC_STAGE_MASK, status) >=
 					T7XX_DEV_STAGE_BROM_POST,
@@ -659,8 +1137,56 @@ int t7xx_a900a_boot_firmware(struct t7xx_modem *md, u32 *out_status)
 
 	ctx->last_step = "pl_auth_bundle";
 	ret = a900a_send_pl_image(t7xx_dev, ap_ctrl, A900A_FW_AUTH_BUNDLE,
-				  A900A_PL_CMD_SEND_AUTH_BUNDLE, true, false,
+				  A900A_PL_CMD_SEND_AUTH_BUNDLE, false,
 				  &ctx->auth_sent);
+	if (ret) {
+		if (ret != -ENOENT)
+			a900a_log_diag(t7xx_dev, ap_ctrl, ctx->last_step, ret);
+		goto err_stop_cldma;
+	}
+
+	ctx->last_step = "pl_devcfg";
+	ret = a900a_send_pl_devcfg(ap_ctrl, ctx);
+	if (ret) {
+		a900a_log_diag(t7xx_dev, ap_ctrl, ctx->last_step, ret);
+		goto err_stop_cldma;
+	}
+
+	ctx->last_step = "pl_boot_info";
+	ret = a900a_recv_pl_boot_info(ap_ctrl, ctx);
+	if (ret) {
+		a900a_log_diag(t7xx_dev, ap_ctrl, ctx->last_step, ret);
+		goto err_stop_cldma;
+	}
+
+	ctx->last_step = "pl_devinfo";
+	ret = a900a_recv_pl_devinfo(ap_ctrl, ctx);
+	if (ret) {
+		a900a_log_diag(t7xx_dev, ap_ctrl, ctx->last_step, ret);
+		goto err_stop_cldma;
+	}
+
+	ctx->last_step = "pl_modem_bundle";
+	ret = a900a_send_pl_modem_bundle(t7xx_dev, ap_ctrl,
+					 A900A_FW_MODEM_BUNDLE,
+					 &ctx->modem_sent);
+	if (ret) {
+		if (ret != -ENOENT)
+			a900a_log_diag(t7xx_dev, ap_ctrl, ctx->last_step, ret);
+		goto err_stop_cldma;
+	}
+
+	ctx->last_step = "pl_modem_cap";
+	ret = a900a_recv_pl_modem_cap(ap_ctrl, ctx);
+	if (ret) {
+		a900a_log_diag(t7xx_dev, ap_ctrl, ctx->last_step, ret);
+		goto err_stop_cldma;
+	}
+
+	ctx->last_step = "pl_sys_bundle";
+	ret = a900a_send_pl_image(t7xx_dev, ap_ctrl, A900A_FW_SYS_BUNDLE,
+				  A900A_PL_CMD_SEND_BUNDLE_IMG, true,
+				  &ctx->sys_sent);
 	if (ret) {
 		if (ret != -ENOENT)
 			a900a_log_diag(t7xx_dev, ap_ctrl, ctx->last_step, ret);
@@ -669,28 +1195,8 @@ int t7xx_a900a_boot_firmware(struct t7xx_modem *md, u32 *out_status)
 
 	ctx->last_step = "pl_boot_bundle";
 	ret = a900a_send_pl_image(t7xx_dev, ap_ctrl, A900A_FW_BOOT_BUNDLE,
-				  A900A_PL_CMD_SEND_BUNDLE_IMG, false, true,
+				  A900A_PL_CMD_SEND_BUNDLE_IMG, true,
 				  &ctx->boot_sent);
-	if (ret) {
-		if (ret != -ENOENT)
-			a900a_log_diag(t7xx_dev, ap_ctrl, ctx->last_step, ret);
-		goto err_stop_cldma;
-	}
-
-	ctx->last_step = "pl_sys_bundle";
-	ret = a900a_send_pl_image(t7xx_dev, ap_ctrl, A900A_FW_SYS_BUNDLE,
-				  A900A_PL_CMD_SEND_BUNDLE_IMG, false, true,
-				  &ctx->sys_sent);
-	if (ret) {
-		if (ret != -ENOENT)
-			a900a_log_diag(t7xx_dev, ap_ctrl, ctx->last_step, ret);
-		goto err_stop_cldma;
-	}
-
-	ctx->last_step = "pl_modem_bundle";
-	ret = a900a_send_pl_image(t7xx_dev, ap_ctrl, A900A_FW_MODEM_BUNDLE,
-				  A900A_PL_CMD_SEND_BUNDLE_IMG, false, true,
-				  &ctx->modem_sent);
 	if (ret) {
 		if (ret != -ENOENT)
 			a900a_log_diag(t7xx_dev, ap_ctrl, ctx->last_step, ret);
@@ -711,6 +1217,7 @@ int t7xx_a900a_boot_firmware(struct t7xx_modem *md, u32 *out_status)
 	t7xx_cldma_stop(ap_ctrl);
 
 	if (ret) {
+		a900a_log_diag(t7xx_dev, ap_ctrl, ctx->last_step, ret);
 		ctx->state = A900A_FW_FAILED;
 		ctx->last_err = ret;
 		return ret;
