@@ -147,6 +147,9 @@ struct t7xx_port {
 		struct {
 			struct miscdevice		miscdev;
 			bool				misc_registered;
+			struct sk_buff			*rx_reasm_head;
+			struct sk_buff			*rx_reasm_tail;
+			u32				rx_reasm_expected;
 		} rfs;
 	};
 };
