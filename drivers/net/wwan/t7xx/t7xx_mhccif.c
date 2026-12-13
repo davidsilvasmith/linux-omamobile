@@ -17,6 +17,7 @@
 #include <linux/dev_printk.h>
 #include <linux/io.h>
 #include <linux/irqreturn.h>
+#include <linux/ktime.h>
 
 #include "t7xx_mhccif.h"
 #include "t7xx_modem_ops.h"
@@ -86,17 +87,35 @@ static void t7xx_mhccif_clear_interrupts(struct t7xx_pci_dev *t7xx_dev, u32 mask
 static irqreturn_t t7xx_mhccif_isr_thread(int irq, void *data)
 {
 	struct t7xx_pci_dev *t7xx_dev = data;
+	u32 raw_sts, raw_mask, sw_mask, post_raw_sts;
+	int pre_q, pre_c, post_q, post_c;
 	u32 int_status, val;
+	u64 ts_ns;
 
 	val = T7XX_L1_1_BIT(1) | T7XX_L1_2_BIT(1);
 	iowrite32(val, IREG_BASE(t7xx_dev) + DISABLE_ASPM_LOWPWR);
 
-	int_status = t7xx_mhccif_read_sw_int_sts(t7xx_dev);
+	ts_ns = ktime_get_ns();
+	raw_sts = t7xx_mhccif_read_raw_int_sts(t7xx_dev);
+	raw_mask = t7xx_mhccif_raw_mask_get(t7xx_dev);
+	int_status = t7xx_is_a900a(t7xx_dev) ?
+		     t7xx_a900a_ep2rc_hw_to_sw(raw_sts) : raw_sts;
+	sw_mask = t7xx_is_a900a(t7xx_dev) ?
+		  t7xx_a900a_ep2rc_hw_to_sw(raw_mask) : raw_mask;
+	pre_q = atomic_read(&t7xx_dev->mhccif_queued_events);
+	pre_c = atomic_read(&t7xx_dev->mhccif_consumed_events);
+
 	if (!t7xx_dev->md) {
 		dev_info_ratelimited(&t7xx_dev->pdev->dev,
 				     "a900a stage3 mhccif irq sts=0x%08x\n",
 				     int_status);
 		t7xx_mhccif_clear_interrupts(t7xx_dev, int_status);
+		post_raw_sts = t7xx_mhccif_read_raw_int_sts(t7xx_dev);
+		dev_info_ratelimited(&t7xx_dev->pdev->dev,
+				     "a900a_hs_trace mhccif_isr t_ns=%llu raw_sts=0x%08x raw_mask=0x%08x sw_sts=0x%08x sw_mask=0x%08x md=0 q_delta=0 c_delta=0 post_raw_sts=0x%08x irq_cnt=%d\n",
+				     (unsigned long long)ts_ns, raw_sts, raw_mask,
+				     int_status, sw_mask, post_raw_sts,
+				     atomic_read(&t7xx_dev->irq_counts[MHCCIF_INT]));
 		t7xx_pcie_mac_set_int(t7xx_dev, MHCCIF_INT);
 		return IRQ_HANDLED;
 	}
@@ -109,6 +128,16 @@ static irqreturn_t t7xx_mhccif_isr_thread(int irq, void *data)
 	}
 
 	t7xx_mhccif_clear_interrupts(t7xx_dev, int_status);
+	post_raw_sts = t7xx_mhccif_read_raw_int_sts(t7xx_dev);
+	post_q = atomic_read(&t7xx_dev->mhccif_queued_events);
+	post_c = atomic_read(&t7xx_dev->mhccif_consumed_events);
+
+	dev_info_ratelimited(&t7xx_dev->pdev->dev,
+			     "a900a_hs_trace mhccif_isr t_ns=%llu raw_sts=0x%08x raw_mask=0x%08x sw_sts=0x%08x sw_mask=0x%08x md=1 q_delta=%d c_delta=%d post_raw_sts=0x%08x irq_cnt=%d\n",
+			     (unsigned long long)ts_ns, raw_sts, raw_mask,
+			     int_status, sw_mask, post_q - pre_q, post_c - pre_c,
+			     post_raw_sts,
+			     atomic_read(&t7xx_dev->irq_counts[MHCCIF_INT]));
 
 	if (int_status & D2H_INT_DS_LOCK_ACK)
 		complete_all(&t7xx_dev->sleep_lock_acquire);
@@ -128,9 +157,14 @@ static irqreturn_t t7xx_mhccif_isr_thread(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+u32 t7xx_mhccif_read_raw_int_sts(struct t7xx_pci_dev *t7xx_dev)
+{
+	return ioread32(t7xx_dev->base_addr.mhccif_rc_base + REG_EP2RC_SW_INT_STS);
+}
+
 u32 t7xx_mhccif_read_sw_int_sts(struct t7xx_pci_dev *t7xx_dev)
 {
-	u32 val = ioread32(t7xx_dev->base_addr.mhccif_rc_base + REG_EP2RC_SW_INT_STS);
+	u32 val = t7xx_mhccif_read_raw_int_sts(t7xx_dev);
 
 	return t7xx_is_a900a(t7xx_dev) ? t7xx_a900a_ep2rc_hw_to_sw(val) : val;
 }
@@ -159,9 +193,14 @@ void t7xx_mhccif_mask_clr(struct t7xx_pci_dev *t7xx_dev, u32 val)
 	iowrite32(hw_val, t7xx_dev->base_addr.mhccif_rc_base + REG_EP2RC_SW_INT_EAP_MASK_CLR);
 }
 
+u32 t7xx_mhccif_raw_mask_get(struct t7xx_pci_dev *t7xx_dev)
+{
+	return ioread32(t7xx_dev->base_addr.mhccif_rc_base + REG_EP2RC_SW_INT_EAP_MASK);
+}
+
 u32 t7xx_mhccif_mask_get(struct t7xx_pci_dev *t7xx_dev)
 {
-	u32 val = ioread32(t7xx_dev->base_addr.mhccif_rc_base + REG_EP2RC_SW_INT_EAP_MASK);
+	u32 val = t7xx_mhccif_raw_mask_get(t7xx_dev);
 
 	return t7xx_is_a900a(t7xx_dev) ? t7xx_a900a_ep2rc_hw_to_sw(val) : val;
 }

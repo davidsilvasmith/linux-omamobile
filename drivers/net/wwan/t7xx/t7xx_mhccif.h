@@ -32,6 +32,8 @@ void t7xx_mhccif_mask_set(struct t7xx_pci_dev *t7xx_dev, u32 val);
 void t7xx_mhccif_mask_clr(struct t7xx_pci_dev *t7xx_dev, u32 val);
 u32 t7xx_mhccif_mask_get(struct t7xx_pci_dev *t7xx_dev);
 void t7xx_mhccif_init(struct t7xx_pci_dev *t7xx_dev);
+u32 t7xx_mhccif_read_raw_int_sts(struct t7xx_pci_dev *t7xx_dev);
+u32 t7xx_mhccif_raw_mask_get(struct t7xx_pci_dev *t7xx_dev);
 u32 t7xx_mhccif_read_sw_int_sts(struct t7xx_pci_dev *t7xx_dev);
 void t7xx_mhccif_ack_sw_int(struct t7xx_pci_dev *t7xx_dev, u32 mask);
 void t7xx_mhccif_h2d_swint_trigger(struct t7xx_pci_dev *t7xx_dev, u32 channel);
