@@ -65,6 +65,13 @@ enum t7xx_mode {
 	T7XX_MODE_LAST, /* must always be last */
 };
 
+struct t7xx_pci_dev;
+
+struct t7xx_irq_vec {
+	struct t7xx_pci_dev	*t7xx_dev;
+	u8			idx;
+};
+
 /* struct t7xx_pci_dev - MTK device context structure
  * @intr_handler: array of handler function for request_threaded_irq
  * @intr_thread: array of thread_fn for request_threaded_irq
@@ -87,6 +94,12 @@ struct t7xx_pci_dev {
 	t7xx_intr_callback	intr_handler[EXT_INT_NUM];
 	t7xx_intr_callback	intr_thread[EXT_INT_NUM];
 	void			*callback_param[EXT_INT_NUM];
+	struct t7xx_irq_vec	irq_vecs[EXT_INT_NUM];
+	atomic_t		irq_counts[EXT_INT_NUM];
+	atomic_t		spurious_shared_irqs;
+	unsigned long		shared_wake_mask;
+	int			nvec_alloc;
+	const char		*irq_mode_used;
 	struct pci_dev		*pdev;
 	const struct t7xx_chip_cfg *chip;
 	struct t7xx_addr_base	base_addr;
@@ -151,5 +164,7 @@ void t7xx_pci_pm_exp_detected(struct t7xx_pci_dev *t7xx_dev);
 void t7xx_mode_update(struct t7xx_pci_dev *t7xx_dev, enum t7xx_mode mode);
 int t7xx_pci_reprobe(struct t7xx_pci_dev *t7xx_dev, bool boot);
 int t7xx_pci_reprobe_early(struct t7xx_pci_dev *t7xx_dev);
+bool t7xx_a900a_brom_poll_enabled(void);
+bool t7xx_a900a_auto_fallback_enabled(void);
 
 #endif /* __T7XX_PCI_H__ */

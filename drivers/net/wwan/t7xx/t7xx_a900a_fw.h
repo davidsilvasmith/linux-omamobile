@@ -31,6 +31,7 @@ struct t7xx_a900a_fw_ctx {
 	bool			boot_sent;
 	bool			sys_sent;
 	bool			modem_sent;
+	bool			poll_active;
 };
 
 int t7xx_a900a_fw_init(struct t7xx_pci_dev *t7xx_dev);

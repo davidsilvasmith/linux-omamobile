@@ -553,21 +553,52 @@ static void t7xx_cldma_disable_irq(struct cldma_ctrl *md_ctrl)
 	t7xx_pcie_mac_clear_int(md_ctrl->t7xx_dev, md_ctrl->hw_info.phy_interrupt_id);
 }
 
-static void t7xx_cldma_irq_work_cb(struct cldma_ctrl *md_ctrl)
+static u32 t7xx_cldma_dev_stage(struct cldma_ctrl *md_ctrl)
+{
+	struct t7xx_pci_dev *t7xx_dev = md_ctrl->t7xx_dev;
+
+	return FIELD_GET(MISC_STAGE_MASK,
+			 ioread32(IREG_BASE(t7xx_dev) + T7XX_PCIE_MISC_DEV_STATUS));
+}
+
+/* On a900a, CLDMA1 (CLDMA_ID_MD) is only powered once the modem reaches the
+ * Linux stage; poking its registers earlier raises PCIe AER Unsupported
+ * Request. Report whether its registers may be touched.
+ */
+static bool t7xx_cldma_hw_accessible(struct cldma_ctrl *md_ctrl)
+{
+	if (!md_ctrl->hw_info.is_m9xx || md_ctrl->hif_id != CLDMA_ID_MD)
+		return true;
+
+	if (!pci_device_is_present(md_ctrl->t7xx_dev->pdev))
+		return false;
+
+	return t7xx_cldma_dev_stage(md_ctrl) == T7XX_DEV_STAGE_LINUX;
+}
+
+static void t7xx_cldma_irq_work_dispatch(struct cldma_ctrl *md_ctrl, bool ignore_mask)
 {
 	unsigned long l2_tx_int_msk, l2_rx_int_msk, l2_tx_int, l2_rx_int, val;
 	struct t7xx_cldma_hw *hw_info = &md_ctrl->hw_info;
 	int i;
 
+	if (!t7xx_cldma_hw_accessible(md_ctrl))
+		return;
+
 	/* L2 raw interrupt status */
 	l2_tx_int = ioread32(hw_info->ap_pdn_base + REG_CLDMA_L2TISAR0);
 	l2_rx_int = ioread32(hw_info->ap_pdn_base + REG_CLDMA_L2RISAR0);
-	l2_tx_int_msk = ioread32(hw_info->ap_pdn_base + REG_CLDMA_L2TIMR0);
-	l2_rx_int_msk = ioread32(hw_info->ap_ao_base +
-				 (hw_info->is_m9xx ? REG_CLDMA_M9XX_L2RIMR0 :
-						     REG_CLDMA_L2RIMR0));
-	l2_tx_int &= ~l2_tx_int_msk;
-	l2_rx_int &= ~l2_rx_int_msk;
+	if (!ignore_mask) {
+		l2_tx_int_msk = ioread32(hw_info->ap_pdn_base + REG_CLDMA_L2TIMR0);
+		l2_rx_int_msk = ioread32(hw_info->ap_ao_base +
+					 (hw_info->is_m9xx ? REG_CLDMA_M9XX_L2RIMR0 :
+							     REG_CLDMA_L2RIMR0));
+		l2_tx_int &= ~l2_tx_int_msk;
+		l2_rx_int &= ~l2_rx_int_msk;
+	} else {
+		l2_tx_int &= BIT(0) | EQ_STA_BIT(0);
+		l2_rx_int &= BIT(0) | EQ_STA_BIT(0);
+	}
 
 	if (l2_tx_int) {
 		if (l2_tx_int & (TQ_ERR_INT_BITMASK | TQ_ACTIVE_START_ERR_INT_BITMASK)) {
@@ -585,8 +616,9 @@ static void t7xx_cldma_irq_work_cb(struct cldma_ctrl *md_ctrl)
 					pm_runtime_get(md_ctrl->dev);
 					t7xx_cldma_hw_irq_dis_eq(hw_info, i, MTK_TX);
 					t7xx_cldma_hw_irq_dis_txrx(hw_info, i, MTK_TX);
-					queue_work(md_ctrl->txq[i].worker,
-						   &md_ctrl->txq[i].cldma_work);
+					if (!queue_work(md_ctrl->txq[i].worker,
+							&md_ctrl->txq[i].cldma_work))
+						pm_runtime_put_noidle(md_ctrl->dev);
 				} else {
 					t7xx_cldma_txq_empty_hndl(&md_ctrl->txq[i - CLDMA_TXQ_NUM]);
 				}
@@ -610,10 +642,48 @@ static void t7xx_cldma_irq_work_cb(struct cldma_ctrl *md_ctrl)
 				pm_runtime_get(md_ctrl->dev);
 				t7xx_cldma_hw_irq_dis_eq(hw_info, i, MTK_RX);
 				t7xx_cldma_hw_irq_dis_txrx(hw_info, i, MTK_RX);
-				queue_work(md_ctrl->rxq[i].worker, &md_ctrl->rxq[i].cldma_work);
+				if (!queue_work(md_ctrl->rxq[i].worker,
+						&md_ctrl->rxq[i].cldma_work))
+					pm_runtime_put_noidle(md_ctrl->dev);
 			}
 		}
 	}
+}
+
+static void t7xx_cldma_irq_work_cb(struct cldma_ctrl *md_ctrl)
+{
+	t7xx_cldma_irq_work_dispatch(md_ctrl, false);
+}
+
+void t7xx_cldma_poll_q0(struct cldma_ctrl *md_ctrl)
+{
+	unsigned long flags;
+
+	if (!md_ctrl || !md_ctrl->is_late_init || !t7xx_cldma_hw_accessible(md_ctrl))
+		return;
+
+	spin_lock_irqsave(&md_ctrl->irq_work_lock, flags);
+	t7xx_cldma_irq_work_dispatch(md_ctrl, true);
+	spin_unlock_irqrestore(&md_ctrl->irq_work_lock, flags);
+}
+
+void t7xx_cldma_diag_dump(struct cldma_ctrl *md_ctrl, u32 *l2risar0, u32 *l2rimr0,
+			  u32 *l2tisar0, u32 *l2timr0, u32 *ul_sts, u32 *dl_sts)
+{
+	struct t7xx_cldma_hw *hw_info;
+
+	if (!md_ctrl || !t7xx_cldma_hw_accessible(md_ctrl))
+		return;
+
+	hw_info = &md_ctrl->hw_info;
+	*l2risar0 = ioread32(hw_info->ap_pdn_base + REG_CLDMA_L2RISAR0);
+	*l2rimr0 = ioread32(hw_info->ap_ao_base +
+			    (hw_info->is_m9xx ? REG_CLDMA_M9XX_L2RIMR0 :
+						REG_CLDMA_L2RIMR0));
+	*l2tisar0 = ioread32(hw_info->ap_pdn_base + REG_CLDMA_L2TISAR0);
+	*l2timr0 = ioread32(hw_info->ap_pdn_base + REG_CLDMA_L2TIMR0);
+	*ul_sts = ioread32(hw_info->ap_pdn_base + REG_CLDMA_UL_STATUS);
+	*dl_sts = ioread32(hw_info->ap_ao_base + REG_CLDMA_DL_STATUS);
 }
 
 static bool t7xx_cldma_qs_are_active(struct cldma_ctrl *md_ctrl)
@@ -629,29 +699,6 @@ static bool t7xx_cldma_qs_are_active(struct cldma_ctrl *md_ctrl)
 	rx_active = t7xx_cldma_hw_queue_status(hw_info, CLDMA_ALL_Q, MTK_RX);
 
 	return tx_active || rx_active;
-}
-
-static u32 t7xx_cldma_dev_stage(struct cldma_ctrl *md_ctrl)
-{
-	struct t7xx_pci_dev *t7xx_dev = md_ctrl->t7xx_dev;
-
-	return FIELD_GET(MISC_STAGE_MASK,
-			 ioread32(IREG_BASE(t7xx_dev) + T7XX_PCIE_MISC_DEV_STATUS));
-}
-
-/* On a900a, CLDMA1 (CLDMA_ID_MD) is only powered once the modem reaches the
- * Linux stage; poking its registers earlier raises PCIe AER Unsupported
- * Request. Report whether its registers may be touched.
- */
-static bool t7xx_cldma_hw_accessible(struct cldma_ctrl *md_ctrl)
-{
-	if (!md_ctrl->hw_info.is_m9xx || md_ctrl->hif_id != CLDMA_ID_MD)
-		return true;
-
-	if (!pci_device_is_present(md_ctrl->t7xx_dev->pdev))
-		return false;
-
-	return t7xx_cldma_dev_stage(md_ctrl) == T7XX_DEV_STAGE_LINUX;
 }
 
 /**
@@ -1334,11 +1381,14 @@ void t7xx_cldma_hif_hw_init(struct cldma_ctrl *md_ctrl)
 static irqreturn_t t7xx_cldma_isr_handler(int irq, void *data)
 {
 	struct cldma_ctrl *md_ctrl = data;
+	unsigned long flags;
 	u32 interrupt;
 
 	interrupt = md_ctrl->hw_info.phy_interrupt_id;
 	t7xx_pcie_mac_clear_int(md_ctrl->t7xx_dev, interrupt);
+	spin_lock_irqsave(&md_ctrl->irq_work_lock, flags);
 	t7xx_cldma_irq_work_cb(md_ctrl);
+	spin_unlock_irqrestore(&md_ctrl->irq_work_lock, flags);
 	t7xx_pcie_mac_clear_int_status(md_ctrl->t7xx_dev, interrupt);
 	t7xx_pcie_mac_set_int(md_ctrl->t7xx_dev, interrupt);
 	return IRQ_HANDLED;
@@ -1389,6 +1439,7 @@ int t7xx_cldma_init(struct cldma_ctrl *md_ctrl)
 		return ret;
 
 	spin_lock_init(&md_ctrl->cldma_lock);
+	spin_lock_init(&md_ctrl->irq_work_lock);
 
 	for (i = 0; i < CLDMA_TXQ_NUM; i++) {
 		md_cd_queue_struct_init(&md_ctrl->txq[i], md_ctrl, MTK_TX, i);
