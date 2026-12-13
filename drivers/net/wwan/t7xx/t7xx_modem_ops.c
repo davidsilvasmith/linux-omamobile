@@ -524,7 +524,7 @@ static void t7xx_core_hk_handler(struct t7xx_modem *md, struct t7xx_sys_info *co
 
 	t7xx_prepare_host_rt_data_query(core_info);
 
-	while (!kthread_should_stop()) {
+	while (!kthread_should_stop() && !READ_ONCE(ctl->stopping)) {
 		bool event_received = false;
 
 		spin_lock_irqsave(&ctl->event_lock, flags);
@@ -546,8 +546,9 @@ static void t7xx_core_hk_handler(struct t7xx_modem *md, struct t7xx_sys_info *co
 			break;
 
 		wait_event_interruptible(ctl->event_wq, !list_empty(&ctl->event_queue) ||
-					 kthread_should_stop());
-		if (kthread_should_stop())
+					 kthread_should_stop() ||
+					 READ_ONCE(ctl->stopping));
+		if (kthread_should_stop() || READ_ONCE(ctl->stopping))
 			goto err_free_event;
 	}
 
@@ -826,15 +827,24 @@ void t7xx_md_exit(struct t7xx_pci_dev *t7xx_dev)
 
 	t7xx_pcie_mac_clear_int(t7xx_dev, SAP_RGU_INT);
 
-	if (!md->md_init_finish)
+	if (!md->md_init_finish) {
+		if (md->fsm_ctl)
+			t7xx_fsm_uninit(md);
+		if (md->handshake_wq)
+			destroy_workqueue(md->handshake_wq);
 		return;
+	}
 
-	if (mode != T7XX_RESET && mode != T7XX_UNKNOWN)
-		t7xx_fsm_append_cmd(md->fsm_ctl, FSM_CMD_PRE_STOP, FSM_CMD_FLAG_WAIT_FOR_COMPLETION);
+	t7xx_fsm_prepare_exit(md);
+	if (mode != T7XX_RESET && mode != T7XX_UNKNOWN &&
+	    t7xx_fsm_get_ctl_state(md->fsm_ctl) != FSM_STATE_STOPPED)
+		t7xx_fsm_append_cmd(md->fsm_ctl, FSM_CMD_PRE_STOP,
+				    FSM_CMD_FLAG_WAIT_FOR_COMPLETION);
+	/* Stop FSM thread and HS workqueue before tearing down notifiers. */
+	t7xx_fsm_uninit(md);
+	destroy_workqueue(md->handshake_wq);
 	t7xx_port_proxy_uninit(md->port_prox);
 	t7xx_cldma_exit(md->md_ctrl[CLDMA_ID_AP]);
 	t7xx_cldma_exit(md->md_ctrl[CLDMA_ID_MD]);
 	t7xx_ccmni_exit(t7xx_dev);
-	t7xx_fsm_uninit(md);
-	destroy_workqueue(md->handshake_wq);
 }

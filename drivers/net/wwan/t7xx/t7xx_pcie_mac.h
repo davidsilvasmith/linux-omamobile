@@ -26,6 +26,9 @@ void t7xx_pcie_mac_atr_init(struct t7xx_pci_dev *t7xx_dev);
 void t7xx_pcie_mac_clear_int(struct t7xx_pci_dev *t7xx_dev, enum t7xx_int int_type);
 void t7xx_pcie_mac_set_int(struct t7xx_pci_dev *t7xx_dev, enum t7xx_int int_type);
 void t7xx_pcie_mac_clear_int_status(struct t7xx_pci_dev *t7xx_dev, enum t7xx_int int_type);
+void t7xx_pcie_mac_clear_raw_int(struct t7xx_pci_dev *t7xx_dev, u32 mask);
+void t7xx_pcie_mac_set_raw_int(struct t7xx_pci_dev *t7xx_dev, u32 mask);
+void t7xx_pcie_mac_clear_raw_int_status(struct t7xx_pci_dev *t7xx_dev, u32 mask);
 void t7xx_pcie_set_mac_msix_cfg(struct t7xx_pci_dev *t7xx_dev, unsigned int irq_count);
 
 #endif /* __T7XX_PCIE_MAC_H__ */

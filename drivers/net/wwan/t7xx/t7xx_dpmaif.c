@@ -31,50 +31,108 @@
 #define ioread32_poll_timeout_atomic(addr, val, cond, delay_us, timeout_us) \
 	readx_poll_timeout_atomic(ioread32, addr, val, cond, delay_us, timeout_us)
 
+#define M9XX_DPMAIF_AO_L1TIMR0_VAL \
+	(DPMAIF_DL_INT_Q2APTOP | DPMAIF_DL_INT_Q2TOQ1 | BIT(9))
+#define M9XX_DPMAIF_FRG_EXT_MSK		GENMASK(27, 20)
+
+static void __iomem *dpmaif_ao_reg(const struct dpmaif_hw_info *hw_info, u32 t7xx_reg)
+{
+	return hw_info->pcie_base + hw_info->ao_base + (t7xx_reg - DPMAIF_AO_BASE);
+}
+
+static void __iomem *dpmaif_ul_l2timr(const struct dpmaif_hw_info *hw_info)
+{
+	return hw_info->is_m9xx ? hw_info->pcie_base + M9XX_DPMAIF_PD_UL_AP_L2TIMR0 :
+				  dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_AP_L2TIMR0);
+}
+
+static void __iomem *dpmaif_ul_l2timcr(const struct dpmaif_hw_info *hw_info)
+{
+	return hw_info->is_m9xx ? hw_info->pcie_base + M9XX_DPMAIF_PD_UL_AP_L2TIMCR0 :
+				  dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_AP_L2TIMCR0);
+}
+
+static void __iomem *dpmaif_ul_l2timsr(const struct dpmaif_hw_info *hw_info)
+{
+	return hw_info->is_m9xx ? hw_info->pcie_base + M9XX_DPMAIF_PD_UL_AP_L2TIMSR0 :
+				  dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_AP_L2TIMSR0);
+}
+
 static int t7xx_dpmaif_init_intr(struct dpmaif_hw_info *hw_info)
 {
 	struct dpmaif_isr_en_mask *isr_en_msk = &hw_info->isr_en_mask;
-	u32 value, ul_intr_enable, dl_intr_enable;
+	u32 value, ul_intr_enable, ul_intr_dis, dl_intr_enable, dl_intr_dis;
 	int ret;
 
-	ul_intr_enable = DP_UL_INT_ERR_MSK | DP_UL_INT_QDONE_MSK;
+	ul_intr_enable = hw_info->is_m9xx ? M9XX_DPMAIF_UL_EN_MSK :
+			 (DP_UL_INT_ERR_MSK | DP_UL_INT_QDONE_MSK);
+	ul_intr_dis = hw_info->is_m9xx ? M9XX_DPMAIF_UL_DIS_MSK : ~ul_intr_enable;
 	isr_en_msk->ap_ul_l2intr_en_msk = ul_intr_enable;
 	iowrite32(DPMAIF_AP_ALL_L2TISAR0_MASK, hw_info->pcie_base + DPMAIF_AP_L2TISAR0);
 
-	/* Set interrupt enable mask */
-	iowrite32(ul_intr_enable, hw_info->pcie_base + DPMAIF_AO_UL_AP_L2TIMCR0);
-	iowrite32(~ul_intr_enable, hw_info->pcie_base + DPMAIF_AO_UL_AP_L2TIMSR0);
+	/* Set AO UL interrupt enable mask */
+	iowrite32(ul_intr_enable, dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_AP_L2TIMCR0));
+	iowrite32(ul_intr_dis, dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_AP_L2TIMSR0));
 
-	/* Check mask status */
-	ret = ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_AO_UL_AP_L2TIMR0,
-					   value, (value & ul_intr_enable) != ul_intr_enable, 0,
+	/* Check AO UL mask status (masked bits must read back 1) */
+	ret = ioread32_poll_timeout_atomic(dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_AP_L2TIMR0),
+					   value, (~value & ul_intr_dis) == 0, 0,
 					   DPMAIF_CHECK_INIT_TIMEOUT_US);
 	if (ret)
 		return ret;
 
-	dl_intr_enable = DP_DL_INT_PITCNT_LEN_ERR | DP_DL_INT_BATCNT_LEN_ERR;
-	isr_en_msk->ap_dl_l2intr_err_en_msk = dl_intr_enable;
-	ul_intr_enable = DPMAIF_DL_INT_DLQ0_QDONE | DPMAIF_DL_INT_DLQ0_PITCNT_LEN |
-		    DPMAIF_DL_INT_DLQ1_QDONE | DPMAIF_DL_INT_DLQ1_PITCNT_LEN;
-	isr_en_msk->ap_ul_l2intr_en_msk = ul_intr_enable;
+	if (hw_info->is_m9xx) {
+		iowrite32(DPMAIF_AP_ALL_L2TISAR0_MASK, hw_info->pcie_base + DPMAIF_AP_L2TISAR0);
+		iowrite32(ul_intr_enable, dpmaif_ul_l2timcr(hw_info));
+		iowrite32(ul_intr_dis, dpmaif_ul_l2timsr(hw_info));
+		ret = ioread32_poll_timeout_atomic(dpmaif_ul_l2timr(hw_info),
+						   value, (~value & ul_intr_dis) == 0, 0,
+						   DPMAIF_CHECK_INIT_TIMEOUT_US);
+		if (ret)
+			return ret;
+	}
+
+	isr_en_msk->ap_dl_l2intr_err_en_msk = DP_DL_INT_PITCNT_LEN_ERR | DP_DL_INT_BATCNT_LEN_ERR;
+	if (hw_info->is_m9xx) {
+		dl_intr_enable = M9XX_DPMAIF_DL_EN_MSK;
+		dl_intr_dis = M9XX_DPMAIF_DL_DIS_MSK;
+	} else {
+		dl_intr_enable = DPMAIF_DL_INT_DLQ0_QDONE | DPMAIF_DL_INT_DLQ0_PITCNT_LEN |
+				 DPMAIF_DL_INT_DLQ1_QDONE | DPMAIF_DL_INT_DLQ1_PITCNT_LEN;
+		dl_intr_dis = ~dl_intr_enable;
+	}
+	isr_en_msk->ap_dl_l2intr_en_msk = dl_intr_enable;
 	iowrite32(DPMAIF_AP_APDL_ALL_L2TISAR0_MASK, hw_info->pcie_base + DPMAIF_AP_APDL_L2TISAR0);
 
 	/* Set DL ISR PD enable mask */
-	iowrite32(~ul_intr_enable, hw_info->pcie_base + DPMAIF_AO_UL_APDL_L2TIMSR0);
-	ret = ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_AO_UL_APDL_L2TIMR0,
-					   value, (value & ul_intr_enable) != ul_intr_enable, 0,
+	iowrite32(dl_intr_enable, dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_APDL_L2TIMCR0));
+	iowrite32(dl_intr_dis, dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_APDL_L2TIMSR0));
+	ret = ioread32_poll_timeout_atomic(dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_APDL_L2TIMR0),
+					   value, (~value & dl_intr_dis) == 0, 0,
 					   DPMAIF_CHECK_INIT_TIMEOUT_US);
 	if (ret)
 		return ret;
+
+	if (hw_info->is_m9xx) {
+		iowrite32(DPMAIF_AP_APDL_ALL_L2TISAR0_MASK,
+			  hw_info->pcie_base + M9XX_DPMAIF_AP_APDL_L2TISAR1);
+		iowrite32(M9XX_DPMAIF_DL_EXT_DIS_MSK,
+			  hw_info->pcie_base + M9XX_DPMAIF_PD_DL_EXT_L2TIMSR0);
+	}
 
 	isr_en_msk->ap_udl_ip_busy_en_msk = DPMAIF_UDL_IP_BUSY;
 	iowrite32(DPMAIF_AP_IP_BUSY_MASK, hw_info->pcie_base + DPMAIF_AP_IP_BUSY);
 	iowrite32(isr_en_msk->ap_udl_ip_busy_en_msk,
-		  hw_info->pcie_base + DPMAIF_AO_AP_DLUL_IP_BUSY_MASK);
-	value = ioread32(hw_info->pcie_base + DPMAIF_AO_UL_AP_L1TIMR0);
-	value |= DPMAIF_DL_INT_Q2APTOP | DPMAIF_DL_INT_Q2TOQ1;
-	iowrite32(value, hw_info->pcie_base + DPMAIF_AO_UL_AP_L1TIMR0);
-	iowrite32(DPMA_HPC_ALL_INT_MASK, hw_info->pcie_base + DPMAIF_HPC_INTR_MASK);
+		  dpmaif_ao_reg(hw_info, DPMAIF_AO_AP_DLUL_IP_BUSY_MASK));
+	value = ioread32(dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_AP_L1TIMR0));
+	value |= hw_info->is_m9xx ? M9XX_DPMAIF_AO_L1TIMR0_VAL :
+				    (DPMAIF_DL_INT_Q2APTOP | DPMAIF_DL_INT_Q2TOQ1);
+	iowrite32(value, dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_AP_L1TIMR0));
+	if (hw_info->is_m9xx)
+		iowrite32(M9XX_DPMAIF_AO_DL_IRQ_MASK_VAL,
+			  dpmaif_ao_reg(hw_info, DPMAIF_AO_DL_IRQ_MASK));
+	else
+		iowrite32(DPMA_HPC_ALL_INT_MASK, hw_info->pcie_base + DPMAIF_HPC_INTR_MASK);
 
 	return 0;
 }
@@ -88,9 +146,9 @@ static void t7xx_dpmaif_mask_ulq_intr(struct dpmaif_hw_info *hw_info, unsigned i
 	isr_en_msk = &hw_info->isr_en_mask;
 	ul_int_que_done = BIT(q_num + DP_UL_INT_DONE_OFFSET) & DP_UL_INT_QDONE_MSK;
 	isr_en_msk->ap_ul_l2intr_en_msk &= ~ul_int_que_done;
-	iowrite32(ul_int_que_done, hw_info->pcie_base + DPMAIF_AO_UL_AP_L2TIMSR0);
+	iowrite32(ul_int_que_done, dpmaif_ul_l2timsr(hw_info));
 
-	ret = ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_AO_UL_AP_L2TIMR0,
+	ret = ioread32_poll_timeout_atomic(dpmaif_ul_l2timr(hw_info),
 					   value, (value & ul_int_que_done) == ul_int_que_done, 0,
 					   DPMAIF_CHECK_TIMEOUT_US);
 	if (ret)
@@ -108,9 +166,12 @@ void t7xx_dpmaif_unmask_ulq_intr(struct dpmaif_hw_info *hw_info, unsigned int q_
 	isr_en_msk = &hw_info->isr_en_mask;
 	ul_int_que_done = BIT(q_num + DP_UL_INT_DONE_OFFSET) & DP_UL_INT_QDONE_MSK;
 	isr_en_msk->ap_ul_l2intr_en_msk |= ul_int_que_done;
-	iowrite32(ul_int_que_done, hw_info->pcie_base + DPMAIF_AO_UL_AP_L2TIMCR0);
+	iowrite32(ul_int_que_done, dpmaif_ul_l2timcr(hw_info));
 
-	ret = ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_AO_UL_AP_L2TIMR0,
+	if (hw_info->is_m9xx)
+		return;
+
+	ret = ioread32_poll_timeout_atomic(dpmaif_ul_l2timr(hw_info),
 					   value, (value & ul_int_que_done) != ul_int_que_done, 0,
 					   DPMAIF_CHECK_TIMEOUT_US);
 	if (ret)
@@ -122,21 +183,22 @@ void t7xx_dpmaif_unmask_ulq_intr(struct dpmaif_hw_info *hw_info, unsigned int q_
 void t7xx_dpmaif_dl_unmask_batcnt_len_err_intr(struct dpmaif_hw_info *hw_info)
 {
 	hw_info->isr_en_mask.ap_dl_l2intr_en_msk |= DP_DL_INT_BATCNT_LEN_ERR;
-	iowrite32(DP_DL_INT_BATCNT_LEN_ERR, hw_info->pcie_base + DPMAIF_AO_UL_APDL_L2TIMCR0);
+	iowrite32(DP_DL_INT_BATCNT_LEN_ERR, dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_APDL_L2TIMCR0));
 }
 
 void t7xx_dpmaif_dl_unmask_pitcnt_len_err_intr(struct dpmaif_hw_info *hw_info)
 {
 	hw_info->isr_en_mask.ap_dl_l2intr_en_msk |= DP_DL_INT_PITCNT_LEN_ERR;
-	iowrite32(DP_DL_INT_PITCNT_LEN_ERR, hw_info->pcie_base + DPMAIF_AO_UL_APDL_L2TIMCR0);
+	iowrite32(DP_DL_INT_PITCNT_LEN_ERR, dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_APDL_L2TIMCR0));
 }
 
 static u32 t7xx_update_dlq_intr(struct dpmaif_hw_info *hw_info, u32 q_done)
 {
+	u32 reg = hw_info->is_m9xx ? DPMAIF_AO_UL_APDL_L2TIMR0 : DPMAIF_AO_UL_AP_L2TIMR0;
 	u32 value;
 
-	value = ioread32(hw_info->pcie_base + DPMAIF_AO_UL_AP_L2TIMR0);
-	iowrite32(q_done, hw_info->pcie_base + DPMAIF_AO_UL_APDL_L2TIMSR0);
+	value = ioread32(dpmaif_ao_reg(hw_info, reg));
+	iowrite32(q_done, dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_APDL_L2TIMSR0));
 	return value;
 }
 
@@ -146,7 +208,7 @@ static int t7xx_mask_dlq_intr(struct dpmaif_hw_info *hw_info, unsigned int qno)
 	int ret;
 
 	q_done = qno == DPF_RX_QNO0 ? DPMAIF_DL_INT_DLQ0_QDONE : DPMAIF_DL_INT_DLQ1_QDONE;
-	iowrite32(q_done, hw_info->pcie_base + DPMAIF_AO_UL_APDL_L2TIMSR0);
+	iowrite32(q_done, dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_APDL_L2TIMSR0));
 
 	ret = read_poll_timeout_atomic(t7xx_update_dlq_intr, value, value & q_done,
 				       0, DPMAIF_CHECK_TIMEOUT_US, false, hw_info, q_done);
@@ -166,7 +228,7 @@ void t7xx_dpmaif_dlq_unmask_rx_done(struct dpmaif_hw_info *hw_info, unsigned int
 	u32 mask;
 
 	mask = qno == DPF_RX_QNO0 ? DPMAIF_DL_INT_DLQ0_QDONE : DPMAIF_DL_INT_DLQ1_QDONE;
-	iowrite32(mask, hw_info->pcie_base + DPMAIF_AO_UL_APDL_L2TIMCR0);
+	iowrite32(mask, dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_APDL_L2TIMCR0));
 	hw_info->isr_en_mask.ap_dl_l2intr_en_msk |= mask;
 }
 
@@ -183,10 +245,10 @@ static void t7xx_dpmaif_dlq_mask_rx_pitcnt_len_err_intr(struct dpmaif_hw_info *h
 {
 	if (qno == DPF_RX_QNO0)
 		iowrite32(DPMAIF_DL_INT_DLQ0_PITCNT_LEN,
-			  hw_info->pcie_base + DPMAIF_AO_UL_APDL_L2TIMSR0);
+			  dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_APDL_L2TIMSR0));
 	else
 		iowrite32(DPMAIF_DL_INT_DLQ1_PITCNT_LEN,
-			  hw_info->pcie_base + DPMAIF_AO_UL_APDL_L2TIMSR0);
+			  dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_APDL_L2TIMSR0));
 }
 
 void t7xx_dpmaif_dlq_unmask_pitcnt_len_err_intr(struct dpmaif_hw_info *hw_info,
@@ -194,10 +256,10 @@ void t7xx_dpmaif_dlq_unmask_pitcnt_len_err_intr(struct dpmaif_hw_info *hw_info,
 {
 	if (qno == DPF_RX_QNO0)
 		iowrite32(DPMAIF_DL_INT_DLQ0_PITCNT_LEN,
-			  hw_info->pcie_base + DPMAIF_AO_UL_APDL_L2TIMCR0);
+			  dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_APDL_L2TIMCR0));
 	else
 		iowrite32(DPMAIF_DL_INT_DLQ1_PITCNT_LEN,
-			  hw_info->pcie_base + DPMAIF_AO_UL_APDL_L2TIMCR0);
+			  dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_APDL_L2TIMCR0));
 }
 
 void t7xx_dpmaif_ul_clr_all_intr(struct dpmaif_hw_info *hw_info)
@@ -272,14 +334,14 @@ static void t7xx_dpmaif_hw_check_rx_intr(struct dpmaif_hw_info *hw_info,
 			t7xx_dpmaif_set_intr_para(para, DPF_INTR_DL_BATCNT_LEN_ERR, DPF_RX_QNO_DFT);
 			hw_info->isr_en_mask.ap_dl_l2intr_en_msk &= ~DP_DL_INT_BATCNT_LEN_ERR;
 			iowrite32(DP_DL_INT_BATCNT_LEN_ERR,
-				  hw_info->pcie_base + DPMAIF_AO_UL_APDL_L2TIMSR0);
+				  dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_APDL_L2TIMSR0));
 		}
 
 		if (intr_status & DP_DL_INT_PITCNT_LEN_ERR) {
 			t7xx_dpmaif_set_intr_para(para, DPF_INTR_DL_PITCNT_LEN_ERR, DPF_RX_QNO_DFT);
 			hw_info->isr_en_mask.ap_dl_l2intr_en_msk &= ~DP_DL_INT_PITCNT_LEN_ERR;
 			iowrite32(DP_DL_INT_PITCNT_LEN_ERR,
-				  hw_info->pcie_base + DPMAIF_AO_UL_APDL_L2TIMSR0);
+				  dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_APDL_L2TIMSR0));
 		}
 
 		if (intr_status & DP_DL_INT_PKT_EMPTY_MSK)
@@ -344,24 +406,27 @@ static void t7xx_dpmaif_hw_check_rx_intr(struct dpmaif_hw_info *hw_info,
 int t7xx_dpmaif_hw_get_intr_cnt(struct dpmaif_hw_info *hw_info,
 				struct dpmaif_hw_intr_st_para *para, int qno)
 {
-	u32 rx_intr_status, tx_intr_status = 0;
-	u32 rx_intr_qdone, tx_intr_qdone = 0;
+	u32 rx_intr_status = 0, tx_intr_status = 0;
+	u32 rx_intr_qdone = 0, tx_intr_qdone = 0;
+	bool check_tx = (qno < 0) || (qno == DPF_RX_QNO_DFT);
 
-	rx_intr_status = ioread32(hw_info->pcie_base + DPMAIF_AP_APDL_L2TISAR0);
-	rx_intr_qdone = ioread32(hw_info->pcie_base + DPMAIF_AO_UL_APDL_L2TIMR0);
+	if (qno >= 0) {
+		rx_intr_status = ioread32(hw_info->pcie_base + DPMAIF_AP_APDL_L2TISAR0);
+		rx_intr_qdone = ioread32(dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_APDL_L2TIMR0));
+	}
 
 	/* TX interrupt status */
-	if (qno == DPF_RX_QNO_DFT) {
-		/* All ULQ and DLQ0 interrupts use the same source no need to check ULQ interrupts
-		 * when a DLQ1 interrupt has occurred.
+	if (check_tx) {
+		/* All ULQ and DLQ0 interrupts use the same source on T700; on M9xx
+		 * UL TX done also fires on irq_id 7 (qno < 0).
 		 */
 		tx_intr_status = ioread32(hw_info->pcie_base + DPMAIF_AP_L2TISAR0);
-		tx_intr_qdone = ioread32(hw_info->pcie_base + DPMAIF_AO_UL_AP_L2TIMR0);
+		tx_intr_qdone = ioread32(dpmaif_ul_l2timr(hw_info));
 	}
 
 	t7xx_dpmaif_clr_ip_busy_sts(hw_info);
 
-	if (qno == DPF_RX_QNO_DFT) {
+	if (check_tx) {
 		/* Do not schedule bottom half again or clear UL interrupt status when we
 		 * have already masked it.
 		 */
@@ -370,7 +435,7 @@ int t7xx_dpmaif_hw_get_intr_cnt(struct dpmaif_hw_info *hw_info,
 			t7xx_dpmaif_hw_check_tx_intr(hw_info, tx_intr_status, para);
 	}
 
-	if (rx_intr_status) {
+	if (qno >= 0 && rx_intr_status) {
 		if (qno == DPF_RX_QNO0) {
 			rx_intr_status &= DP_DL_Q0_STATUS_MASK;
 			if (rx_intr_qdone & DPMAIF_DL_INT_DLQ0_QDONE)
@@ -391,21 +456,89 @@ int t7xx_dpmaif_hw_get_intr_cnt(struct dpmaif_hw_info *hw_info,
 	return para->intr_cnt;
 }
 
+static int t7xx_dpmaif_dynamic_sram_init_m9xx(struct dpmaif_hw_info *hw_info)
+{
+	static const struct {
+		u32 mask;
+		u32 data;
+	} cfg[] = {
+		{ 0xffff0100, 0x8033f000 },
+		{ 0xffff0200, 0x801df000 },
+		{ 0xffff0400, 0x805ff000 },
+		{ 0xffff1000, 0x8033f000 },
+		{ 0xffff4000, 0x80443000 },
+		{ 0xffff8000, 0x80177000 },
+	};
+	void __iomem *data_reg = hw_info->pcie_base + M9XX_DPMAIF_AP_SRAM_INIT_DATA;
+	void __iomem *mask_reg = hw_info->pcie_base + M9XX_DPMAIF_AP_SRAM_INIT_MASK;
+	unsigned int i;
+	u32 value;
+	int ret;
+
+	for (i = 0; i < ARRAY_SIZE(cfg); i++) {
+		iowrite32(cfg[i].mask, mask_reg);
+		iowrite32(cfg[i].data, data_reg);
+		ret = ioread32_poll_timeout_atomic(data_reg, value, !(value & BIT(31)),
+						   0, DPMAIF_CHECK_INIT_TIMEOUT_US);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
 static int t7xx_dpmaif_sram_init(struct dpmaif_hw_info *hw_info)
 {
 	u32 value;
+	int ret;
 
 	value = ioread32(hw_info->pcie_base + DPMAIF_AP_MEM_CLR);
 	value |= DPMAIF_MEM_CLR;
 	iowrite32(value, hw_info->pcie_base + DPMAIF_AP_MEM_CLR);
 
-	return ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_AP_MEM_CLR,
-					    value, !(value & DPMAIF_MEM_CLR), 0,
-					    DPMAIF_CHECK_INIT_TIMEOUT_US);
+	ret = ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_AP_MEM_CLR,
+					   value, !(value & DPMAIF_MEM_CLR), 0,
+					   DPMAIF_CHECK_INIT_TIMEOUT_US);
+	if (ret || !hw_info->is_m9xx)
+		return ret;
+
+	return t7xx_dpmaif_dynamic_sram_init_m9xx(hw_info);
 }
 
 static void t7xx_dpmaif_hw_reset(struct dpmaif_hw_info *hw_info)
 {
+	if (hw_info->is_m9xx) {
+		u32 val;
+
+		iowrite32(M9XX_DPMAIF_RST_BIT15,
+			  hw_info->pcie_base + M9XX_DPMAIF_AP_RGU_BIT15_CLR);
+		udelay(2);
+		val = ioread32(hw_info->pcie_base + M9XX_DPMAIF_AP_RGU_CTRL);
+		val &= ~M9XX_DPMAIF_RST_BIT15;
+		iowrite32(val, hw_info->pcie_base + M9XX_DPMAIF_AP_RGU_CTRL);
+		udelay(2);
+		iowrite32(M9XX_DPMAIF_AO_RST_BIT,
+			  hw_info->pcie_base + M9XX_DPMAIF_AP_AO_RGU_ASSERT);
+		udelay(2);
+		iowrite32(M9XX_DPMAIF_PD_RST_BIT,
+			  hw_info->pcie_base + M9XX_DPMAIF_AP_PD_RGU_ASSERT);
+		udelay(2);
+		iowrite32(M9XX_DPMAIF_AO_RST_BIT,
+			  hw_info->pcie_base + M9XX_DPMAIF_AP_AO_RGU_DEASSERT);
+		udelay(2);
+		iowrite32(M9XX_DPMAIF_PD_RST_BIT,
+			  hw_info->pcie_base + M9XX_DPMAIF_AP_PD_RGU_DEASSERT);
+		udelay(2);
+		val = ioread32(hw_info->pcie_base + M9XX_DPMAIF_AP_RGU_CTRL);
+		val |= M9XX_DPMAIF_RST_BIT15;
+		iowrite32(val, hw_info->pcie_base + M9XX_DPMAIF_AP_RGU_CTRL);
+		udelay(2);
+		iowrite32(M9XX_DPMAIF_RST_BIT15,
+			  hw_info->pcie_base + M9XX_DPMAIF_AP_RGU_BIT15_SET);
+		udelay(2);
+		return;
+	}
+
 	iowrite32(DPMAIF_AP_AO_RST_BIT, hw_info->pcie_base + DPMAIF_AP_AO_RGU_ASSERT);
 	udelay(2);
 	iowrite32(DPMAIF_AP_RST_BIT, hw_info->pcie_base + DPMAIF_AP_RGU_ASSERT);
@@ -458,9 +591,13 @@ static void t7xx_dpmaif_hw_hpc_cntl_set(struct dpmaif_hw_info *hw_info)
 {
 	unsigned int value;
 
-	value = DPMAIF_HPC_DLQ_PATH_MODE | DPMAIF_HPC_ADD_MODE_DF << 2;
-	value |= DPMAIF_HASH_PRIME_DF << 4;
-	value |= DPMAIF_HPC_TOTAL_NUM << 8;
+	if (hw_info->is_m9xx) {
+		value = M9XX_DPMAIF_HPC_CNTL_VAL;
+	} else {
+		value = DPMAIF_HPC_DLQ_PATH_MODE | DPMAIF_HPC_ADD_MODE_DF << 2;
+		value |= DPMAIF_HASH_PRIME_DF << 4;
+		value |= DPMAIF_HPC_TOTAL_NUM << 8;
+	}
 	iowrite32(value, hw_info->pcie_base + DPMAIF_AO_DL_HPC_CNTL);
 }
 
@@ -470,12 +607,17 @@ static void t7xx_dpmaif_hw_agg_cfg_set(struct dpmaif_hw_info *hw_info)
 
 	value = DPMAIF_AGG_MAX_LEN_DF | DPMAIF_AGG_TBL_ENT_NUM_DF << 16;
 	iowrite32(value, hw_info->pcie_base + DPMAIF_AO_DL_DLQ_AGG_CFG);
+	if (hw_info->is_m9xx) {
+		value = ioread32(hw_info->pcie_base + DPMAIF_AO_DL_RDY_CHK_FRG_THRES);
+		value |= M9XX_DPMAIF_FRG_EXT_MSK;
+		iowrite32(value, hw_info->pcie_base + DPMAIF_AO_DL_RDY_CHK_FRG_THRES);
+	}
 }
 
 static void t7xx_dpmaif_hw_hash_bit_choose_set(struct dpmaif_hw_info *hw_info)
 {
 	iowrite32(DPMAIF_DLQ_HASH_BIT_CHOOSE_DF,
-		  hw_info->pcie_base + DPMAIF_AO_DL_DLQPIT_INIT_CON5);
+		  dpmaif_ao_reg(hw_info, DPMAIF_AO_DL_DLQPIT_INIT_CON5));
 }
 
 static void t7xx_dpmaif_hw_mid_pit_timeout_thres_set(struct dpmaif_hw_info *hw_info)
@@ -494,12 +636,16 @@ static void t7xx_dpmaif_hw_dlq_timeout_thres_set(struct dpmaif_hw_info *hw_info)
 				    DPMAIF_DLQ_TIMEOUT_THRES_DF);
 		iowrite32(value,
 			  hw_info->pcie_base + DPMAIF_AO_DL_DLQPIT_TIMEOUT1 + sizeof(u32) * i);
+		if (hw_info->is_m9xx)
+			iowrite32(value, hw_info->pcie_base + M9XX_DPMAIF_EXT_DLQ_TIMEOUT0 +
+				  sizeof(u32) * i);
 	}
 }
 
 static void t7xx_dpmaif_hw_dlq_start_prs_thres_set(struct dpmaif_hw_info *hw_info)
 {
-	iowrite32(DPMAIF_DLQ_PRS_THRES_DF, hw_info->pcie_base + DPMAIF_AO_DL_DLQPIT_TRIG_THRES);
+	iowrite32(DPMAIF_DLQ_PRS_THRES_DF,
+		  dpmaif_ao_reg(hw_info, DPMAIF_AO_DL_DLQPIT_TRIG_THRES));
 }
 
 static void t7xx_dpmaif_dl_dlq_hpc_hw_init(struct dpmaif_hw_info *hw_info)
@@ -509,6 +655,11 @@ static void t7xx_dpmaif_dl_dlq_hpc_hw_init(struct dpmaif_hw_info *hw_info)
 	t7xx_dpmaif_hw_hash_bit_choose_set(hw_info);
 	t7xx_dpmaif_hw_mid_pit_timeout_thres_set(hw_info);
 	t7xx_dpmaif_hw_dlq_timeout_thres_set(hw_info);
+	if (hw_info->is_m9xx) {
+		iowrite32(M9XX_DPMAIF_PCIE_DOMAIN_VAL,
+			  hw_info->pcie_base + M9XX_DPMAIF_EXT_PCIE_DOMAIN);
+		iowrite32(0, hw_info->pcie_base + M9XX_DPMAIF_PD_MISC_CFG0);
+	}
 	t7xx_dpmaif_hw_dlq_start_prs_thres_set(hw_info);
 }
 
@@ -880,14 +1031,14 @@ static void t7xx_dpmaif_ul_rdy_en(struct dpmaif_hw_info *hw_info,
 {
 	u32 value;
 
-	value = ioread32(hw_info->pcie_base + DPMAIF_AO_UL_CHNL_ARB0);
+	value = ioread32(dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_CHNL_ARB0));
 
 	if (ready)
 		value |= BIT(q_num);
 	else
 		value &= ~BIT(q_num);
 
-	iowrite32(value, hw_info->pcie_base + DPMAIF_AO_UL_CHNL_ARB0);
+	iowrite32(value, dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_CHNL_ARB0));
 }
 
 static void t7xx_dpmaif_ul_arb_en(struct dpmaif_hw_info *hw_info,
@@ -895,14 +1046,14 @@ static void t7xx_dpmaif_ul_arb_en(struct dpmaif_hw_info *hw_info,
 {
 	u32 value;
 
-	value = ioread32(hw_info->pcie_base + DPMAIF_AO_UL_CHNL_ARB0);
+	value = ioread32(dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_CHNL_ARB0));
 
 	if (enable)
 		value |= BIT(q_num + 8);
 	else
 		value &= ~BIT(q_num + 8);
 
-	iowrite32(value, hw_info->pcie_base + DPMAIF_AO_UL_CHNL_ARB0);
+	iowrite32(value, dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_CHNL_ARB0));
 }
 
 static void t7xx_dpmaif_config_ulq_hw(struct dpmaif_hw_info *hw_info)
@@ -939,8 +1090,8 @@ static int t7xx_dpmaif_hw_init_done(struct dpmaif_hw_info *hw_info)
 	if (ret)
 		return ret;
 
-	iowrite32(DPMAIF_UL_INIT_DONE, hw_info->pcie_base + DPMAIF_AO_UL_INIT_SET);
-	iowrite32(DPMAIF_DL_INIT_DONE, hw_info->pcie_base + DPMAIF_AO_DL_INIT_SET);
+	iowrite32(DPMAIF_UL_INIT_DONE, dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_INIT_SET));
+	iowrite32(DPMAIF_DL_INIT_DONE, dpmaif_ao_reg(hw_info, DPMAIF_AO_DL_INIT_SET));
 	return 0;
 }
 
@@ -953,14 +1104,14 @@ static bool t7xx_dpmaif_dl_idle_check(struct dpmaif_hw_info *hw_info)
 
 static void t7xx_dpmaif_ul_all_q_en(struct dpmaif_hw_info *hw_info, bool enable)
 {
-	u32 ul_arb_en = ioread32(hw_info->pcie_base + DPMAIF_AO_UL_CHNL_ARB0);
+	u32 ul_arb_en = ioread32(dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_CHNL_ARB0));
 
 	if (enable)
 		ul_arb_en |= DPMAIF_UL_ALL_QUE_ARB_EN;
 	else
 		ul_arb_en &= ~DPMAIF_UL_ALL_QUE_ARB_EN;
 
-	iowrite32(ul_arb_en, hw_info->pcie_base + DPMAIF_AO_UL_CHNL_ARB0);
+	iowrite32(ul_arb_en, dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_CHNL_ARB0));
 }
 
 static bool t7xx_dpmaif_ul_idle_check(struct dpmaif_hw_info *hw_info)

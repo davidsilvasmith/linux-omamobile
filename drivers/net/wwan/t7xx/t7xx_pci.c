@@ -909,10 +909,17 @@ static irqreturn_t t7xx_vec_isr_handler(int irq, void *data)
 				     MSIX_ISTAT_HST_GRP0_0);
 
 		atomic_inc(&t7xx_dev->spurious_shared_irqs);
-		if (t7xx_dev->chip && t7xx_dev->chip->is_a900a)
+		if (t7xx_dev->chip && t7xx_dev->chip->is_a900a) {
+			u32 vec_mask = istat & (0x01010101U << idx);
+
 			dev_warn_ratelimited(&t7xx_dev->pdev->dev,
 					     "a900a: unhandled MSI-X vector %u (msix_istat=0x%08x)\n",
 					     idx, istat);
+			if (vec_mask) {
+				t7xx_pcie_mac_clear_raw_int_status(t7xx_dev, vec_mask);
+				return IRQ_HANDLED;
+			}
+		}
 		t7xx_pcie_mac_clear_int_status(t7xx_dev, idx);
 		return IRQ_HANDLED;
 	}
@@ -1473,11 +1480,12 @@ static void t7xx_pci_remove(struct pci_dev *pdev)
 
 	sysfs_remove_group(&t7xx_dev->pdev->dev.kobj,
 			   &t7xx_attribute_group);
+	t7xx_pcie_mac_interrupts_dis(t7xx_dev);
+	t7xx_dev->rgu_pci_irq_en = false;
+	t7xx_free_irqs(t7xx_dev);
 	if (t7xx_dev->md)
 		t7xx_md_exit(t7xx_dev);
 	t7xx_a900a_fw_exit(t7xx_dev);
-
-	t7xx_free_irqs(t7xx_dev);
 }
 
 static const struct pci_device_id t7xx_pci_table[] = {

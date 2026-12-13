@@ -58,22 +58,22 @@ unsigned int t7xx_ring_buf_rd_wr_count(unsigned int total_cnt, unsigned int rd_i
 static void t7xx_dpmaif_enable_irq(struct dpmaif_ctrl *dpmaif_ctrl)
 {
 	struct dpmaif_isr_para *isr_para;
-	int i;
+	unsigned int i;
 
-	for (i = 0; i < ARRAY_SIZE(dpmaif_ctrl->isr_para); i++) {
+	for (i = 0; i < dpmaif_ctrl->isr_num; i++) {
 		isr_para = &dpmaif_ctrl->isr_para[i];
-		t7xx_pcie_mac_set_int(dpmaif_ctrl->t7xx_dev, isr_para->pcie_int);
+		t7xx_pcie_mac_set_raw_int(dpmaif_ctrl->t7xx_dev, isr_para->irq_mask);
 	}
 }
 
 static void t7xx_dpmaif_disable_irq(struct dpmaif_ctrl *dpmaif_ctrl)
 {
 	struct dpmaif_isr_para *isr_para;
-	int i;
+	unsigned int i;
 
-	for (i = 0; i < ARRAY_SIZE(dpmaif_ctrl->isr_para); i++) {
+	for (i = 0; i < dpmaif_ctrl->isr_num; i++) {
 		isr_para = &dpmaif_ctrl->isr_para[i];
-		t7xx_pcie_mac_clear_int(dpmaif_ctrl->t7xx_dev, isr_para->pcie_int);
+		t7xx_pcie_mac_clear_raw_int(dpmaif_ctrl->t7xx_dev, isr_para->irq_mask);
 	}
 }
 
@@ -93,7 +93,7 @@ static void t7xx_dpmaif_irq_cb(struct dpmaif_isr_para *isr_para)
 		return;
 	}
 
-	t7xx_pcie_mac_clear_int_status(dpmaif_ctrl->t7xx_dev, isr_para->pcie_int);
+	t7xx_pcie_mac_clear_raw_int_status(dpmaif_ctrl->t7xx_dev, isr_para->irq_mask);
 
 	for (i = 0; i < intr_status.intr_cnt; i++) {
 		switch (intr_status.intr_types[i]) {
@@ -151,7 +151,7 @@ static irqreturn_t t7xx_dpmaif_isr_handler(int irq, void *data)
 		return IRQ_HANDLED;
 	}
 
-	t7xx_pcie_mac_clear_int(dpmaif_ctrl->t7xx_dev, isr_para->pcie_int);
+	t7xx_pcie_mac_clear_raw_int(dpmaif_ctrl->t7xx_dev, isr_para->irq_mask);
 
 	return IRQ_WAKE_THREAD;
 }
@@ -162,23 +162,34 @@ static irqreturn_t t7xx_dpmaif_isr_thread(int irq, void *data)
 	struct dpmaif_ctrl *dpmaif_ctrl = isr_para->dpmaif_ctrl;
 
 	t7xx_dpmaif_irq_cb(isr_para);
-	t7xx_pcie_mac_set_int(dpmaif_ctrl->t7xx_dev, isr_para->pcie_int);
+	t7xx_pcie_mac_set_raw_int(dpmaif_ctrl->t7xx_dev, isr_para->irq_mask);
 	return IRQ_HANDLED;
 }
 
 static void t7xx_dpmaif_isr_parameter_init(struct dpmaif_ctrl *dpmaif_ctrl)
 {
 	struct dpmaif_isr_para *isr_para;
-	unsigned char i;
+	unsigned int i;
 
 	dpmaif_ctrl->rxq_int_mapping[DPF_RX_QNO0] = DPMAIF_INT;
 	dpmaif_ctrl->rxq_int_mapping[DPF_RX_QNO1] = DPMAIF2_INT;
+	dpmaif_ctrl->isr_num = dpmaif_ctrl->hw_info.is_m9xx ?
+			       M9XX_DPMAIF_DLQ_MAX_ISR : DPMAIF_RXQ_NUM;
 
 	for (i = 0; i < DPMAIF_RXQ_NUM; i++) {
 		isr_para = &dpmaif_ctrl->isr_para[i];
 		isr_para->dpmaif_ctrl = dpmaif_ctrl;
 		isr_para->dlq_id = i;
 		isr_para->pcie_int = dpmaif_ctrl->rxq_int_mapping[i];
+		isr_para->irq_mask = BIT(EXT_INT_START + isr_para->pcie_int);
+	}
+
+	if (dpmaif_ctrl->hw_info.is_m9xx) {
+		isr_para = &dpmaif_ctrl->isr_para[DPMAIF_RXQ_NUM];
+		isr_para->dpmaif_ctrl = dpmaif_ctrl;
+		isr_para->dlq_id = -1;
+		isr_para->pcie_int = CLDMA3_INT;
+		isr_para->irq_mask = M9XX_DPMAIF_UL_MSIX_BIT;
 	}
 }
 
@@ -187,21 +198,21 @@ static void t7xx_dpmaif_register_pcie_irq(struct dpmaif_ctrl *dpmaif_ctrl)
 	struct t7xx_pci_dev *t7xx_dev = dpmaif_ctrl->t7xx_dev;
 	struct dpmaif_isr_para *isr_para;
 	enum t7xx_int int_type;
-	int i;
+	unsigned int i;
 
 	t7xx_dpmaif_isr_parameter_init(dpmaif_ctrl);
 
-	for (i = 0; i < DPMAIF_RXQ_NUM; i++) {
+	for (i = 0; i < dpmaif_ctrl->isr_num; i++) {
 		isr_para = &dpmaif_ctrl->isr_para[i];
 		int_type = isr_para->pcie_int;
-		t7xx_pcie_mac_clear_int(t7xx_dev, int_type);
+		t7xx_pcie_mac_clear_raw_int(t7xx_dev, isr_para->irq_mask);
 
 		t7xx_dev->intr_handler[int_type] = t7xx_dpmaif_isr_handler;
 		t7xx_dev->intr_thread[int_type] = t7xx_dpmaif_isr_thread;
 		t7xx_dev->callback_param[int_type] = isr_para;
 
-		t7xx_pcie_mac_clear_int_status(t7xx_dev, int_type);
-		t7xx_pcie_mac_set_int(t7xx_dev, int_type);
+		t7xx_pcie_mac_clear_raw_int_status(t7xx_dev, isr_para->irq_mask);
+		t7xx_pcie_mac_set_raw_int(t7xx_dev, isr_para->irq_mask);
 	}
 }
 
@@ -385,6 +396,9 @@ static void t7xx_dpmaif_stop_sw(struct dpmaif_ctrl *dpmaif_ctrl)
 
 static void t7xx_dpmaif_stop_hw(struct dpmaif_ctrl *dpmaif_ctrl)
 {
+	if (dpmaif_ctrl->state != DPMAIF_STATE_PWRON)
+		return;
+
 	t7xx_dpmaif_hw_stop_all_txq(&dpmaif_ctrl->hw_info);
 	t7xx_dpmaif_hw_stop_all_rxq(&dpmaif_ctrl->hw_info);
 }
@@ -551,6 +565,9 @@ struct dpmaif_ctrl *t7xx_dpmaif_hif_init(struct t7xx_pci_dev *t7xx_dev,
 	dpmaif_ctrl->dev = dev;
 	dpmaif_ctrl->dpmaif_sw_init_done = false;
 	dpmaif_ctrl->hw_info.dev = dev;
+	dpmaif_ctrl->hw_info.is_m9xx = t7xx_dev->chip && t7xx_dev->chip->is_a900a;
+	dpmaif_ctrl->hw_info.ao_base = dpmaif_ctrl->hw_info.is_m9xx ?
+				       M9XX_DPMAIF_AO_BASE : DPMAIF_AO_BASE;
 	dpmaif_ctrl->hw_info.pcie_base = t7xx_dev->base_addr.pcie_ext_reg_base -
 					 t7xx_dev->base_addr.pcie_dev_reg_trsl_addr;
 
