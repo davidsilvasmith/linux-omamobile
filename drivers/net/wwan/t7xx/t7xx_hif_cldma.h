@@ -105,6 +105,7 @@ struct cldma_ctrl {
 	unsigned short rxq_active;
 	unsigned short txq_started;
 	spinlock_t cldma_lock; /* Protects CLDMA structure */
+	spinlock_t irq_work_lock; /* Serializes IRQ and poll work dispatch */
 	/* Assumes T/R GPD/BD/SPD have the same size */
 	struct dma_pool *gpd_dmapool;
 	struct cldma_ring tx_ring[CLDMA_TXQ_NUM];
@@ -133,5 +134,8 @@ void t7xx_cldma_stop_all_qs(struct cldma_ctrl *md_ctrl, enum mtk_txrx tx_rx);
 void t7xx_cldma_clear_all_qs(struct cldma_ctrl *md_ctrl, enum mtk_txrx tx_rx);
 void t7xx_cldma_set_raw_rx(struct cldma_ctrl *md_ctrl, unsigned int qno,
 			   int (*recv_skb)(struct cldma_queue *queue, struct sk_buff *skb));
+void t7xx_cldma_poll_q0(struct cldma_ctrl *md_ctrl);
+void t7xx_cldma_diag_dump(struct cldma_ctrl *md_ctrl, u32 *l2risar0, u32 *l2rimr0,
+			  u32 *l2tisar0, u32 *l2timr0, u32 *ul_sts, u32 *dl_sts);
 
 #endif /* __T7XX_HIF_CLDMA_H__ */

@@ -58,6 +58,32 @@
 #define PM_RESOURCE_POLL_TIMEOUT_US	10000
 #define PM_RESOURCE_POLL_STEP_US	100
 
+static char *a900a_irq_mode = "msix";
+module_param(a900a_irq_mode, charp, 0444);
+MODULE_PARM_DESC(a900a_irq_mode,
+		 "A900A IRQ allocation mode: msix (default), msi, intx, or auto");
+
+static int a900a_brom_poll;
+module_param(a900a_brom_poll, int, 0644);
+MODULE_PARM_DESC(a900a_brom_poll,
+		 "Poll CLDMA0 L2RISAR0/L2TISAR0 every 1 ms during A900A BROM/PL download (0=off, 1=on)");
+
+static bool a900a_auto_fallback;
+module_param(a900a_auto_fallback, bool, 0644);
+MODULE_PARM_DESC(a900a_auto_fallback,
+		 "Automatically retry A900A BROM load with 1 ms CLDMA0 polling on IRQ timeout");
+
+bool t7xx_a900a_brom_poll_enabled(void)
+{
+	return READ_ONCE(a900a_brom_poll) > 0;
+}
+
+bool t7xx_a900a_auto_fallback_enabled(void)
+{
+	return READ_ONCE(a900a_auto_fallback) ||
+	       strcmp(a900a_irq_mode, "auto") == 0;
+}
+
 static const char * const t7xx_mode_names[] = {
 	[T7XX_UNKNOWN] = "unknown",
 	[T7XX_READY] = "ready",
@@ -196,11 +222,17 @@ static ssize_t a900a_stage3_show(struct device *dev,
 	mhccif_mask = t7xx_mhccif_mask_get(t7xx_dev);
 
 	return sysfs_emit(buf,
-			"bus_bar2=0x%llx atr_src=0x%llx atr_trsl=0x%llx dev_sts=0x%08x stage=%u res_sts=0x%08x mhccif_sts=0x%08x mhccif_mask=0x%08x aer=%d\n",
+			"bus_bar2=0x%llx atr_src=0x%llx atr_trsl=0x%llx dev_sts=0x%08x stage=%u res_sts=0x%08x mhccif_sts=0x%08x mhccif_mask=0x%08x aer=%d irq_mode=%s nvec=%d poll=%d cldma0_irq=%d mhccif_irq=%d spurious_irq=%d\n",
 			(u64)pci_bus_address(pdev, 2), atr_src, atr_trsl,
 			dev_sts, (u32)FIELD_GET(MISC_STAGE_MASK, dev_sts),
 			res_sts, mhccif_sts, mhccif_mask,
-			atomic_read(&t7xx_dev->aer_errors));
+			atomic_read(&t7xx_dev->aer_errors),
+			t7xx_dev->irq_mode_used ? t7xx_dev->irq_mode_used : "none",
+			t7xx_dev->nvec_alloc,
+			t7xx_a900a_brom_poll_enabled(),
+			atomic_read(&t7xx_dev->irq_counts[CLDMA0_INT]),
+			atomic_read(&t7xx_dev->irq_counts[MHCCIF_INT]),
+			atomic_read(&t7xx_dev->spurious_shared_irqs));
 }
 
 static DEVICE_ATTR_RO(a900a_stage3);
@@ -224,13 +256,18 @@ static ssize_t a900a_stage4_show(struct device *dev,
 	dev_sts = ioread32(IREG_BASE(t7xx_dev) + T7XX_PCIE_MISC_DEV_STATUS);
 
 	return sysfs_emit(buf,
-			"state=%s last_step=%s last_err=%d dev_sts=0x%08x stage=%u auth=%d boot=%d sys=%d modem=%d\n",
+			"state=%s last_step=%s last_err=%d dev_sts=0x%08x stage=%u auth=%d boot=%d sys=%d modem=%d irq_mode=%s nvec=%d poll=%d cldma0_irq=%d mhccif_irq=%d\n",
 			t7xx_a900a_fw_state_name(ctx->state),
 			ctx->last_step ? ctx->last_step : "none",
 			ctx->last_err, dev_sts,
 			(u32)FIELD_GET(MISC_STAGE_MASK, dev_sts),
 			ctx->auth_sent, ctx->boot_sent, ctx->sys_sent,
-			ctx->modem_sent);
+			ctx->modem_sent,
+			t7xx_dev->irq_mode_used ? t7xx_dev->irq_mode_used : "none",
+			t7xx_dev->nvec_alloc,
+			ctx->poll_active || t7xx_a900a_brom_poll_enabled(),
+			atomic_read(&t7xx_dev->irq_counts[CLDMA0_INT]),
+			atomic_read(&t7xx_dev->irq_counts[MHCCIF_INT]));
 }
 
 static ssize_t a900a_stage4_store(struct device *dev,
@@ -581,7 +618,8 @@ abort_suspend:
 
 static void t7xx_pcie_interrupt_reinit(struct t7xx_pci_dev *t7xx_dev)
 {
-	t7xx_pcie_set_mac_msix_cfg(t7xx_dev, EXT_INT_NUM);
+	if (t7xx_dev->pdev->msix_enabled)
+		t7xx_pcie_set_mac_msix_cfg(t7xx_dev, EXT_INT_NUM);
 
 	/* Disable interrupt first and let the IPs enable them */
 	iowrite32(MSIX_MSK_SET_ALL, IREG_BASE(t7xx_dev) + IMASK_HOST_MSIX_CLR_GRP0_0);
@@ -857,6 +895,108 @@ static const struct dev_pm_ops t7xx_pci_pm_ops = {
 	.runtime_resume = t7xx_pci_pm_runtime_resume
 };
 
+static irqreturn_t t7xx_vec_isr_handler(int irq, void *data)
+{
+	struct t7xx_irq_vec *vec = data;
+	struct t7xx_pci_dev *t7xx_dev = vec->t7xx_dev;
+	u8 idx = vec->idx;
+
+	atomic_inc(&t7xx_dev->irq_counts[idx]);
+	if (!t7xx_dev->intr_handler[idx])
+		return IRQ_NONE;
+
+	return t7xx_dev->intr_handler[idx](irq, t7xx_dev->callback_param[idx]);
+}
+
+static irqreturn_t t7xx_vec_isr_thread(int irq, void *data)
+{
+	struct t7xx_irq_vec *vec = data;
+	struct t7xx_pci_dev *t7xx_dev = vec->t7xx_dev;
+	u8 idx = vec->idx;
+
+	if (!t7xx_dev->intr_thread[idx])
+		return IRQ_HANDLED;
+
+	return t7xx_dev->intr_thread[idx](irq, t7xx_dev->callback_param[idx]);
+}
+
+static irqreturn_t t7xx_shared_isr_handler(int irq, void *data)
+{
+	struct t7xx_pci_dev *t7xx_dev = data;
+	bool wake_thread = false;
+	bool handled = false;
+	u32 istat;
+	int i;
+
+	istat = ioread32(IREG_BASE(t7xx_dev) + MSIX_ISTAT_HST_GRP0_0);
+	for (i = 0; i < EXT_INT_NUM; i++) {
+		irqreturn_t ret;
+
+		if (!t7xx_dev->intr_handler[i])
+			continue;
+
+		if (!(istat & BIT(EXT_INT_START + i)))
+			continue;
+
+		atomic_inc(&t7xx_dev->irq_counts[i]);
+		ret = t7xx_dev->intr_handler[i](irq, t7xx_dev->callback_param[i]);
+		if (ret == IRQ_WAKE_THREAD && t7xx_dev->intr_thread[i]) {
+			set_bit(i, &t7xx_dev->shared_wake_mask);
+			wake_thread = true;
+		}
+		handled = true;
+	}
+
+	/*
+	 * In legacy single-vector MSI/INTx mode on A900A, check CLDMA0 and
+	 * MHCCIF if MSIX_ISTAT_HST_GRP0_0 had no status bits latched yet.
+	 */
+	if (!handled && t7xx_dev->chip && t7xx_dev->chip->is_a900a) {
+		atomic_inc(&t7xx_dev->spurious_shared_irqs);
+		if (t7xx_dev->intr_handler[CLDMA0_INT]) {
+			atomic_inc(&t7xx_dev->irq_counts[CLDMA0_INT]);
+			t7xx_dev->intr_handler[CLDMA0_INT](irq,
+				t7xx_dev->callback_param[CLDMA0_INT]);
+			handled = true;
+		}
+		if (t7xx_dev->intr_handler[MHCCIF_INT] &&
+		    t7xx_mhccif_read_sw_int_sts(t7xx_dev)) {
+			irqreturn_t mret;
+
+			atomic_inc(&t7xx_dev->irq_counts[MHCCIF_INT]);
+			mret = t7xx_dev->intr_handler[MHCCIF_INT](irq,
+					t7xx_dev->callback_param[MHCCIF_INT]);
+			if (mret == IRQ_WAKE_THREAD &&
+			    t7xx_dev->intr_thread[MHCCIF_INT]) {
+				set_bit(MHCCIF_INT, &t7xx_dev->shared_wake_mask);
+				wake_thread = true;
+			}
+			handled = true;
+		}
+	}
+
+	if (wake_thread)
+		return IRQ_WAKE_THREAD;
+
+	return handled ? IRQ_HANDLED : IRQ_NONE;
+}
+
+static irqreturn_t t7xx_shared_isr_thread(int irq, void *data)
+{
+	struct t7xx_pci_dev *t7xx_dev = data;
+	int i;
+
+	for (i = 0; i < EXT_INT_NUM; i++) {
+		if (!test_and_clear_bit(i, &t7xx_dev->shared_wake_mask))
+			continue;
+
+		if (t7xx_dev->intr_thread[i])
+			t7xx_dev->intr_thread[i](irq, t7xx_dev->callback_param[i]);
+	}
+
+	return IRQ_HANDLED;
+}
+
 static int t7xx_request_irq(struct pci_dev *pdev)
 {
 	struct t7xx_pci_dev *t7xx_dev;
@@ -864,12 +1004,32 @@ static int t7xx_request_irq(struct pci_dev *pdev)
 
 	t7xx_dev = pci_get_drvdata(pdev);
 
+	if (t7xx_dev->nvec_alloc == 1) {
+		unsigned long irq_flags = pdev->msi_enabled ? 0 : IRQF_SHARED;
+
+		t7xx_dev->shared_wake_mask = 0;
+		ret = request_threaded_irq(pci_irq_vector(pdev, 0),
+					   t7xx_shared_isr_handler,
+					   t7xx_shared_isr_thread,
+					   irq_flags,
+					   dev_driver_string(&pdev->dev),
+					   t7xx_dev);
+		if (ret)
+			dev_err(&pdev->dev, "Failed to request shared IRQ (%s): %d\n",
+				t7xx_dev->irq_mode_used ? t7xx_dev->irq_mode_used : "single",
+				ret);
+		return ret;
+	}
+
 	for (i = 0; i < EXT_INT_NUM; i++) {
 		const char *irq_descr;
 		int irq_vec;
 
 		if (!t7xx_dev->intr_handler[i])
 			continue;
+
+		t7xx_dev->irq_vecs[i].t7xx_dev = t7xx_dev;
+		t7xx_dev->irq_vecs[i].idx = i;
 
 		irq_descr = devm_kasprintf(&pdev->dev, GFP_KERNEL, "%s_%d",
 					   dev_driver_string(&pdev->dev), i);
@@ -879,9 +1039,9 @@ static int t7xx_request_irq(struct pci_dev *pdev)
 		}
 
 		irq_vec = pci_irq_vector(pdev, i);
-		ret = request_threaded_irq(irq_vec, t7xx_dev->intr_handler[i],
-					   t7xx_dev->intr_thread[i], 0, irq_descr,
-					   t7xx_dev->callback_param[i]);
+		ret = request_threaded_irq(irq_vec, t7xx_vec_isr_handler,
+					   t7xx_dev->intr_thread[i] ? t7xx_vec_isr_thread : NULL,
+					   0, irq_descr, &t7xx_dev->irq_vecs[i]);
 		if (ret) {
 			dev_err(&pdev->dev, "Failed to request IRQ: %d\n", ret);
 			break;
@@ -893,32 +1053,130 @@ static int t7xx_request_irq(struct pci_dev *pdev)
 			if (!t7xx_dev->intr_handler[i])
 				continue;
 
-			free_irq(pci_irq_vector(pdev, i), t7xx_dev->callback_param[i]);
+			free_irq(pci_irq_vector(pdev, i), &t7xx_dev->irq_vecs[i]);
 		}
 	}
 
 	return ret;
 }
 
-static int t7xx_setup_msix(struct t7xx_pci_dev *t7xx_dev)
+static void t7xx_free_irqs(struct t7xx_pci_dev *t7xx_dev)
+{
+	struct pci_dev *pdev = t7xx_dev->pdev;
+	int i;
+
+	if (t7xx_dev->nvec_alloc == 1) {
+		free_irq(pci_irq_vector(pdev, 0), t7xx_dev);
+	} else if (t7xx_dev->nvec_alloc > 0) {
+		for (i = 0; i < EXT_INT_NUM; i++) {
+			if (!t7xx_dev->intr_handler[i])
+				continue;
+
+			free_irq(pci_irq_vector(pdev, i), &t7xx_dev->irq_vecs[i]);
+		}
+	}
+
+	pci_free_irq_vectors(pdev);
+	t7xx_dev->nvec_alloc = 0;
+}
+
+static int t7xx_alloc_irq_mode(struct t7xx_pci_dev *t7xx_dev, const char *mode)
 {
 	struct pci_dev *pdev = t7xx_dev->pdev;
 	int ret;
 
-	/* Only using 6 interrupts, but HW-design requires power-of-2 IRQs allocation */
-	ret = pci_alloc_irq_vectors(pdev, EXT_INT_NUM, EXT_INT_NUM, PCI_IRQ_MSIX);
+	if (strcmp(mode, "msix") == 0) {
+		if (!pdev->msix_cap)
+			return -EINVAL;
+		ret = pci_alloc_irq_vectors(pdev, EXT_INT_NUM, EXT_INT_NUM,
+					    PCI_IRQ_MSIX);
+		if (ret > 0) {
+			t7xx_dev->nvec_alloc = ret;
+			t7xx_dev->irq_mode_used = "msix";
+		}
+		return ret;
+	}
+
+	if (strcmp(mode, "msi") == 0) {
+		if (!pdev->msi_cap)
+			return -EINVAL;
+		ret = pci_alloc_irq_vectors(pdev, 1, 1, PCI_IRQ_MSI);
+		if (ret > 0) {
+			t7xx_dev->nvec_alloc = ret;
+			t7xx_dev->irq_mode_used = "msi";
+		}
+		return ret;
+	}
+
+	if (strcmp(mode, "intx") == 0) {
+		ret = pci_alloc_irq_vectors(pdev, 1, 1, PCI_IRQ_INTX);
+		if (ret > 0) {
+			t7xx_dev->nvec_alloc = ret;
+			t7xx_dev->irq_mode_used = "intx";
+		}
+		return ret;
+	}
+
+	return -EINVAL;
+}
+
+static int t7xx_setup_irq(struct t7xx_pci_dev *t7xx_dev)
+{
+	struct pci_dev *pdev = t7xx_dev->pdev;
+	const char *req_mode = "msix";
+	int ret;
+
+	if (t7xx_dev->chip && t7xx_dev->chip->is_a900a)
+		req_mode = a900a_irq_mode ? a900a_irq_mode : "msix";
+
+	if (strcmp(req_mode, "auto") == 0) {
+		static const char * const try_modes[] = { "msix", "msi", "intx" };
+		int m;
+
+		ret = -EINVAL;
+		for (m = 0; m < ARRAY_SIZE(try_modes); m++) {
+			ret = t7xx_alloc_irq_mode(t7xx_dev, try_modes[m]);
+			if (ret > 0)
+				break;
+			dev_info(&pdev->dev, "a900a irq mode %s unavailable (%d)\n",
+				 try_modes[m], ret);
+		}
+	} else {
+		if (strcmp(req_mode, "msix") != 0 &&
+		    strcmp(req_mode, "msi") != 0 &&
+		    strcmp(req_mode, "intx") != 0) {
+			dev_warn(&pdev->dev,
+				 "unknown a900a_irq_mode '%s', falling back to msix\n",
+				 req_mode);
+			req_mode = "msix";
+		}
+		ret = t7xx_alloc_irq_mode(t7xx_dev, req_mode);
+	}
+
 	if (ret < 0) {
-		dev_err(&pdev->dev, "Failed to allocate MSI-X entry: %d\n", ret);
+		dev_err(&pdev->dev, "Failed to allocate IRQ vectors (%s): %d\n",
+			req_mode, ret);
 		return ret;
 	}
 
 	ret = t7xx_request_irq(pdev);
 	if (ret) {
 		pci_free_irq_vectors(pdev);
+		t7xx_dev->nvec_alloc = 0;
 		return ret;
 	}
 
-	t7xx_pcie_set_mac_msix_cfg(t7xx_dev, EXT_INT_NUM);
+	if (pdev->msix_enabled)
+		t7xx_pcie_set_mac_msix_cfg(t7xx_dev, EXT_INT_NUM);
+
+	if (t7xx_dev->chip && t7xx_dev->chip->is_a900a)
+		dev_info(&pdev->dev,
+			 "a900a irq init: mode=%s nvec=%d msix_cap=%u msi_cap=%u brom_poll=%d auto_fallback=%d\n",
+			 t7xx_dev->irq_mode_used, t7xx_dev->nvec_alloc,
+			 pdev->msix_cap, pdev->msi_cap,
+			 t7xx_a900a_brom_poll_enabled(),
+			 t7xx_a900a_auto_fallback_enabled());
+
 	return 0;
 }
 
@@ -926,10 +1184,7 @@ static int t7xx_interrupt_init(struct t7xx_pci_dev *t7xx_dev)
 {
 	int ret, i;
 
-	if (!t7xx_dev->pdev->msix_cap)
-		return -EINVAL;
-
-	ret = t7xx_setup_msix(t7xx_dev);
+	ret = t7xx_setup_irq(t7xx_dev);
 	if (ret)
 		return ret;
 
@@ -1057,7 +1312,7 @@ static int t7xx_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 {
 	struct t7xx_pci_dev *t7xx_dev;
 	void __iomem *iomem;
-	int ret, i;
+	int ret;
 
 	t7xx_dev = devm_kzalloc(&pdev->dev, sizeof(*t7xx_dev), GFP_KERNEL);
 	if (!t7xx_dev)
@@ -1151,13 +1406,7 @@ static int t7xx_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 
 err_free_irqs:
 	t7xx_pcie_mac_interrupts_dis(t7xx_dev);
-	for (i = 0; i < EXT_INT_NUM; i++) {
-		if (!t7xx_dev->intr_handler[i])
-			continue;
-
-		free_irq(pci_irq_vector(pdev, i), t7xx_dev->callback_param[i]);
-	}
-	pci_free_irq_vectors(pdev);
+	t7xx_free_irqs(t7xx_dev);
 
 err_remove_group:
 	sysfs_remove_group(&t7xx_dev->pdev->dev.kobj,
@@ -1173,7 +1422,6 @@ err_md_exit:
 static void t7xx_pci_remove(struct pci_dev *pdev)
 {
 	struct t7xx_pci_dev *t7xx_dev;
-	int i;
 
 	t7xx_dev = pci_get_drvdata(pdev);
 
@@ -1183,14 +1431,7 @@ static void t7xx_pci_remove(struct pci_dev *pdev)
 		t7xx_md_exit(t7xx_dev);
 	t7xx_a900a_fw_exit(t7xx_dev);
 
-	for (i = 0; i < EXT_INT_NUM; i++) {
-		if (!t7xx_dev->intr_handler[i])
-			continue;
-
-		free_irq(pci_irq_vector(pdev, i), t7xx_dev->callback_param[i]);
-	}
-
-	pci_free_irq_vectors(t7xx_dev->pdev);
+	t7xx_free_irqs(t7xx_dev);
 }
 
 static const struct pci_device_id t7xx_pci_table[] = {
