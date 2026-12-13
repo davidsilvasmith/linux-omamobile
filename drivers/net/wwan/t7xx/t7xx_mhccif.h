@@ -20,9 +20,6 @@
 #include "t7xx_pci.h"
 #include "t7xx_reg.h"
 
-#define M9XX_D2H_INT_ASYNC_AP_HK	BIT(5)
-#define M9XX_D2H_INT_ASYNC_MD_HK	BIT(6)
-
 #define D2H_SW_INT_MASK (D2H_INT_EXCEPTION_INIT |		\
 			 D2H_INT_EXCEPTION_INIT_DONE |		\
 			 D2H_INT_EXCEPTION_CLEARQ_DONE |	\
@@ -31,16 +28,59 @@
 			 D2H_INT_ASYNC_AP_HK |			\
 			 D2H_INT_ASYNC_MD_HK)
 
-#define M9XX_D2H_SW_INT_MASK (D2H_INT_EXCEPTION_INIT |		\
-			      D2H_INT_EXCEPTION_INIT_DONE |	\
-			      D2H_INT_EXCEPTION_CLEARQ_DONE |	\
-			      D2H_INT_EXCEPTION_ALLQ_RESET |	\
+#define M9XX_D2H_INT_EX_MASK (M9XX_D2H_INT_EXCEPTION_INIT |		\
+			      M9XX_D2H_INT_EXCEPTION_INIT_DONE |	\
+			      M9XX_D2H_INT_EXCEPTION_CLEARQ_DONE |	\
+			      M9XX_D2H_INT_EXCEPTION_ALLQ_RESET)
+
+#define M9XX_D2H_INT_SR_ACK (M9XX_D2H_INT_SUSPEND_ACK |		\
+			     M9XX_D2H_INT_RESUME_ACK |		\
+			     M9XX_D2H_INT_SUSPEND_ACK_AP |	\
+			     M9XX_D2H_INT_RESUME_ACK_AP)
+
+#define M9XX_D2H_SW_INT_MASK (M9XX_D2H_INT_EX_MASK |		\
 			      M9XX_D2H_INT_ASYNC_AP_HK |	\
 			      M9XX_D2H_INT_ASYNC_MD_HK)
 
 static inline bool t7xx_mhccif_is_a900a(const struct t7xx_pci_dev *t7xx_dev)
 {
 	return t7xx_dev->chip && t7xx_dev->chip->is_a900a;
+}
+
+static inline u32 t7xx_mhccif_d2h_ds_lock_ack_bit(const struct t7xx_pci_dev *t7xx_dev)
+{
+	return t7xx_mhccif_is_a900a(t7xx_dev) ? M9XX_D2H_INT_DS_LOCK_ACK : D2H_INT_DS_LOCK_ACK;
+}
+
+static inline u32 t7xx_mhccif_d2h_ex_init_bit(const struct t7xx_pci_dev *t7xx_dev)
+{
+	return t7xx_mhccif_is_a900a(t7xx_dev) ? M9XX_D2H_INT_EXCEPTION_INIT :
+						D2H_INT_EXCEPTION_INIT;
+}
+
+static inline u32 t7xx_mhccif_d2h_ex_init_done_bit(const struct t7xx_pci_dev *t7xx_dev)
+{
+	return t7xx_mhccif_is_a900a(t7xx_dev) ? M9XX_D2H_INT_EXCEPTION_INIT_DONE :
+						D2H_INT_EXCEPTION_INIT_DONE;
+}
+
+static inline u32 t7xx_mhccif_d2h_ex_clearq_done_bit(const struct t7xx_pci_dev *t7xx_dev)
+{
+	return t7xx_mhccif_is_a900a(t7xx_dev) ? M9XX_D2H_INT_EXCEPTION_CLEARQ_DONE :
+						D2H_INT_EXCEPTION_CLEARQ_DONE;
+}
+
+static inline u32 t7xx_mhccif_d2h_ex_allq_reset_bit(const struct t7xx_pci_dev *t7xx_dev)
+{
+	return t7xx_mhccif_is_a900a(t7xx_dev) ? M9XX_D2H_INT_EXCEPTION_ALLQ_RESET :
+						D2H_INT_EXCEPTION_ALLQ_RESET;
+}
+
+static inline u32 t7xx_mhccif_d2h_ex_mask(const struct t7xx_pci_dev *t7xx_dev)
+{
+	return t7xx_mhccif_is_a900a(t7xx_dev) ? M9XX_D2H_INT_EX_MASK :
+		(D2H_INT_EXCEPTION_INIT | D2H_INT_EXCEPTION_INIT_DONE |
+		 D2H_INT_EXCEPTION_CLEARQ_DONE | D2H_INT_EXCEPTION_ALLQ_RESET);
 }
 
 static inline u32 t7xx_mhccif_d2h_port_enum_bit(const struct t7xx_pci_dev *t7xx_dev)
