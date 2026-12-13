@@ -61,7 +61,7 @@
 static char *a900a_irq_mode = "msix";
 module_param(a900a_irq_mode, charp, 0444);
 MODULE_PARM_DESC(a900a_irq_mode,
-		 "A900A IRQ allocation mode: msix (default), msi, intx, or auto");
+		 "A900A IRQ allocation mode: msix (default), msix1, msi, intx, or auto");
 
 static int a900a_brom_poll;
 module_param(a900a_brom_poll, int, 0644);
@@ -619,7 +619,9 @@ abort_suspend:
 static void t7xx_pcie_interrupt_reinit(struct t7xx_pci_dev *t7xx_dev)
 {
 	if (t7xx_dev->pdev->msix_enabled)
-		t7xx_pcie_set_mac_msix_cfg(t7xx_dev, EXT_INT_NUM);
+		t7xx_pcie_set_mac_msix_cfg(t7xx_dev,
+					   t7xx_dev->nvec_alloc > 0 ?
+					   t7xx_dev->nvec_alloc : EXT_INT_NUM);
 
 	/* Disable interrupt first and let the IPs enable them */
 	iowrite32(MSIX_MSK_SET_ALL, IREG_BASE(t7xx_dev) + IMASK_HOST_MSIX_CLR_GRP0_0);
@@ -902,8 +904,18 @@ static irqreturn_t t7xx_vec_isr_handler(int irq, void *data)
 	u8 idx = vec->idx;
 
 	atomic_inc(&t7xx_dev->irq_counts[idx]);
-	if (!t7xx_dev->intr_handler[idx])
-		return IRQ_NONE;
+	if (!t7xx_dev->intr_handler[idx]) {
+		u32 istat = ioread32(IREG_BASE(t7xx_dev) +
+				     MSIX_ISTAT_HST_GRP0_0);
+
+		atomic_inc(&t7xx_dev->spurious_shared_irqs);
+		if (t7xx_dev->chip && t7xx_dev->chip->is_a900a)
+			dev_warn_ratelimited(&t7xx_dev->pdev->dev,
+					     "a900a: unhandled MSI-X vector %u (msix_istat=0x%08x)\n",
+					     idx, istat);
+		t7xx_pcie_mac_clear_int_status(t7xx_dev, idx);
+		return IRQ_HANDLED;
+	}
 
 	return t7xx_dev->intr_handler[idx](irq, t7xx_dev->callback_param[idx]);
 }
@@ -948,15 +960,27 @@ static irqreturn_t t7xx_shared_isr_handler(int irq, void *data)
 	}
 
 	/*
-	 * In legacy single-vector MSI/INTx mode on A900A, check CLDMA0 and
-	 * MHCCIF if MSIX_ISTAT_HST_GRP0_0 had no status bits latched yet.
+	 * In single-vector MSI-X/MSI/INTx mode on A900A, check AP CLDMA
+	 * (CLDMA2_INT or CLDMA0_INT) and MHCCIF if MSIX_ISTAT_HST_GRP0_0
+	 * had no status bits latched yet.
 	 */
 	if (!handled && t7xx_dev->chip && t7xx_dev->chip->is_a900a) {
+		static const enum t7xx_int ap_cldma_ints[] = {
+			CLDMA2_INT,
+			CLDMA0_INT,
+		};
+		int c;
+
 		atomic_inc(&t7xx_dev->spurious_shared_irqs);
-		if (t7xx_dev->intr_handler[CLDMA0_INT]) {
-			atomic_inc(&t7xx_dev->irq_counts[CLDMA0_INT]);
-			t7xx_dev->intr_handler[CLDMA0_INT](irq,
-				t7xx_dev->callback_param[CLDMA0_INT]);
+		for (c = 0; c < ARRAY_SIZE(ap_cldma_ints); c++) {
+			enum t7xx_int cid = ap_cldma_ints[c];
+
+			if (!t7xx_dev->intr_handler[cid])
+				continue;
+
+			atomic_inc(&t7xx_dev->irq_counts[cid]);
+			t7xx_dev->intr_handler[cid](irq,
+				t7xx_dev->callback_param[cid]);
 			handled = true;
 		}
 		if (t7xx_dev->intr_handler[MHCCIF_INT] &&
@@ -1025,7 +1049,13 @@ static int t7xx_request_irq(struct pci_dev *pdev)
 		const char *irq_descr;
 		int irq_vec;
 
-		if (!t7xx_dev->intr_handler[i])
+		/*
+		 * Request all EXT_INT_NUM MSI-X vectors even when intr_handler[i]
+		 * is initially NULL: PCI MSI-X keeps unrequested table entries
+		 * masked at the endpoint, silently suppressing shifted vectors.
+		 */
+		if (!t7xx_dev->intr_handler[i] &&
+		    !(t7xx_dev->chip && t7xx_dev->chip->is_a900a))
 			continue;
 
 		t7xx_dev->irq_vecs[i].t7xx_dev = t7xx_dev;
@@ -1050,7 +1080,8 @@ static int t7xx_request_irq(struct pci_dev *pdev)
 
 	if (ret) {
 		while (i--) {
-			if (!t7xx_dev->intr_handler[i])
+			if (!t7xx_dev->intr_handler[i] &&
+			    !(t7xx_dev->chip && t7xx_dev->chip->is_a900a))
 				continue;
 
 			free_irq(pci_irq_vector(pdev, i), &t7xx_dev->irq_vecs[i]);
@@ -1069,7 +1100,8 @@ static void t7xx_free_irqs(struct t7xx_pci_dev *t7xx_dev)
 		free_irq(pci_irq_vector(pdev, 0), t7xx_dev);
 	} else if (t7xx_dev->nvec_alloc > 0) {
 		for (i = 0; i < EXT_INT_NUM; i++) {
-			if (!t7xx_dev->intr_handler[i])
+			if (!t7xx_dev->intr_handler[i] &&
+			    !(t7xx_dev->chip && t7xx_dev->chip->is_a900a))
 				continue;
 
 			free_irq(pci_irq_vector(pdev, i), &t7xx_dev->irq_vecs[i]);
@@ -1093,6 +1125,17 @@ static int t7xx_alloc_irq_mode(struct t7xx_pci_dev *t7xx_dev, const char *mode)
 		if (ret > 0) {
 			t7xx_dev->nvec_alloc = ret;
 			t7xx_dev->irq_mode_used = "msix";
+		}
+		return ret;
+	}
+
+	if (strcmp(mode, "msix1") == 0) {
+		if (!pdev->msix_cap)
+			return -EINVAL;
+		ret = pci_alloc_irq_vectors(pdev, 1, 1, PCI_IRQ_MSIX);
+		if (ret > 0) {
+			t7xx_dev->nvec_alloc = ret;
+			t7xx_dev->irq_mode_used = "msix1";
 		}
 		return ret;
 	}
@@ -1130,7 +1173,9 @@ static int t7xx_setup_irq(struct t7xx_pci_dev *t7xx_dev)
 		req_mode = a900a_irq_mode ? a900a_irq_mode : "msix";
 
 	if (strcmp(req_mode, "auto") == 0) {
-		static const char * const try_modes[] = { "msix", "msi", "intx" };
+		static const char * const try_modes[] = {
+			"msix", "msix1", "msi", "intx",
+		};
 		int m;
 
 		ret = -EINVAL;
@@ -1143,6 +1188,7 @@ static int t7xx_setup_irq(struct t7xx_pci_dev *t7xx_dev)
 		}
 	} else {
 		if (strcmp(req_mode, "msix") != 0 &&
+		    strcmp(req_mode, "msix1") != 0 &&
 		    strcmp(req_mode, "msi") != 0 &&
 		    strcmp(req_mode, "intx") != 0) {
 			dev_warn(&pdev->dev,
@@ -1167,7 +1213,7 @@ static int t7xx_setup_irq(struct t7xx_pci_dev *t7xx_dev)
 	}
 
 	if (pdev->msix_enabled)
-		t7xx_pcie_set_mac_msix_cfg(t7xx_dev, EXT_INT_NUM);
+		t7xx_pcie_set_mac_msix_cfg(t7xx_dev, t7xx_dev->nvec_alloc);
 
 	if (t7xx_dev->chip && t7xx_dev->chip->is_a900a)
 		dev_info(&pdev->dev,

@@ -1204,7 +1204,12 @@ static void t7xx_hw_info_init(struct cldma_ctrl *md_ctrl)
 		} else {
 			phy_ao_base = CLDMA0_M9XX_BASE;
 			phy_pd_base = CLDMA0_M9XX_BASE;
-			hw_info->phy_interrupt_id = CLDMA0_INT;
+			/*
+			 * c223 HW proof: A900A routes CLDMA_ID_AP (CLDMA0_M9XX)
+			 * interrupts to MSIX_ISTAT BIT(27) (EXT_INT idx 3 =
+			 * CLDMA2_INT), not BIT(25) (CLDMA0_INT).
+			 */
+			hw_info->phy_interrupt_id = CLDMA2_INT;
 			hw_info->hw_id = 0;
 		}
 	} else if (md_ctrl->hif_id == CLDMA_ID_MD) {
