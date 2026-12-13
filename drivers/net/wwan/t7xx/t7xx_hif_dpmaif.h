@@ -144,7 +144,8 @@ struct dpmaif_tx_queue {
 struct dpmaif_isr_para {
 	struct dpmaif_ctrl	*dpmaif_ctrl;
 	unsigned char		pcie_int;
-	unsigned char		dlq_id;
+	s8			dlq_id;
+	u32			irq_mask;
 };
 
 enum dpmaif_state {
@@ -178,7 +179,8 @@ struct dpmaif_ctrl {
 	struct dpmaif_rx_queue		rxq[DPMAIF_RXQ_NUM];
 
 	unsigned char			rxq_int_mapping[DPMAIF_RXQ_NUM];
-	struct dpmaif_isr_para		isr_para[DPMAIF_RXQ_NUM];
+	unsigned int			isr_num;
+	struct dpmaif_isr_para		isr_para[M9XX_DPMAIF_DLQ_MAX_ISR];
 
 	struct dpmaif_bat_request	bat_req;
 	struct dpmaif_bat_request	bat_frag;

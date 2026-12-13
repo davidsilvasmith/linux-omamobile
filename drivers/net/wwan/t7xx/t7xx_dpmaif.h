@@ -31,6 +31,17 @@
 
 #define DPMAIF_RXQ_NUM			2
 #define DPMAIF_TXQ_NUM			5
+#define M9XX_DPMAIF_DLQ_MAX_ISR		(DPMAIF_RXQ_NUM + 1)
+#define M9XX_DPMAIF_UL_MSIX_BIT		BIT(7)
+
+#define M9XX_DPMAIF_HPC_CNTL_VAL	0x10d3
+#define M9XX_DPMAIF_PCIE_DOMAIN_VAL	0x000a9aaa
+#define M9XX_DPMAIF_AO_DL_IRQ_MASK_VAL	0x0c000000
+#define M9XX_DPMAIF_UL_EN_MSK		DP_UL_INT_QDONE_MSK
+#define M9XX_DPMAIF_UL_DIS_MSK		0x3fffffe0
+#define M9XX_DPMAIF_DL_EN_MSK		0x0f84
+#define M9XX_DPMAIF_DL_DIS_MSK		0x107b
+#define M9XX_DPMAIF_DL_EXT_DIS_MSK	0x00ffffff
 
 struct dpmaif_isr_en_mask {
 	unsigned int			ap_ul_l2intr_en_msk;
@@ -61,6 +72,8 @@ struct dpmaif_dl {
 struct dpmaif_hw_info {
 	struct device			*dev;
 	void __iomem			*pcie_base;
+	u32				ao_base;
+	bool				is_m9xx;
 	struct dpmaif_dl		dl_que[DPMAIF_RXQ_NUM];
 	struct dpmaif_ul		ul_que[DPMAIF_TXQ_NUM];
 	struct dpmaif_isr_en_mask	isr_en_mask;

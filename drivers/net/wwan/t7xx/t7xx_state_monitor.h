@@ -94,6 +94,7 @@ struct t7xx_fsm_ctl {
 	spinlock_t		command_lock;		/* Protects command queue */
 	struct task_struct	*fsm_thread;
 	bool			exp_flg;
+	bool			stopping;
 	spinlock_t		notifier_lock;		/* Protects notifier list */
 	struct list_head	notifier_list;
 	u32			status;			/* Device boot stage */
@@ -129,6 +130,7 @@ void t7xx_fsm_clr_event(struct t7xx_fsm_ctl *ctl, enum t7xx_fsm_event_state even
 void t7xx_fsm_broadcast_state(struct t7xx_fsm_ctl *ctl, enum md_state state);
 void t7xx_fsm_reset(struct t7xx_modem *md);
 int t7xx_fsm_init(struct t7xx_modem *md);
+void t7xx_fsm_prepare_exit(struct t7xx_modem *md);
 void t7xx_fsm_uninit(struct t7xx_modem *md);
 int t7xx_fsm_recv_md_intr(struct t7xx_fsm_ctl *ctl, enum t7xx_md_irq_type type);
 enum md_state t7xx_fsm_get_md_state(struct t7xx_fsm_ctl *ctl);
