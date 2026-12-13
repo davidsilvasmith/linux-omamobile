@@ -320,7 +320,7 @@ static void t7xx_a900a_format_cldma(struct t7xx_pci_dev *t7xx_dev,
 	txq = &ctrl->txq[0];
 	rxq = &ctrl->rxq[0];
 	snprintf(buf, sz,
-		 "cldma%d base=0x%08x acc=%d late=%d irq_id=%u irq=%d tx_act=0x%x rx_act=0x%x tx_st=0x%x ul_sts=0x%08x dl_sts=0x%08x l2tisar=0x%08x l2timr=0x%08x l2risar=0x%08x l2rimr=0x%08x q0(txp=%d txc=%d rxp=%d rxc=%d db=%d cmp=%d)",
+		 "cldma%d base=0x%08x acc=%d late=%d irq_id=%u irq=%d tx_act=0x%x rx_act=0x%x tx_st=0x%x ul_sts=0x%08x dl_sts=0x%08x l2tisar=0x%08x l2timr=0x%08x l2risar=0x%08x l2rimr=0x%08x q0(txp=%d txc=%d rxp=%d rxc=%d db=%d cmp=%d) q2(txp=%d txc=%d rxp=%d rxc=%d db=%d cmp=%d)",
 		 hif_id == CLDMA_ID_MD ? 1 : 0, base_addr, acc,
 		 ctrl->is_late_init, ctrl->hw_info.phy_interrupt_id,
 		 atomic_read(&t7xx_dev->irq_counts[ctrl->hw_info.phy_interrupt_id]),
@@ -331,13 +331,21 @@ static void t7xx_a900a_format_cldma(struct t7xx_pci_dev *t7xx_dev,
 		 atomic_read(&rxq->rx_prod_cnt),
 		 atomic_read(&rxq->rx_cons_cnt),
 		 atomic_read(&txq->doorbell_cnt) + atomic_read(&rxq->doorbell_cnt),
-		 atomic_read(&txq->completion_cnt) + atomic_read(&rxq->completion_cnt));
+		 atomic_read(&txq->completion_cnt) + atomic_read(&rxq->completion_cnt),
+		 atomic_read(&ctrl->txq[2].tx_prod_cnt),
+		 atomic_read(&ctrl->txq[2].tx_cons_cnt),
+		 atomic_read(&ctrl->rxq[2].rx_prod_cnt),
+		 atomic_read(&ctrl->rxq[2].rx_cons_cnt),
+		 atomic_read(&ctrl->txq[2].doorbell_cnt) +
+		 atomic_read(&ctrl->rxq[2].doorbell_cnt),
+		 atomic_read(&ctrl->txq[2].completion_cnt) +
+		 atomic_read(&ctrl->rxq[2].completion_cnt));
 }
 
 void t7xx_a900a_log_hs_snapshot(struct t7xx_pci_dev *t7xx_dev, const char *tag)
 {
 	u32 raw_sts, raw_mask, sw_sts, sw_mask, dev_sts;
-	char c0[256], c1[256];
+	char c0[384], c1[384];
 	u64 ts_ns;
 
 	if (!t7xx_dev || !t7xx_dev->chip || !t7xx_dev->chip->is_a900a)
@@ -388,7 +396,7 @@ static ssize_t a900a_hs_diag_show(struct device *dev,
 	struct pci_dev *pdev = to_pci_dev(dev);
 	struct t7xx_pci_dev *t7xx_dev = pci_get_drvdata(pdev);
 	u32 raw_sts, raw_mask, sw_sts, sw_mask, dev_sts;
-	char c0[256], c1[256];
+	char c0[384], c1[384];
 	u64 ts_ns;
 	int len = 0;
 
@@ -408,7 +416,7 @@ static ssize_t a900a_hs_diag_show(struct device *dev,
 	t7xx_a900a_format_cldma(t7xx_dev, CLDMA_ID_MD, c1, sizeof(c1));
 
 	len += sysfs_emit_at(buf, len,
-			     "t_ns=%llu dev_sts=0x%08x stage=%u raw_sts=0x%08x raw_mask=0x%08x sw_sts=0x%08x sw_mask=0x%08x fsm=%u md_st=%d md_rdy=%d ap_rdy=%d exp_id=0x%x mh_q=%d mh_c=%d msix=%d,%d,%d,%d,%d,%d,%d,%d\n",
+			     "t_ns=%llu dev_sts=0x%08x stage=%u raw_sts=0x%08x raw_mask=0x%08x sw_sts=0x%08x sw_mask=0x%08x fsm=%u md_st=%d md_rdy=%d ap_rdy=%d exp_id=0x%x mh_q=%d mh_c=%d rfs_md=%d:%u:0x%08x rfs_ap=%d:%u:0x%08x msix=%d,%d,%d,%d,%d,%d,%d,%d\n",
 			     (unsigned long long)ts_ns, dev_sts,
 			     (u32)FIELD_GET(MISC_STAGE_MASK, dev_sts),
 			     raw_sts, raw_mask, sw_sts, sw_mask,
@@ -421,6 +429,12 @@ static ssize_t a900a_hs_diag_show(struct device *dev,
 			     t7xx_dev->md ? t7xx_dev->md->exp_id : 0,
 			     atomic_read(&t7xx_dev->mhccif_queued_events),
 			     atomic_read(&t7xx_dev->mhccif_consumed_events),
+			     atomic_read(&t7xx_dev->rfs_rx_cnt[0]),
+			     t7xx_dev->rfs_last_len[0],
+			     t7xx_dev->rfs_last_op[0],
+			     atomic_read(&t7xx_dev->rfs_rx_cnt[1]),
+			     t7xx_dev->rfs_last_len[1],
+			     t7xx_dev->rfs_last_op[1],
 			     atomic_read(&t7xx_dev->irq_counts[0]),
 			     atomic_read(&t7xx_dev->irq_counts[1]),
 			     atomic_read(&t7xx_dev->irq_counts[2]),
@@ -466,10 +480,42 @@ enum t7xx_pm_state {
 	MTK_PM_RESUMED,
 };
 
+static u32 t7xx_pcie_resource_sts_msk(const struct t7xx_pci_dev *t7xx_dev)
+{
+	return t7xx_mhccif_is_a900a(t7xx_dev) ? M9XX_PCIE_RESOURCE_STS_MSK :
+						T7XX_PCIE_RESOURCE_STS_MSK;
+}
+
+static void t7xx_pcie_aspm_l1_ctrl(struct t7xx_pci_dev *t7xx_dev, bool enable)
+{
+	if (t7xx_mhccif_is_a900a(t7xx_dev)) {
+		void __iomem *ctrl_reg = IREG_BASE(t7xx_dev) + T7XX_PCIE_MISC_CTRL;
+		u32 value = ioread32(ctrl_reg);
+
+		if (enable)
+			value &= ~T7XX_PCIE_MISC_M9XX_MAC_ACTIVE_DIS;
+		else
+			value |= T7XX_PCIE_MISC_M9XX_MAC_ACTIVE_DIS;
+		iowrite32(value, ctrl_reg);
+	}
+
+	iowrite32(T7XX_L1_BIT(0),
+		  IREG_BASE(t7xx_dev) + (enable ? ENABLE_ASPM_LOWPWR : DISABLE_ASPM_LOWPWR));
+}
+
 static void t7xx_dev_set_sleep_capability(struct t7xx_pci_dev *t7xx_dev, bool enable)
 {
 	void __iomem *ctrl_reg = IREG_BASE(t7xx_dev) + T7XX_PCIE_MISC_CTRL;
 	u32 value;
+
+	if (t7xx_mhccif_is_a900a(t7xx_dev)) {
+		u32 mac_val = enable ? M9XX_MAC_CTRL_UNLOCK : M9XX_MAC_CTRL_LOCK;
+
+		iowrite32(mac_val, IREG_BASE(t7xx_dev) + T7XX_PCIE_M9XX_MAC_SLEEP_CTRL);
+		iowrite32(mac_val, IREG_BASE(t7xx_dev) + T7XX_PCIE_M9XX_MAC_ACTIVE_CTRL);
+		ioread32(IREG_BASE(t7xx_dev) + T7XX_PCIE_M9XX_MAC_ACTIVE_CTRL);
+		return;
+	}
 
 	value = ioread32(ctrl_reg);
 
@@ -483,14 +529,17 @@ static void t7xx_dev_set_sleep_capability(struct t7xx_pci_dev *t7xx_dev, bool en
 
 static int t7xx_wait_pm_config(struct t7xx_pci_dev *t7xx_dev)
 {
+	u32 msk = t7xx_pcie_resource_sts_msk(t7xx_dev);
 	int ret, val;
 
 	ret = read_poll_timeout(ioread32, val,
-				(val & T7XX_PCIE_RESOURCE_STS_MSK) == T7XX_PCIE_RESOURCE_STS_MSK,
+				(val & msk) == msk,
 				PM_RESOURCE_POLL_STEP_US, PM_RESOURCE_POLL_TIMEOUT_US, true,
 				IREG_BASE(t7xx_dev) + T7XX_PCIE_RESOURCE_STATUS);
 	if (ret == -ETIMEDOUT)
-		dev_err(&t7xx_dev->pdev->dev, "PM configuration timed out\n");
+		dev_err(&t7xx_dev->pdev->dev,
+			"PM configuration timed out (res_sts=0x%08x msk=0x%08x)\n",
+			val, msk);
 
 	return ret;
 }
@@ -507,11 +556,12 @@ static int t7xx_pci_pm_init(struct t7xx_pci_dev *t7xx_dev)
 	init_completion(&t7xx_dev->init_done);
 	atomic_set(&t7xx_dev->md_pm_state, MTK_PM_INIT);
 
-	device_init_wakeup(&pdev->dev, true);
+	if (!t7xx_mhccif_is_a900a(t7xx_dev))
+		device_init_wakeup(&pdev->dev, true);
 	dev_pm_set_driver_flags(&pdev->dev, pdev->dev.power.driver_flags |
 				DPM_FLAG_NO_DIRECT_COMPLETE);
 
-	iowrite32(T7XX_L1_BIT(0), IREG_BASE(t7xx_dev) + DISABLE_ASPM_LOWPWR);
+	t7xx_pcie_aspm_l1_ctrl(t7xx_dev, false);
 	atomic_set(&t7xx_dev->rpm_probe_ref, 1);
 	pm_runtime_set_autosuspend_delay(&pdev->dev, PM_AUTOSUSPEND_MS);
 	pm_runtime_use_autosuspend(&pdev->dev);
@@ -521,14 +571,15 @@ static int t7xx_pci_pm_init(struct t7xx_pci_dev *t7xx_dev)
 
 void t7xx_pci_pm_init_late(struct t7xx_pci_dev *t7xx_dev)
 {
+	u32 sr_ack = t7xx_mhccif_is_a900a(t7xx_dev) ?
+		     M9XX_D2H_INT_SR_ACK :
+		     (D2H_INT_SUSPEND_ACK | D2H_INT_RESUME_ACK |
+		      D2H_INT_SUSPEND_ACK_AP | D2H_INT_RESUME_ACK_AP);
+
 	/* Enable the PCIe resource lock only after MD deep sleep is done */
 	t7xx_mhccif_mask_clr(t7xx_dev,
-			     D2H_INT_DS_LOCK_ACK |
-			     D2H_INT_SUSPEND_ACK |
-			     D2H_INT_RESUME_ACK |
-			     D2H_INT_SUSPEND_ACK_AP |
-			     D2H_INT_RESUME_ACK_AP);
-	iowrite32(T7XX_L1_BIT(0), IREG_BASE(t7xx_dev) + ENABLE_ASPM_LOWPWR);
+			     t7xx_mhccif_d2h_ds_lock_ack_bit(t7xx_dev) | sr_ack);
+	t7xx_pcie_aspm_l1_ctrl(t7xx_dev, true);
 	atomic_set(&t7xx_dev->md_pm_state, MTK_PM_RESUMED);
 
 	pm_runtime_mark_last_busy(&t7xx_dev->pdev->dev);
@@ -548,13 +599,13 @@ static int t7xx_pci_pm_reinit(struct t7xx_pci_dev *t7xx_dev)
 	if (atomic_cmpxchg(&t7xx_dev->rpm_probe_ref, 0, 1) == 0)
 		pm_runtime_get_noresume(&t7xx_dev->pdev->dev);
 
-	iowrite32(T7XX_L1_BIT(0), IREG_BASE(t7xx_dev) + DISABLE_ASPM_LOWPWR);
+	t7xx_pcie_aspm_l1_ctrl(t7xx_dev, false);
 	return t7xx_wait_pm_config(t7xx_dev);
 }
 
 void t7xx_pci_pm_exp_detected(struct t7xx_pci_dev *t7xx_dev)
 {
-	iowrite32(T7XX_L1_BIT(0), IREG_BASE(t7xx_dev) + DISABLE_ASPM_LOWPWR);
+	t7xx_pcie_aspm_l1_ctrl(t7xx_dev, false);
 	t7xx_wait_pm_config(t7xx_dev);
 	atomic_set(&t7xx_dev->md_pm_state, MTK_PM_EXCEPTION);
 }
@@ -626,13 +677,14 @@ void t7xx_pci_disable_sleep(struct t7xx_pci_dev *t7xx_dev)
 		goto unlock_and_complete;
 
 	if (t7xx_dev->sleep_disable_count == 1) {
+		u32 msk = t7xx_pcie_resource_sts_msk(t7xx_dev);
 		u32 status;
 
 		reinit_completion(&t7xx_dev->sleep_lock_acquire);
 		t7xx_dev_set_sleep_capability(t7xx_dev, false);
 
 		status = ioread32(IREG_BASE(t7xx_dev) + T7XX_PCIE_RESOURCE_STATUS);
-		if (status & T7XX_PCIE_RESOURCE_STS_MSK)
+		if (t7xx_mhccif_is_a900a(t7xx_dev) ? ((status & msk) == msk) : (status & msk))
 			goto unlock_and_complete;
 
 		t7xx_mhccif_h2d_swint_trigger(t7xx_dev, H2D_CH_DS_LOCK);
@@ -698,10 +750,10 @@ static int __t7xx_pci_pm_suspend(struct pci_dev *pdev)
 		return -EFAULT;
 	}
 
-	iowrite32(T7XX_L1_BIT(0), IREG_BASE(t7xx_dev) + DISABLE_ASPM_LOWPWR);
+	t7xx_pcie_aspm_l1_ctrl(t7xx_dev, false);
 	ret = t7xx_wait_pm_config(t7xx_dev);
 	if (ret) {
-		iowrite32(T7XX_L1_BIT(0), IREG_BASE(t7xx_dev) + ENABLE_ASPM_LOWPWR);
+		t7xx_pcie_aspm_l1_ctrl(t7xx_dev, true);
 		return ret;
 	}
 
@@ -742,7 +794,7 @@ static int __t7xx_pci_pm_suspend(struct pci_dev *pdev)
 			entity->suspend_late(t7xx_dev, entity->entity_param);
 	}
 
-	iowrite32(T7XX_L1_BIT(0), IREG_BASE(t7xx_dev) + ENABLE_ASPM_LOWPWR);
+	t7xx_pcie_aspm_l1_ctrl(t7xx_dev, true);
 	return 0;
 
 abort_suspend:
@@ -754,7 +806,7 @@ abort_suspend:
 			entity->resume(t7xx_dev, entity->entity_param);
 	}
 
-	iowrite32(T7XX_L1_BIT(0), IREG_BASE(t7xx_dev) + ENABLE_ASPM_LOWPWR);
+	t7xx_pcie_aspm_l1_ctrl(t7xx_dev, true);
 	atomic_set(&t7xx_dev->md_pm_state, MTK_PM_RESUMED);
 	t7xx_pcie_mac_set_int(t7xx_dev, SAP_RGU_INT);
 	return ret;
@@ -865,7 +917,7 @@ static int __t7xx_pci_pm_resume(struct pci_dev *pdev, bool state_check)
 		return 0;
 
 	if (atomic_read(&t7xx_dev->md_pm_state) <= MTK_PM_INIT) {
-		iowrite32(T7XX_L1_BIT(0), IREG_BASE(t7xx_dev) + ENABLE_ASPM_LOWPWR);
+		t7xx_pcie_aspm_l1_ctrl(t7xx_dev, true);
 		return 0;
 	}
 
@@ -902,11 +954,8 @@ static int __t7xx_pci_pm_resume(struct pci_dev *pdev, bool state_check)
 			t7xx_pcie_mac_set_int(t7xx_dev, SAP_RGU_INT);
 
 			t7xx_mhccif_mask_clr(t7xx_dev,
-					     D2H_INT_EXCEPTION_INIT |
-					     D2H_INT_EXCEPTION_INIT_DONE |
-					     D2H_INT_EXCEPTION_CLEARQ_DONE |
-					     D2H_INT_EXCEPTION_ALLQ_RESET |
-					     D2H_INT_PORT_ENUM);
+					     t7xx_mhccif_d2h_ex_mask(t7xx_dev) |
+					     t7xx_mhccif_d2h_port_enum_bit(t7xx_dev));
 
 			return ret;
 		}
@@ -928,7 +977,7 @@ static int __t7xx_pci_pm_resume(struct pci_dev *pdev, bool state_check)
 		}
 	}
 
-	iowrite32(T7XX_L1_BIT(0), IREG_BASE(t7xx_dev) + DISABLE_ASPM_LOWPWR);
+	t7xx_pcie_aspm_l1_ctrl(t7xx_dev, false);
 	t7xx_wait_pm_config(t7xx_dev);
 
 	list_for_each_entry(entity, &t7xx_dev->md_pm_entities, entity) {
@@ -955,7 +1004,7 @@ static int __t7xx_pci_pm_resume(struct pci_dev *pdev, bool state_check)
 
 	t7xx_dev->rgu_pci_irq_en = true;
 	t7xx_pcie_mac_set_int(t7xx_dev, SAP_RGU_INT);
-	iowrite32(T7XX_L1_BIT(0), IREG_BASE(t7xx_dev) + ENABLE_ASPM_LOWPWR);
+	t7xx_pcie_aspm_l1_ctrl(t7xx_dev, true);
 	pm_runtime_mark_last_busy(&pdev->dev);
 	atomic_set(&t7xx_dev->md_pm_state, MTK_PM_RESUMED);
 

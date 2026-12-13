@@ -44,6 +44,8 @@ enum port_ch {
 	PORT_CH_AP_CONTROL_TX = 0x1001,
 	PORT_CH_AP_ADB_RX = 0x100a,
 	PORT_CH_AP_ADB_TX = 0x100b,
+	PORT_CH_AP_RFS_RX = 0x101c,	/* sAP RFS */
+	PORT_CH_AP_RFS_TX = 0x101d,
 
 	/* to MD */
 	PORT_CH_CONTROL_RX = 0x2000,
@@ -52,6 +54,8 @@ enum port_ch {
 	PORT_CH_UART1_TX = 0x2008,
 	PORT_CH_UART2_RX = 0x200a,	/* AT */
 	PORT_CH_UART2_TX = 0x200c,
+	PORT_CH_MD_RFS_RX = 0x200e,	/* MD RFS */
+	PORT_CH_MD_RFS_TX = 0x200f,
 	PORT_CH_MD_LOG_RX = 0x202a,	/* MD logging */
 	PORT_CH_MD_LOG_TX = 0x202b,
 	PORT_CH_LB_IT_RX = 0x203e,	/* Loop back test */
