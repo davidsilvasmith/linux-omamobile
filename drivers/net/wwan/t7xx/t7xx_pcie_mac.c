@@ -260,36 +260,49 @@ void t7xx_pcie_mac_interrupts_dis(struct t7xx_pci_dev *t7xx_dev)
 }
 
 /**
- * t7xx_pcie_mac_clear_set_int() - Clear/set interrupt by type.
+ * t7xx_pcie_mac_clear_set_raw_int() - Clear/set raw interrupt mask.
  * @t7xx_dev: MTK device.
- * @int_type: Interrupt type.
+ * @mask: Raw MSI-X interrupt bitmask.
  * @clear: Clear/set.
  *
- * Clear or set device interrupt by type.
+ * Clear or set device interrupts by bitmask.
  */
-static void t7xx_pcie_mac_clear_set_int(struct t7xx_pci_dev *t7xx_dev,
-					enum t7xx_int int_type, bool clear)
+static void t7xx_pcie_mac_clear_set_raw_int(struct t7xx_pci_dev *t7xx_dev,
+					    u32 mask, bool clear)
 {
 	void __iomem *reg;
-	u32 val;
 
 	if (clear)
 		reg = IREG_BASE(t7xx_dev) + IMASK_HOST_MSIX_CLR_GRP0_0;
 	else
 		reg = IREG_BASE(t7xx_dev) + IMASK_HOST_MSIX_SET_GRP0_0;
 
-	val = BIT(EXT_INT_START + int_type);
-	iowrite32(val, reg);
+	iowrite32(mask, reg);
+}
+
+void t7xx_pcie_mac_clear_raw_int(struct t7xx_pci_dev *t7xx_dev, u32 mask)
+{
+	t7xx_pcie_mac_clear_set_raw_int(t7xx_dev, mask, true);
+}
+
+void t7xx_pcie_mac_set_raw_int(struct t7xx_pci_dev *t7xx_dev, u32 mask)
+{
+	t7xx_pcie_mac_clear_set_raw_int(t7xx_dev, mask, false);
+}
+
+void t7xx_pcie_mac_clear_raw_int_status(struct t7xx_pci_dev *t7xx_dev, u32 mask)
+{
+	iowrite32(mask, IREG_BASE(t7xx_dev) + MSIX_ISTAT_HST_GRP0_0);
 }
 
 void t7xx_pcie_mac_clear_int(struct t7xx_pci_dev *t7xx_dev, enum t7xx_int int_type)
 {
-	t7xx_pcie_mac_clear_set_int(t7xx_dev, int_type, true);
+	t7xx_pcie_mac_clear_raw_int(t7xx_dev, BIT(EXT_INT_START + int_type));
 }
 
 void t7xx_pcie_mac_set_int(struct t7xx_pci_dev *t7xx_dev, enum t7xx_int int_type)
 {
-	t7xx_pcie_mac_clear_set_int(t7xx_dev, int_type, false);
+	t7xx_pcie_mac_set_raw_int(t7xx_dev, BIT(EXT_INT_START + int_type));
 }
 
 /**
@@ -301,10 +314,7 @@ void t7xx_pcie_mac_set_int(struct t7xx_pci_dev *t7xx_dev, enum t7xx_int int_type
  */
 void t7xx_pcie_mac_clear_int_status(struct t7xx_pci_dev *t7xx_dev, enum t7xx_int int_type)
 {
-	void __iomem *reg = IREG_BASE(t7xx_dev) + MSIX_ISTAT_HST_GRP0_0;
-	u32 val = BIT(EXT_INT_START + int_type);
-
-	iowrite32(val, reg);
+	t7xx_pcie_mac_clear_raw_int_status(t7xx_dev, BIT(EXT_INT_START + int_type));
 }
 
 /**

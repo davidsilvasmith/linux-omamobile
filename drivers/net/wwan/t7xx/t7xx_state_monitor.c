@@ -74,7 +74,7 @@ void t7xx_fsm_notifier_unregister(struct t7xx_modem *md, struct t7xx_fsm_notifie
 	spin_lock_irqsave(&ctl->notifier_lock, flags);
 	list_for_each_entry_safe(notifier_cur, notifier_next, &ctl->notifier_list, entry) {
 		if (notifier_cur == notifier)
-			list_del(&notifier->entry);
+			list_del_init(&notifier_cur->entry);
 	}
 	spin_unlock_irqrestore(&ctl->notifier_lock, flags);
 }
@@ -341,8 +341,13 @@ static int fsm_routine_starting(struct t7xx_fsm_ctl *ctl)
 
 	wait_event_interruptible_timeout(ctl->async_hk_wq,
 					 (md->core_md.ready && md->core_ap.ready) ||
-					  ctl->exp_flg, HZ * 60);
+					  ctl->exp_flg ||
+					  READ_ONCE(ctl->stopping) ||
+					  kthread_should_stop(), HZ * 60);
 	dev = &md->t7xx_dev->pdev->dev;
+
+	if (READ_ONCE(ctl->stopping) || kthread_should_stop())
+		return -ECANCELED;
 
 	if (ctl->exp_flg)
 		dev_err(dev, "MD exception is captured during handshake\n");
@@ -660,6 +665,21 @@ int t7xx_fsm_init(struct t7xx_modem *md)
 	return PTR_ERR_OR_ZERO(ctl->fsm_thread);
 }
 
+void t7xx_fsm_prepare_exit(struct t7xx_modem *md)
+{
+	struct t7xx_fsm_ctl *ctl = md->fsm_ctl;
+
+	if (!ctl)
+		return;
+
+	WRITE_ONCE(ctl->stopping, true);
+	t7xx_fsm_append_event(ctl, FSM_EVENT_MD_HS2_EXIT, NULL, 0);
+	t7xx_fsm_append_event(ctl, FSM_EVENT_AP_HS2_EXIT, NULL, 0);
+	wake_up_all(&ctl->async_hk_wq);
+	wake_up_all(&ctl->event_wq);
+	wake_up_all(&ctl->command_wq);
+}
+
 void t7xx_fsm_uninit(struct t7xx_modem *md)
 {
 	struct t7xx_fsm_ctl *ctl = md->fsm_ctl;
@@ -667,8 +687,11 @@ void t7xx_fsm_uninit(struct t7xx_modem *md)
 	if (!ctl)
 		return;
 
-	if (ctl->fsm_thread)
+	t7xx_fsm_prepare_exit(md);
+	if (ctl->fsm_thread) {
 		kthread_stop(ctl->fsm_thread);
+		ctl->fsm_thread = NULL;
+	}
 
 	fsm_flush_event_cmd_qs(ctl);
 }
