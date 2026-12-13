@@ -736,6 +736,9 @@ int t7xx_cldma_stop(struct cldma_ctrl *md_ctrl)
 	t7xx_cldma_hw_tx_done(hw_info, CLDMA_L2TISAR0_ALL_INT_MASK);
 	t7xx_cldma_hw_rx_done(hw_info, CLDMA_L2RISAR0_ALL_INT_MASK);
 
+	for (i = 0; i < CLDMA_TXQ_NUM; i++)
+		wake_up_all(&md_ctrl->txq[i].req_wq);
+
 	if (md_ctrl->is_late_init) {
 		for (i = 0; i < CLDMA_TXQ_NUM; i++)
 			flush_work(&md_ctrl->txq[i].cldma_work);
@@ -944,6 +947,8 @@ static int t7xx_cldma_gpd_handle_tx_request(struct cldma_queue *queue, struct cl
 
 	t7xx_cldma_gpd_set_data_ptr(gpd, tx_req->mapped_buff);
 	gpd->data_buff_len = cpu_to_le16(skb->len);
+	/* Ensure buffer pointer/length are visible before HWO=1 */
+	dma_wmb();
 
 	/* This lock must cover TGPD setting, as even without a resume operation,
 	 * CLDMA can send next HWO=1 if last TGPD just finished.
@@ -990,6 +995,13 @@ static void t7xx_cldma_set_recv_skb(struct cldma_queue *queue,
 			     int (*recv_skb)(struct cldma_queue *queue, struct sk_buff *skb))
 {
 	queue->recv_skb = recv_skb;
+}
+
+static bool t7xx_cldma_tx_ready(struct cldma_ctrl *md_ctrl,
+				struct cldma_queue *queue, int qno)
+{
+	return READ_ONCE(queue->budget) > 0 || kthread_should_stop() ||
+	       !(READ_ONCE(md_ctrl->txq_active) & BIT(qno));
 }
 
 /**
@@ -1069,7 +1081,11 @@ int t7xx_cldma_send_skb(struct cldma_ctrl *md_ctrl, int qno, struct sk_buff *skb
 			spin_unlock_irqrestore(&md_ctrl->cldma_lock, flags);
 		}
 
-		ret = wait_event_interruptible_exclusive(queue->req_wq, queue->budget > 0);
+		ret = wait_event_interruptible_exclusive(queue->req_wq,
+							 t7xx_cldma_tx_ready(md_ctrl, queue, qno));
+		if (!ret && (kthread_should_stop() ||
+			     !(READ_ONCE(md_ctrl->txq_active) & BIT(qno))))
+			ret = -EIO;
 	} while (!ret);
 
 allow_sleep:
