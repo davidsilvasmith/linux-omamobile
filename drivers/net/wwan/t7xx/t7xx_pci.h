@@ -97,6 +97,8 @@ struct t7xx_pci_dev {
 	struct t7xx_irq_vec	irq_vecs[EXT_INT_NUM];
 	atomic_t		irq_counts[EXT_INT_NUM];
 	atomic_t		spurious_shared_irqs;
+	atomic_t		mhccif_queued_events;
+	atomic_t		mhccif_consumed_events;
 	unsigned long		shared_wake_mask;
 	int			nvec_alloc;
 	const char		*irq_mode_used;
@@ -166,5 +168,6 @@ int t7xx_pci_reprobe(struct t7xx_pci_dev *t7xx_dev, bool boot);
 int t7xx_pci_reprobe_early(struct t7xx_pci_dev *t7xx_dev);
 bool t7xx_a900a_brom_poll_enabled(void);
 bool t7xx_a900a_auto_fallback_enabled(void);
+void t7xx_a900a_log_hs_snapshot(struct t7xx_pci_dev *t7xx_dev, const char *tag);
 
 #endif /* __T7XX_PCI_H__ */

@@ -25,6 +25,7 @@
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/kthread.h>
+#include <linux/ktime.h>
 #include <linux/list.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
@@ -332,19 +333,30 @@ static void fsm_routine_ready(struct t7xx_fsm_ctl *ctl)
 static int fsm_routine_starting(struct t7xx_fsm_ctl *ctl)
 {
 	struct t7xx_modem *md = ctl->md;
-	struct device *dev;
+	struct device *dev = &md->t7xx_dev->pdev->dev;
+	long rem;
 
 	ctl->curr_state = FSM_STATE_STARTING;
+
+	dev_info(dev, "a900a_hs_trace fsm_starting_enter t_ns=%llu\n",
+		 (unsigned long long)ktime_get_ns());
+	t7xx_a900a_log_hs_snapshot(md->t7xx_dev, "fsm_starting_enter");
 
 	t7xx_fsm_broadcast_state(ctl, MD_STATE_WAITING_FOR_HS1);
 	t7xx_md_event_notify(md, FSM_START);
 
-	wait_event_interruptible_timeout(ctl->async_hk_wq,
-					 (md->core_md.ready && md->core_ap.ready) ||
-					  ctl->exp_flg ||
-					  READ_ONCE(ctl->stopping) ||
-					  kthread_should_stop(), HZ * 60);
-	dev = &md->t7xx_dev->pdev->dev;
+	rem = wait_event_interruptible_timeout(ctl->async_hk_wq,
+					       (md->core_md.ready && md->core_ap.ready) ||
+						ctl->exp_flg ||
+						READ_ONCE(ctl->stopping) ||
+						kthread_should_stop(), HZ * 60);
+
+	dev_info(dev,
+		 "a900a_hs_trace fsm_starting_exit t_ns=%llu rem=%ld md_ready=%d ap_ready=%d exp_flg=%d stopping=%d\n",
+		 (unsigned long long)ktime_get_ns(), rem,
+		 md->core_md.ready, md->core_ap.ready,
+		 ctl->exp_flg, READ_ONCE(ctl->stopping));
+	t7xx_a900a_log_hs_snapshot(md->t7xx_dev, "fsm_starting_exit");
 
 	if (READ_ONCE(ctl->stopping) || kthread_should_stop())
 		return -ECANCELED;
@@ -377,6 +389,7 @@ static void fsm_routine_start(struct t7xx_fsm_ctl *ctl, struct t7xx_fsm_command 
 {
 	struct t7xx_modem *md = ctl->md;
 	struct device *dev;
+	bool force_linux_start = false;
 	u32 status;
 	int ret;
 
@@ -390,6 +403,10 @@ static void fsm_routine_start(struct t7xx_fsm_ctl *ctl, struct t7xx_fsm_command 
 	}
 
 	dev = &md->t7xx_dev->pdev->dev;
+	dev_info(dev,
+		 "a900a_hs_trace fsm_start_enter t_ns=%llu curr_state=%u cmd_flag=%u ctl_status=0x%08x\n",
+		 (unsigned long long)ktime_get_ns(), ctl->curr_state,
+		 cmd->flag, ctl->status);
 	ctl->curr_state = FSM_STATE_PRE_START;
 	t7xx_md_event_notify(md, FSM_PRE_START);
 
@@ -407,7 +424,7 @@ static void fsm_routine_start(struct t7xx_fsm_ctl *ctl, struct t7xx_fsm_command 
 					ret = 0;
 				goto finish_command;
 			}
-			cmd->flag |= 1U;
+			force_linux_start = true;
 		} else {
 			ret = 0;
 		}
@@ -420,9 +437,13 @@ static void fsm_routine_start(struct t7xx_fsm_ctl *ctl, struct t7xx_fsm_command 
 		goto finish_command;
 	}
 
-	if (status != ctl->status || cmd->flag != 0) {
+	if (status != ctl->status || cmd->flag != 0 || force_linux_start) {
 		u32 stage = FIELD_GET(MISC_STAGE_MASK, status);
 
+		dev_info(dev,
+			 "a900a_hs_trace fsm_start_stage t_ns=%llu dev_sts=0x%08x stage=%u cmd_flag=%u force=%d\n",
+			 (unsigned long long)ktime_get_ns(), status, stage,
+			 cmd->flag, force_linux_start);
 		switch (stage) {
 		case T7XX_DEV_STAGE_INIT:
 		case T7XX_DEV_STAGE_BROM_PRE:
@@ -443,7 +464,7 @@ static void fsm_routine_start(struct t7xx_fsm_ctl *ctl, struct t7xx_fsm_command 
 			dev_dbg(dev, "LINUX_STAGE Entered\n");
 			t7xx_mhccif_mask_clr(md->t7xx_dev, D2H_INT_PORT_ENUM |
 					     D2H_INT_ASYNC_MD_HK | D2H_INT_ASYNC_AP_HK);
-			if (cmd->flag == 0)
+			if (cmd->flag == 0 && !force_linux_start)
 				break;
 			t7xx_cldma_hif_hw_init(md->md_ctrl[CLDMA_ID_AP]);
 			t7xx_cldma_hif_hw_init(md->md_ctrl[CLDMA_ID_MD]);

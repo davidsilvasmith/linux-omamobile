@@ -23,6 +23,7 @@
 #include <linux/gfp.h>
 #include <linux/kernel.h>
 #include <linux/kthread.h>
+#include <linux/ktime.h>
 #include <linux/list.h>
 #include <linux/mutex.h>
 #include <linux/netdevice.h>
@@ -450,17 +451,30 @@ int t7xx_port_proxy_recv_skb(struct cldma_queue *queue, struct sk_buff *skb)
 	const struct t7xx_port_conf *port_conf;
 	struct t7xx_port *port;
 	u16 seq_num, channel;
-	int ret;
+	u64 ts_ns = ktime_get_ns();
+	unsigned int skb_len = skb->len;
+	int md_st, ret;
 
 	channel = FIELD_GET(CCCI_H_CHN_FLD, le32_to_cpu(ccci_h->status));
-	if (t7xx_fsm_get_md_state(ctl) == MD_STATE_INVALID) {
+	md_st = t7xx_fsm_get_md_state(ctl);
+	if (md_st == MD_STATE_INVALID) {
 		dev_err_ratelimited(dev, "Packet drop on channel 0x%x, modem not ready\n", channel);
+		dev_info_ratelimited(dev,
+				     "a900a_hs_trace rx_skb t_ns=%llu hif=%d q=%u ch=0x%x len=%u md_st=%d found=0 ret=-EINVAL\n",
+				     (unsigned long long)ts_ns,
+				     queue->md_ctrl->hif_id, queue->index,
+				     channel, skb_len, md_st);
 		goto drop_skb;
 	}
 
 	port = t7xx_port_proxy_find_port(t7xx_dev, queue, channel);
 	if (!port) {
 		dev_err_ratelimited(dev, "Packet drop on channel 0x%x, port not found\n", channel);
+		dev_info_ratelimited(dev,
+				     "a900a_hs_trace rx_skb t_ns=%llu hif=%d q=%u ch=0x%x len=%u md_st=%d found=0 ret=-ENOENT\n",
+				     (unsigned long long)ts_ns,
+				     queue->md_ctrl->hif_id, queue->index,
+				     channel, skb_len, md_st);
 		goto drop_skb;
 	}
 
@@ -469,6 +483,11 @@ int t7xx_port_proxy_recv_skb(struct cldma_queue *queue, struct sk_buff *skb)
 	skb_pull(skb, sizeof(*ccci_h));
 
 	ret = port_conf->ops->recv_skb(port, skb);
+	dev_info_ratelimited(dev,
+			     "a900a_hs_trace rx_skb t_ns=%llu hif=%d q=%u ch=0x%x len=%u md_st=%d found=1 ret=%d\n",
+			     (unsigned long long)ts_ns,
+			     queue->md_ctrl->hif_id, queue->index,
+			     channel, skb_len, md_st, ret);
 	/* Error indicates to try again later */
 	if (ret) {
 		skb_push(skb, sizeof(*ccci_h));

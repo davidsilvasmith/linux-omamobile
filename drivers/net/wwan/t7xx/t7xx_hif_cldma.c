@@ -68,6 +68,12 @@ static void md_cd_queue_struct_reset(struct cldma_queue *queue, struct cldma_ctr
 	queue->tr_ring = NULL;
 	queue->tr_done = NULL;
 	queue->tx_next = NULL;
+	atomic_set(&queue->tx_prod_cnt, 0);
+	atomic_set(&queue->tx_cons_cnt, 0);
+	atomic_set(&queue->rx_prod_cnt, 0);
+	atomic_set(&queue->rx_cons_cnt, 0);
+	atomic_set(&queue->doorbell_cnt, 0);
+	atomic_set(&queue->completion_cnt, 0);
 }
 
 static void md_cd_queue_struct_init(struct cldma_queue *queue, struct cldma_ctrl *md_ctrl,
@@ -172,6 +178,7 @@ static int t7xx_cldma_gpd_rx_from_q(struct cldma_queue *queue, int budget, bool 
 
 		spin_lock_irqsave(&queue->ring_lock, flags);
 		queue->tr_done = list_next_entry_circular(req, &queue->tr_ring->gpd_ring, entry);
+		atomic_inc(&queue->rx_cons_cnt);
 		spin_unlock_irqrestore(&queue->ring_lock, flags);
 		req = queue->rx_refill;
 
@@ -186,6 +193,7 @@ static int t7xx_cldma_gpd_rx_from_q(struct cldma_queue *queue, int budget, bool 
 
 		spin_lock_irqsave(&queue->ring_lock, flags);
 		queue->rx_refill = list_next_entry_circular(req, &queue->tr_ring->gpd_ring, entry);
+		atomic_inc(&queue->rx_prod_cnt);
 		spin_unlock_irqrestore(&queue->ring_lock, flags);
 
 		rx_not_done = ++count < budget || !need_resched();
@@ -217,8 +225,10 @@ static int t7xx_cldma_gpd_rx_collect(struct cldma_queue *queue, int budget)
 
 		spin_lock_irqsave(&md_ctrl->cldma_lock, flags);
 		if (md_ctrl->rxq_active & BIT(queue->index)) {
-			if (!t7xx_cldma_hw_queue_status(hw_info, queue->index, MTK_RX))
+			if (!t7xx_cldma_hw_queue_status(hw_info, queue->index, MTK_RX)) {
 				t7xx_cldma_hw_resume_queue(hw_info, queue->index, MTK_RX);
+				atomic_inc(&queue->doorbell_cnt);
+			}
 
 			pending_rx_int = t7xx_cldma_hw_int_status(hw_info, BIT(queue->index),
 								  MTK_RX);
@@ -249,6 +259,7 @@ static void t7xx_cldma_rx_done(struct work_struct *work)
 		return;
 	}
 
+	atomic_inc(&queue->completion_cnt);
 	t7xx_cldma_clear_ip_busy(&md_ctrl->hw_info);
 	t7xx_cldma_hw_irq_en_txrx(&md_ctrl->hw_info, queue->index, MTK_RX);
 	t7xx_cldma_hw_irq_en_eq(&md_ctrl->hw_info, queue->index, MTK_RX);
@@ -283,6 +294,7 @@ static int t7xx_cldma_gpd_tx_collect(struct cldma_queue *queue)
 		skb = req->skb;
 		req->skb = NULL;
 		queue->tr_done = list_next_entry_circular(req, &queue->tr_ring->gpd_ring, entry);
+		atomic_inc(&queue->tx_cons_cnt);
 		spin_unlock_irqrestore(&queue->ring_lock, flags);
 
 		count++;
@@ -328,6 +340,7 @@ static void t7xx_cldma_txq_empty_hndl(struct cldma_queue *queue)
 		}
 
 		t7xx_cldma_hw_resume_queue(hw_info, queue->index, MTK_TX);
+		atomic_inc(&queue->doorbell_cnt);
 	}
 	spin_unlock_irqrestore(&md_ctrl->cldma_lock, flags);
 }
@@ -342,6 +355,7 @@ static void t7xx_cldma_tx_done(struct work_struct *work)
 
 	hw_info = &md_ctrl->hw_info;
 	t7xx_cldma_gpd_tx_collect(queue);
+	atomic_inc(&queue->completion_cnt);
 	l2_tx_int = t7xx_cldma_hw_int_status(hw_info, BIT(queue->index) | EQ_STA_BIT(queue->index),
 					     MTK_TX);
 	if (l2_tx_int & EQ_STA_BIT(queue->index)) {
@@ -667,6 +681,11 @@ void t7xx_cldma_poll_q0(struct cldma_ctrl *md_ctrl)
 	spin_unlock_irqrestore(&md_ctrl->irq_work_lock, flags);
 }
 
+bool t7xx_cldma_is_accessible(struct cldma_ctrl *md_ctrl)
+{
+	return md_ctrl && t7xx_cldma_hw_accessible(md_ctrl);
+}
+
 void t7xx_cldma_diag_dump(struct cldma_ctrl *md_ctrl, u32 *l2risar0, u32 *l2rimr0,
 			  u32 *l2tisar0, u32 *l2timr0, u32 *ul_sts, u32 *dl_sts)
 {
@@ -837,6 +856,8 @@ void t7xx_cldma_start(struct cldma_ctrl *md_ctrl)
 
 		/* Enable L2 interrupt */
 		t7xx_cldma_hw_start_queue(hw_info, CLDMA_ALL_Q, MTK_RX);
+		for (i = 0; i < CLDMA_RXQ_NUM; i++)
+			atomic_inc(&md_ctrl->rxq[i].doorbell_cnt);
 		t7xx_cldma_hw_start(hw_info);
 		md_ctrl->txq_started = 0;
 		md_ctrl->txq_active |= TXRX_STATUS_BITMASK;
@@ -982,6 +1003,7 @@ static void t7xx_cldma_hw_start_send(struct cldma_ctrl *md_ctrl, int qno,
 		else
 			t7xx_cldma_hw_start_queue(hw_info, qno, MTK_TX);
 
+		atomic_inc(&md_ctrl->txq[qno].doorbell_cnt);
 		md_ctrl->txq_started |= BIT(qno);
 	}
 }
@@ -1051,6 +1073,7 @@ int t7xx_cldma_send_skb(struct cldma_ctrl *md_ctrl, int qno, struct sk_buff *skb
 			queue->budget--;
 			t7xx_cldma_gpd_handle_tx_request(queue, tx_req, skb);
 			queue->tx_next = list_next_entry_circular(tx_req, gpd_ring, entry);
+			atomic_inc(&queue->tx_prod_cnt);
 			spin_unlock_irqrestore(&queue->ring_lock, flags);
 
 			if (!t7xx_pci_sleep_disable_complete(md_ctrl->t7xx_dev)) {
@@ -1078,6 +1101,7 @@ int t7xx_cldma_send_skb(struct cldma_ctrl *md_ctrl, int qno, struct sk_buff *skb
 		if (!t7xx_cldma_hw_queue_status(&md_ctrl->hw_info, qno, MTK_TX)) {
 			spin_lock_irqsave(&md_ctrl->cldma_lock, flags);
 			t7xx_cldma_hw_resume_queue(&md_ctrl->hw_info, qno, MTK_TX);
+			atomic_inc(&queue->doorbell_cnt);
 			spin_unlock_irqrestore(&md_ctrl->cldma_lock, flags);
 		}
 
