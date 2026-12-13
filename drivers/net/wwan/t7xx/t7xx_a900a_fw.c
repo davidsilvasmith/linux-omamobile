@@ -54,9 +54,11 @@
 #define A900A_BROM_CMD_GET_DEVICE_INFO	0xc3
 #define A900A_BROM_CMD_SET_WDT		0xc4
 
+#define A900A_PL_CMD_SEND_DYNAMIC_IMG	0x71
 #define A900A_PL_CMD_SEND_BUNDLE_IMG	0x72
 #define A900A_PL_CMD_RECV_BOOT_INFO	0x73
 #define A900A_PL_CMD_SEND_DEVCFG	0x74
+#define A900A_PL_CMD_RECV_MODEM_CAP	0x75
 #define A900A_PL_CMD_SEND_MODEM_BIN	0x76
 #define A900A_PL_CMD_SEND_AUTH_BUNDLE	0x78
 #define A900A_PL_CMD_RECV_DEVINFO	0x7a
@@ -69,7 +71,10 @@
 
 #define A900A_PL_CDT_LEN		161U
 #define A900A_PL_MAX_DBG_LOG_LEN	SZ_64K
+#define A900A_PL_LOG_TAIL_LINES		120U
 #define A900A_PL_DEVCFG_WORDS		8U
+#define A900A_PL_MODEM_CAP_LEN		24U
+#define A900A_PL_DYNAMIC_NVRAM_SLOTS	5U
 #define A900A_PL_DEVINFO_LEN		36U
 #define A900A_PL_MODEM_HDR_LEN		2048U
 #define A900A_PL_MODEM_MAX_SEGS		11U
@@ -837,14 +842,62 @@ static int a900a_pl_init_session(struct t7xx_pci_dev *t7xx_dev,
 	return 0;
 }
 
+static bool a900a_pl_log_is_sensitive(const char *line)
+{
+	static const char *const keys[] = {
+		"imei", "serial", "dsn", "psn", "bt_addr", "wlan_mac", "mddata",
+	};
+	size_t i, pos, klen, len = strlen(line);
+
+	for (i = 0; i < ARRAY_SIZE(keys); i++) {
+		klen = strlen(keys[i]);
+		if (len < klen)
+			continue;
+		for (pos = 0; pos <= len - klen; pos++) {
+			if (!strncasecmp(line + pos, keys[i], klen))
+				return true;
+		}
+	}
+
+	return false;
+}
+
+static unsigned int a900a_pl_log_walk(struct device *dev, const char *buf,
+				      u32 log_len, unsigned int skip)
+{
+	unsigned int idx = 0;
+	u32 pos = 0;
+
+	while (pos < log_len) {
+		const char *cur;
+		size_t len;
+
+		if (!buf[pos]) {
+			pos++;
+			continue;
+		}
+		cur = &buf[pos];
+		len = strlen(cur);
+		pos += len + 1;
+		if (a900a_pl_log_is_sensitive(cur))
+			continue;
+		if (dev && idx >= skip)
+			dev_info(dev, "a900a pl_log: %s\n", cur);
+		idx++;
+	}
+
+	return idx;
+}
+
 static void a900a_pl_dump_dbg_log(struct t7xx_pci_dev *t7xx_dev,
-				  struct cldma_ctrl *ap_ctrl)
+				  struct cldma_ctrl *ap_ctrl, bool tail_only)
 {
 	struct t7xx_a900a_fw_ctx *ctx = t7xx_dev->a900a_fw;
 	struct device *dev = &t7xx_dev->pdev->dev;
+	unsigned int total, skip;
 	char *buf;
 	__le32 le_len = 0;
-	u32 log_len, pos = 0;
+	u32 log_len, pos;
 	int ret;
 
 	if (!ctx || ctx->dev_sts == 0xffffffffU)
@@ -874,27 +927,70 @@ static void a900a_pl_dump_dbg_log(struct t7xx_pci_dev *t7xx_dev,
 		kvfree(buf);
 		return;
 	}
+
+	for (pos = 0; pos < log_len; pos++) {
+		if (buf[pos] == '\n' || buf[pos] == '\r')
+			buf[pos] = '\0';
+	}
 	buf[log_len] = '\0';
 
-	while (pos < log_len) {
-		char *cur, *nl;
-
-		if (!buf[pos]) {
-			pos++;
-			continue;
-		}
-		cur = &buf[pos];
-		pos += strlen(cur) + 1;
-		while (cur && *cur) {
-			nl = strchr(cur, '\n');
-			if (nl)
-				*nl++ = '\0';
-			if (*cur)
-				dev_info(dev, "a900a pl_log: %s\n", cur);
-			cur = nl;
-		}
-	}
+	total = a900a_pl_log_walk(NULL, buf, log_len, 0);
+	skip = (tail_only && total > A900A_PL_LOG_TAIL_LINES) ?
+		total - A900A_PL_LOG_TAIL_LINES : 0;
+	a900a_pl_log_walk(dev, buf, log_len, skip);
 	kvfree(buf);
+}
+
+static int a900a_pl_send_dynamic_nvram(struct t7xx_pci_dev *t7xx_dev,
+				       struct cldma_ctrl *ap_ctrl)
+{
+	struct t7xx_a900a_fw_ctx *ctx = t7xx_dev->a900a_fw;
+	struct device *dev = &t7xx_dev->pdev->dev;
+	u8 cap[A900A_PL_MODEM_CAP_LEN] = {};
+	__le32 img_size = 0;
+	unsigned int i;
+	int ret;
+
+	ctx->last_step = "pl_modem_cap";
+	ret = a900a_send_cmd_echo(ctx, ap_ctrl, A900A_PL_CMD_RECV_MODEM_CAP);
+	if (ret)
+		return ret;
+	ret = a900a_cldma_recv_buf(ap_ctrl, ctx, cap, sizeof(cap),
+				   A900A_FW_RX_TIMEOUT_MS);
+	if (ret)
+		return ret;
+
+	dev_info(dev, "a900a stage4: PL modem_cap pre_nvram=%u nvram_mode=%u\n",
+		 cap[4], cap[5]);
+	if (!cap[4])
+		return 0;
+
+	/*
+	 * preloader_cust enables pre-nvram=1, deferring ccci_md_post_init()
+	 * (MD bank4/HW remap, EMIMPU, sysram SMPU, and MD power-on) until all
+	 * five 0x71 PL_CMD_SEND_DYNAMIC_IMG slots finish. Passing size=0 triggers
+	 * zero-init completion without UFS NV.
+	 */
+	ctx->last_step = "pl_dynamic_nvram";
+	for (i = 0; i < A900A_PL_DYNAMIC_NVRAM_SLOTS; i++) {
+		ret = a900a_send_cmd_echo(ctx, ap_ctrl,
+					  A900A_PL_CMD_SEND_DYNAMIC_IMG);
+		if (ret)
+			return ret;
+		ret = a900a_cldma_send_buf(ctx, ap_ctrl, &img_size,
+					   sizeof(img_size));
+		if (ret)
+			return ret;
+		ret = a900a_pl_recv_status(ctx, ap_ctrl,
+					   A900A_PL_CMD_SEND_DYNAMIC_IMG);
+		if (ret)
+			return ret;
+	}
+
+	dev_info(dev, "a900a stage4: PL dynamic NVRAM acked (%u slots, zero-size)\n",
+		 A900A_PL_DYNAMIC_NVRAM_SLOTS);
+	a900a_pl_dump_dbg_log(t7xx_dev, ap_ctrl, true);
+	return 0;
 }
 
 static int a900a_pl_send_cdt_handover(struct t7xx_pci_dev *t7xx_dev,
@@ -1238,6 +1334,12 @@ int t7xx_a900a_boot_firmware(struct t7xx_modem *md, u32 *out_status)
 		goto err_stop_cldma;
 	}
 
+	ret = a900a_pl_send_dynamic_nvram(t7xx_dev, ap_ctrl);
+	if (ret) {
+		a900a_log_diag(t7xx_dev, ap_ctrl, ctx->last_step, ret);
+		goto err_stop_cldma;
+	}
+
 	ctx->last_step = "pl_boot_bundle";
 	ret = a900a_send_pl_image(t7xx_dev, ap_ctrl, A900A_FW_BOOT_BUNDLE,
 				  A900A_PL_CMD_SEND_BUNDLE_IMG, true, true,
@@ -1275,7 +1377,7 @@ int t7xx_a900a_boot_firmware(struct t7xx_modem *md, u32 *out_status)
 err_stop_cldma:
 	if (ret && ret != -ENOENT && ret != -ETIMEDOUT &&
 	    ctx->last_step && !strncmp(ctx->last_step, "pl_", 3))
-		a900a_pl_dump_dbg_log(t7xx_dev, ap_ctrl);
+		a900a_pl_dump_dbg_log(t7xx_dev, ap_ctrl, true);
 	t7xx_cldma_set_raw_rx(ap_ctrl, 0, NULL);
 	t7xx_cldma_stop(ap_ctrl);
 	/* Drop rings (and any still-queued TX skb) so a retry starts clean */
