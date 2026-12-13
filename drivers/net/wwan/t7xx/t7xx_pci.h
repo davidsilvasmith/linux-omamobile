@@ -24,6 +24,7 @@
 #include <linux/pci.h>
 #include <linux/spinlock.h>
 #include <linux/types.h>
+#include <linux/workqueue.h>
 
 #include "t7xx_reg.h"
 
@@ -102,6 +103,8 @@ struct t7xx_pci_dev {
 	atomic_t		rfs_rx_cnt[2];
 	u32			rfs_last_len[2];
 	u32			rfs_last_op[2];
+	atomic_t		rfs_tx_cnt[2];
+	u32			rfs_last_tx_op[2];
 	unsigned long		shared_wake_mask;
 	int			nvec_alloc;
 	const char		*irq_mode_used;
@@ -124,6 +127,7 @@ struct t7xx_pci_dev {
 	spinlock_t		md_pm_lock;		/* Protects PCI resource lock */
 	unsigned int		sleep_disable_count;
 	struct completion	sleep_lock_acquire;
+	struct delayed_work	ds_unlock_work;
 #ifdef CONFIG_WWAN_DEBUGFS
 	struct dentry		*debugfs_dir;
 #endif

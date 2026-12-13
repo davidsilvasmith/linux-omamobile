@@ -20,15 +20,20 @@
 #include <linux/bits.h>
 #include <linux/bitfield.h>
 #include <linux/device.h>
+#include <linux/fs.h>
 #include <linux/gfp.h>
 #include <linux/kernel.h>
 #include <linux/kthread.h>
 #include <linux/ktime.h>
 #include <linux/list.h>
+#include <linux/miscdevice.h>
 #include <linux/mutex.h>
 #include <linux/netdevice.h>
+#include <linux/poll.h>
 #include <linux/skbuff.h>
+#include <linux/slab.h>
 #include <linux/spinlock.h>
+#include <linux/uaccess.h>
 #include <linux/wait.h>
 #include <linux/wwan.h>
 
@@ -55,10 +60,194 @@
 #define T7XX_MAX_POSSIBLE_PORTS_NUM	\
 	(max(ARRAY_SIZE(t7xx_port_conf), ARRAY_SIZE(t7xx_early_port_conf)))
 
+static int t7xx_port_rfs_open(struct inode *inode, struct file *file)
+{
+	struct miscdevice *mdev = file->private_data;
+	struct t7xx_port *port = container_of(mdev, struct t7xx_port, rfs.miscdev);
+
+	if (!READ_ONCE(port->rfs.misc_registered))
+		return -ENODEV;
+
+	file->private_data = port;
+	atomic_inc(&port->usage_cnt);
+	return nonseekable_open(inode, file);
+}
+
+static int t7xx_port_rfs_release(struct inode *inode, struct file *file)
+{
+	struct t7xx_port *port = file->private_data;
+
+	if (port)
+		atomic_dec(&port->usage_cnt);
+
+	return 0;
+}
+
+static ssize_t t7xx_port_rfs_read(struct file *file, char __user *buf,
+				  size_t count, loff_t *ppos)
+{
+	struct t7xx_port *port = file->private_data;
+	struct sk_buff *skb;
+	int ret;
+
+	if (!port || !READ_ONCE(port->rfs.misc_registered))
+		return -ENODEV;
+
+	while (skb_queue_empty(&port->rx_skb_list)) {
+		if (!READ_ONCE(port->rfs.misc_registered))
+			return -ENODEV;
+
+		if (file->f_flags & O_NONBLOCK)
+			return -EAGAIN;
+
+		ret = wait_event_interruptible(port->rx_wq,
+					       !skb_queue_empty(&port->rx_skb_list) ||
+					       !READ_ONCE(port->rfs.misc_registered));
+		if (ret)
+			return ret;
+	}
+
+	skb = skb_dequeue(&port->rx_skb_list);
+	if (!skb)
+		return -EAGAIN;
+
+	if (count < skb->len) {
+		skb_queue_head(&port->rx_skb_list, skb);
+		return -EMSGSIZE;
+	}
+
+	ret = copy_to_user(buf, skb->data, skb->len) ? -EFAULT : (ssize_t)skb->len;
+	consume_skb(skb);
+	return ret;
+}
+
+static ssize_t t7xx_port_rfs_write(struct file *file, const char __user *buf,
+				   size_t count, loff_t *ppos)
+{
+	struct t7xx_port *port = file->private_data;
+	const struct t7xx_port_conf *port_conf;
+	struct t7xx_pci_dev *t7xx_dev;
+	unsigned int mtu, max_payload, idx;
+	struct sk_buff *skb;
+	u32 word0 = 0;
+	int ret;
+
+	if (!port || !READ_ONCE(port->rfs.misc_registered))
+		return -ENODEV;
+
+	port_conf = port->port_conf;
+	t7xx_dev = port->t7xx_dev;
+	mtu = t7xx_get_port_mtu(port);
+	max_payload = mtu > sizeof(struct ccci_header) ?
+		      mtu - sizeof(struct ccci_header) : 0;
+	if (!count || count > max_payload)
+		return -EMSGSIZE;
+
+	skb = t7xx_port_alloc_skb(count);
+	if (!skb)
+		return -ENOMEM;
+
+	if (copy_from_user(skb_put(skb, count), buf, count)) {
+		dev_kfree_skb(skb);
+		return -EFAULT;
+	}
+
+	if (skb->len >= sizeof(u32))
+		word0 = le32_to_cpu(*(__le32 *)skb->data);
+
+	idx = port_conf->path_id == CLDMA_ID_MD ? 0 : 1;
+	atomic_inc(&t7xx_dev->rfs_tx_cnt[idx]);
+	t7xx_dev->rfs_last_tx_op[idx] = word0;
+	if (atomic_read(&t7xx_dev->rfs_tx_cnt[idx]) <= 8)
+		dev_info(port->dev,
+			 "a900a_hs_trace rfs_tx port=%s tx_ch=0x%x len=%zu op=0x%08x cnt=%d head=%*ph\n",
+			 port_conf->name, port_conf->tx_ch, count, word0,
+			 atomic_read(&t7xx_dev->rfs_tx_cnt[idx]),
+			 min_t(int, skb->len, 48), skb->data);
+
+	ret = t7xx_port_send_skb(port, skb, 0, 0);
+	if (ret) {
+		dev_err_ratelimited(port->dev,
+				    "a900a_hs_trace rfs_tx err port=%s len=%zu ret=%d\n",
+				    port_conf->name, count, ret);
+		dev_kfree_skb(skb);
+		return ret;
+	}
+
+	return count;
+}
+
+static __poll_t t7xx_port_rfs_poll(struct file *file, poll_table *wait)
+{
+	struct t7xx_port *port = file->private_data;
+	__poll_t mask = 0;
+
+	if (!port)
+		return EPOLLERR;
+
+	poll_wait(file, &port->rx_wq, wait);
+	if (!READ_ONCE(port->rfs.misc_registered))
+		return EPOLLERR | EPOLLHUP;
+
+	if (!skb_queue_empty(&port->rx_skb_list))
+		mask |= EPOLLIN | EPOLLRDNORM;
+
+	mask |= EPOLLOUT | EPOLLWRNORM;
+	return mask;
+}
+
+static const struct file_operations t7xx_rfs_fops = {
+	.owner = THIS_MODULE,
+	.open = t7xx_port_rfs_open,
+	.release = t7xx_port_rfs_release,
+	.read = t7xx_port_rfs_read,
+	.write = t7xx_port_rfs_write,
+	.poll = t7xx_port_rfs_poll,
+	.llseek = noop_llseek,
+};
+
 static int t7xx_port_rfs_init(struct t7xx_port *port)
 {
+	const struct t7xx_port_conf *port_conf = port->port_conf;
+	int ret;
+
+	if (port->rfs.misc_registered)
+		return 0;
+
 	port->rx_length_th = RX_QUEUE_MAXLEN;
+	port->rfs.miscdev.minor = MISC_DYNAMIC_MINOR;
+	port->rfs.miscdev.name = kasprintf(GFP_KERNEL, "t7xx_%s", port_conf->name);
+	if (!port->rfs.miscdev.name)
+		return -ENOMEM;
+
+	port->rfs.miscdev.fops = &t7xx_rfs_fops;
+	port->rfs.miscdev.mode = 0600;
+	ret = misc_register(&port->rfs.miscdev);
+	if (ret) {
+		dev_err(port->dev, "Failed to register %s miscdev: %d\n",
+			port->rfs.miscdev.name, ret);
+		kfree(port->rfs.miscdev.name);
+		port->rfs.miscdev.name = NULL;
+		return ret;
+	}
+
+	WRITE_ONCE(port->rfs.misc_registered, true);
+	dev_info(port->dev, "a900a_hs_trace rfs_init dev=/dev/%s rx_ch=0x%x tx_ch=0x%x\n",
+		 port->rfs.miscdev.name, port_conf->rx_ch, port_conf->tx_ch);
 	return 0;
+}
+
+static void t7xx_port_rfs_uninit(struct t7xx_port *port)
+{
+	if (!port->rfs.misc_registered)
+		return;
+
+	WRITE_ONCE(port->rfs.misc_registered, false);
+	wake_up_interruptible_all(&port->rx_wq);
+	misc_deregister(&port->rfs.miscdev);
+	skb_queue_purge(&port->rx_skb_list);
+	kfree(port->rfs.miscdev.name);
+	port->rfs.miscdev.name = NULL;
 }
 
 static int t7xx_port_rfs_recv_skb(struct t7xx_port *port, struct sk_buff *skb)
@@ -85,7 +274,20 @@ static int t7xx_port_rfs_recv_skb(struct t7xx_port *port, struct sk_buff *skb)
 				     "a900a_hs_trace rfs_rx port=%s rx_ch=0x%x len=%u op=0x%08x cnt=%d\n",
 				     port_conf->name, port_conf->rx_ch, skb->len, word0,
 				     atomic_read(&t7xx_dev->rfs_rx_cnt[idx]));
-	dev_kfree_skb_any(skb);
+
+	if (!READ_ONCE(port->rfs.misc_registered) ||
+	    skb_queue_len(&port->rx_skb_list) >= port->rx_length_th) {
+		dev_warn_ratelimited(port->dev,
+				     "Drop %s RFS packet len=%u (reg=%d qlen=%u)\n",
+				     port_conf->name, skb->len,
+				     READ_ONCE(port->rfs.misc_registered),
+				     skb_queue_len(&port->rx_skb_list));
+		dev_kfree_skb_any(skb);
+		return 0;
+	}
+
+	skb_queue_tail(&port->rx_skb_list, skb);
+	wake_up_interruptible(&port->rx_wq);
 	return 0;
 }
 
@@ -107,6 +309,7 @@ static int t7xx_port_rfs_disable_chl(struct t7xx_port *port)
 
 static struct port_ops t7xx_rfs_port_ops = {
 	.init = t7xx_port_rfs_init,
+	.uninit = t7xx_port_rfs_uninit,
 	.recv_skb = t7xx_port_rfs_recv_skb,
 	.enable_chl = t7xx_port_rfs_enable_chl,
 	.disable_chl = t7xx_port_rfs_disable_chl,
@@ -180,7 +383,6 @@ static const struct t7xx_port_conf t7xx_port_conf[] = {
 		.ops = &wwan_sub_port_ops,
 		.name = "mipc",
 		.port_type = WWAN_PORT_MIPC,
-		.debug = true,
 	}, {
 		.tx_ch = PORT_CH_MD_RFS_TX,
 		.rx_ch = PORT_CH_MD_RFS_RX,
