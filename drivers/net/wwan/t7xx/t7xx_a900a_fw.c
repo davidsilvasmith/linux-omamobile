@@ -18,6 +18,7 @@
 #include <linux/jiffies.h>
 #include <linux/minmax.h>
 #include <linux/netdevice.h>
+#include <linux/overflow.h>
 #include <linux/sizes.h>
 #include <linux/skbuff.h>
 #include <linux/slab.h>
@@ -53,7 +54,16 @@
 #define A900A_BROM_CMD_SET_WDT		0xc4
 
 #define A900A_PL_CMD_SEND_BUNDLE_IMG	0x72
+#define A900A_PL_CMD_RECV_BOOT_INFO	0x73
+#define A900A_PL_CMD_SEND_DEVCFG	0x74
+#define A900A_PL_CMD_SEND_MODEM_BIN	0x76
 #define A900A_PL_CMD_SEND_AUTH_BUNDLE	0x78
+#define A900A_PL_CMD_RECV_DEVINFO	0x7a
+
+#define A900A_PL_DEVCFG_WORDS		8U
+#define A900A_PL_DEVINFO_LEN		36U
+#define A900A_PL_MODEM_HDR_LEN		2048U
+#define A900A_PL_MODEM_MAX_SEGS		11U
 
 #define A900A_FLB_MSG_LOAD_BIN_HEADER	0xc000U
 #define A900A_FLB_MSG_ACK_BIN_HEADER	0xc001U
@@ -103,6 +113,28 @@ struct a900a_flb_status_rsp {
 			__le32 reserved[3];
 		} __packed pubk;
 	} u;
+} __packed;
+
+struct a900a_pl_devcfg {
+	__le32 size;
+	__le32 words[A900A_PL_DEVCFG_WORDS];
+} __packed;
+
+struct a900a_pl_modem_hdr_rsp {
+	__le32 status;
+	__le32 main_len;
+	__le32 reserved;
+} __packed;
+
+struct a900a_pl_modem_seg {
+	__le32 off;
+	__le32 len;
+} __packed;
+
+struct a900a_pl_modem_seg_rsp {
+	__le32 status;
+	__le32 seg_cnt;
+	struct a900a_pl_modem_seg segs[A900A_PL_MODEM_MAX_SEGS];
 } __packed;
 
 static const char * const a900a_fw_state_names[] = {
@@ -644,6 +676,30 @@ out_release:
 	return ret;
 }
 
+static int a900a_pl_recv_status(struct t7xx_a900a_fw_ctx *ctx,
+				struct cldma_ctrl *ap_ctrl, u8 cmd)
+{
+	struct device *dev = &ap_ctrl->t7xx_dev->pdev->dev;
+	__le32 pl_rsp = 0;
+	u32 pl_status;
+	int ret;
+
+	ret = a900a_cldma_recv_buf(ap_ctrl, ctx, &pl_rsp, sizeof(pl_rsp),
+				   A900A_FW_RX_TIMEOUT_MS);
+	if (ret)
+		return ret;
+
+	pl_status = le32_to_cpu(pl_rsp);
+	if (pl_status) {
+		dev_err(dev,
+			"a900a stage4: PL status error step=%s cmd=0x%02x status=0x%08x\n",
+			ctx->last_step ? ctx->last_step : "none", cmd, pl_status);
+		return -EIO;
+	}
+
+	return 0;
+}
+
 static int a900a_send_pl_image(struct t7xx_pci_dev *t7xx_dev,
 			       struct cldma_ctrl *ap_ctrl,
 			       const char *fw_name, u8 pl_cmd,
@@ -652,8 +708,6 @@ static int a900a_send_pl_image(struct t7xx_pci_dev *t7xx_dev,
 	struct t7xx_a900a_fw_ctx *ctx = t7xx_dev->a900a_fw;
 	struct device *dev = &t7xx_dev->pdev->dev;
 	const struct firmware *fw = NULL;
-	__le32 pl_rsp = 0;
-	u32 pl_status;
 	int ret;
 
 	ret = firmware_request_nowarn(&fw, fw_name, dev);
@@ -678,21 +732,9 @@ static int a900a_send_pl_image(struct t7xx_pci_dev *t7xx_dev,
 		goto out_release;
 
 	if (check_pl_status) {
-		ret = a900a_cldma_recv_buf(ap_ctrl, ctx, &pl_rsp,
-					   sizeof(pl_rsp),
-					   A900A_FW_RX_TIMEOUT_MS);
+		ret = a900a_pl_recv_status(ctx, ap_ctrl, pl_cmd);
 		if (ret)
 			goto out_release;
-
-		pl_status = le32_to_cpu(pl_rsp);
-		if (pl_status) {
-			dev_err(dev,
-				"a900a stage4: PL status error step=%s cmd=0x%02x status=0x%08x\n",
-				ctx->last_step ? ctx->last_step : "none",
-				pl_cmd, pl_status);
-			ret = -EIO;
-			goto out_release;
-		}
 	}
 
 	if (sent)
@@ -700,6 +742,172 @@ static int a900a_send_pl_image(struct t7xx_pci_dev *t7xx_dev,
 
 	dev_info(dev, "a900a stage4: sent %s (%zu bytes, cmd=0x%02x)\n",
 		 fw_name, fw->size, pl_cmd);
+
+out_release:
+	release_firmware(fw);
+	return ret;
+}
+
+static int a900a_pl_init_session(struct t7xx_pci_dev *t7xx_dev,
+				 struct cldma_ctrl *ap_ctrl)
+{
+	struct t7xx_a900a_fw_ctx *ctx = t7xx_dev->a900a_fw;
+	struct device *dev = &t7xx_dev->pdev->dev;
+	__le32 devinfo[A900A_PL_DEVINFO_LEN / 4];
+	struct a900a_pl_devcfg devcfg;
+	u8 boot_info = 0;
+	int ret;
+
+	ctx->last_step = "pl_send_devcfg";
+	memset(&devcfg, 0, sizeof(devcfg));
+	devcfg.size = cpu_to_le32(sizeof(devcfg));
+	ret = a900a_send_cmd_echo(ctx, ap_ctrl, A900A_PL_CMD_SEND_DEVCFG);
+	if (ret)
+		return ret;
+	ret = a900a_cldma_send_buf(ctx, ap_ctrl, &devcfg, sizeof(devcfg));
+	if (ret)
+		return ret;
+	ret = a900a_pl_recv_status(ctx, ap_ctrl, A900A_PL_CMD_SEND_DEVCFG);
+	if (ret)
+		return ret;
+
+	ctx->last_step = "pl_recv_boot_info";
+	ret = a900a_send_cmd_echo(ctx, ap_ctrl, A900A_PL_CMD_RECV_BOOT_INFO);
+	if (ret)
+		return ret;
+	ret = a900a_cldma_recv_buf(ap_ctrl, ctx, &boot_info, sizeof(boot_info),
+				   A900A_FW_RX_TIMEOUT_MS);
+	if (ret)
+		return ret;
+	dev_info(dev, "a900a stage4: PL boot_info=0x%02x\n", boot_info);
+
+	ctx->last_step = "pl_recv_devinfo";
+	ret = a900a_send_cmd_echo(ctx, ap_ctrl, A900A_PL_CMD_RECV_DEVINFO);
+	if (ret)
+		return ret;
+	ret = a900a_cldma_recv_buf(ap_ctrl, ctx, devinfo, sizeof(devinfo),
+				   A900A_FW_RX_TIMEOUT_MS);
+	if (ret)
+		return ret;
+
+	dev_info(dev, "a900a stage4: PL init session complete (devinfo0=0x%08x)\n",
+		 le32_to_cpu(devinfo[0]));
+	return 0;
+}
+
+static int a900a_send_modem_bundle(struct t7xx_pci_dev *t7xx_dev,
+				   struct cldma_ctrl *ap_ctrl,
+				   const char *fw_name, bool *sent)
+{
+	struct t7xx_a900a_fw_ctx *ctx = t7xx_dev->a900a_fw;
+	struct device *dev = &t7xx_dev->pdev->dev;
+	struct a900a_pl_modem_hdr_rsp hdr_rsp;
+	struct a900a_pl_modem_seg_rsp seg_rsp;
+	const struct firmware *fw = NULL;
+	u32 status, main_len, seg_cnt, i;
+	int ret;
+
+	ret = firmware_request_nowarn(&fw, fw_name, dev);
+	if (ret) {
+		dev_info(dev, "a900a stage4: firmware %s unavailable (%d)\n",
+			 fw_name, ret);
+		ctx->state = A900A_FW_NO_FIRMWARE;
+		return ret;
+	}
+
+	if (fw->size <= A900A_PL_MODEM_HDR_LEN) {
+		ret = -EINVAL;
+		goto out_release;
+	}
+
+	ret = a900a_send_cmd_echo(ctx, ap_ctrl, A900A_PL_CMD_SEND_MODEM_BIN);
+	if (ret)
+		goto out_release;
+
+	ret = a900a_cldma_send_buf(ctx, ap_ctrl, fw->data,
+				   A900A_PL_MODEM_HDR_LEN);
+	if (ret)
+		goto out_release;
+
+	memset(&hdr_rsp, 0, sizeof(hdr_rsp));
+	ret = a900a_cldma_recv_buf(ap_ctrl, ctx, &hdr_rsp, sizeof(hdr_rsp),
+				   A900A_FW_RX_TIMEOUT_MS);
+	if (ret)
+		goto out_release;
+
+	status = le32_to_cpu(hdr_rsp.status);
+	main_len = le32_to_cpu(hdr_rsp.main_len);
+	if (status) {
+		dev_err(dev, "a900a stage4: modem hdr error status=0x%08x\n",
+			status);
+		ret = -EIO;
+		goto out_release;
+	}
+	if (main_len <= A900A_PL_MODEM_HDR_LEN || main_len > fw->size) {
+		dev_err(dev, "a900a stage4: invalid modem main_len=%u (size=%zu)\n",
+			main_len, fw->size);
+		ret = -EPROTO;
+		goto out_release;
+	}
+
+	ret = a900a_cldma_send_buf(ctx, ap_ctrl,
+				   fw->data + A900A_PL_MODEM_HDR_LEN,
+				   main_len - A900A_PL_MODEM_HDR_LEN);
+	if (ret)
+		goto out_release;
+
+	memset(&seg_rsp, 0, sizeof(seg_rsp));
+	ret = a900a_cldma_recv_buf(ap_ctrl, ctx, &seg_rsp, sizeof(seg_rsp),
+				   A900A_FW_RX_TIMEOUT_MS);
+	if (ret)
+		goto out_release;
+
+	status = le32_to_cpu(seg_rsp.status);
+	seg_cnt = le32_to_cpu(seg_rsp.seg_cnt);
+	if (status) {
+		dev_err(dev, "a900a stage4: modem seg hdr error status=0x%08x\n",
+			status);
+		ret = -EIO;
+		goto out_release;
+	}
+	if (seg_cnt > A900A_PL_MODEM_MAX_SEGS) {
+		dev_err(dev, "a900a stage4: invalid modem seg_cnt=%u\n",
+			seg_cnt);
+		ret = -EPROTO;
+		goto out_release;
+	}
+
+	for (i = 0; i < seg_cnt; i++) {
+		u32 seg_off = le32_to_cpu(seg_rsp.segs[i].off);
+		u32 seg_len = le32_to_cpu(seg_rsp.segs[i].len);
+		u32 total_off;
+
+		if (!seg_len)
+			continue;
+		if (check_add_overflow(main_len, seg_off, &total_off) ||
+		    (size_t)total_off + seg_len > fw->size ||
+		    (size_t)total_off + seg_len < total_off) {
+			dev_err(dev,
+				"a900a stage4: invalid modem seg[%u] off=%u len=%u size=%zu\n",
+				i, seg_off, seg_len, fw->size);
+			ret = -EPROTO;
+			goto out_release;
+		}
+		ret = a900a_cldma_send_buf(ctx, ap_ctrl, fw->data + total_off,
+					   seg_len);
+		if (ret)
+			goto out_release;
+	}
+
+	ret = a900a_pl_recv_status(ctx, ap_ctrl, A900A_PL_CMD_SEND_MODEM_BIN);
+	if (ret)
+		goto out_release;
+
+	if (sent)
+		*sent = true;
+
+	dev_info(dev, "a900a stage4: sent %s (main=%u segs=%u cmd=0x%02x)\n",
+		 fw_name, main_len, seg_cnt, A900A_PL_CMD_SEND_MODEM_BIN);
 
 out_release:
 	release_firmware(fw);
@@ -823,6 +1031,12 @@ int t7xx_a900a_boot_firmware(struct t7xx_modem *md, u32 *out_status)
 		goto err_stop_cldma;
 	}
 
+	ret = a900a_pl_init_session(t7xx_dev, ap_ctrl);
+	if (ret) {
+		a900a_log_diag(t7xx_dev, ap_ctrl, ctx->last_step, ret);
+		goto err_stop_cldma;
+	}
+
 	ctx->last_step = "pl_boot_bundle";
 	ret = a900a_send_pl_image(t7xx_dev, ap_ctrl, A900A_FW_BOOT_BUNDLE,
 				  A900A_PL_CMD_SEND_BUNDLE_IMG, true, true,
@@ -844,9 +1058,8 @@ int t7xx_a900a_boot_firmware(struct t7xx_modem *md, u32 *out_status)
 	}
 
 	ctx->last_step = "pl_modem_bundle";
-	ret = a900a_send_pl_image(t7xx_dev, ap_ctrl, A900A_FW_MODEM_BUNDLE,
-				  A900A_PL_CMD_SEND_BUNDLE_IMG, true, true,
-				  &ctx->modem_sent);
+	ret = a900a_send_modem_bundle(t7xx_dev, ap_ctrl, A900A_FW_MODEM_BUNDLE,
+				      &ctx->modem_sent);
 	if (ret) {
 		if (ret != -ENOENT)
 			a900a_log_diag(t7xx_dev, ap_ctrl, ctx->last_step, ret);
