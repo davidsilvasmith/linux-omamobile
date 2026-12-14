@@ -109,14 +109,16 @@ MODULE_PARM_DESC(follow_source,
 #define GUARD_PERIOD_MS			30000
 #define GUARD_RETRY_MS			2000	/* while there is no reading */
 #define GUARD_HYST_DECIC		20	/* 2.0 C into a band before relaxing */
-#define GUARD_NBANDS			6
-#define GUARD_NTIERS			5
+#define GUARD_MAX_BANDS			7
+#define GUARD_MAX_TIERS			7
 
 /**
  * struct max77779_guard_table - a board's step-charging policy
  * @machine: the board's compatible string
  * @design_uah: the capacity the percentages below refer to
  * @cc_max_ua: the most the guard asks the charger for
+ * @nbands: number of temperature bands in @temp_decic and @cc_pct
+ * @ntiers: number of voltage tiers in @cv_uv and @cc_pct
  * @temp_decic: band i is [temp_decic[i], temp_decic[i + 1]), in 0.1 C
  * @cv_uv: tier j charges up to cv_uv[j]
  * @cc_pct: charge current per band and tier, in percent of @design_uah;
@@ -126,9 +128,11 @@ struct max77779_guard_table {
 	const char *machine;
 	u32 design_uah;
 	u32 cc_max_ua;
-	int temp_decic[GUARD_NBANDS + 1];
-	u32 cv_uv[GUARD_NTIERS];
-	u8 cc_pct[GUARD_NBANDS][GUARD_NTIERS];
+	u8 nbands;
+	u8 ntiers;
+	int temp_decic[GUARD_MAX_BANDS + 1];
+	u32 cv_uv[GUARD_MAX_TIERS];
+	u8 cc_pct[GUARD_MAX_BANDS][GUARD_MAX_TIERS];
 };
 
 static const struct max77779_guard_table max77779_guard_tables[] = {
@@ -151,6 +155,8 @@ static const struct max77779_guard_table max77779_guard_tables[] = {
 		.machine = "google,zumapro-stallion",
 		.design_uah = 5000000,
 		.cc_max_ua = 2000000,
+		.nbands = 6,
+		.ntiers = 5,
 		.temp_decic = { 0, 100, 200, 440, 460, 480, 550 },
 		.cv_uv = { 4200000, 4300000, 4350000, 4400000, 4500000 },
 		.cc_pct = {
@@ -160,6 +166,40 @@ static const struct max77779_guard_table max77779_guard_tables[] = {
 			{ 120, 120, 120,  50,  50 },	/* 44-46 C */
 			{  50,  50,   0,   0,   0 },	/* 46-48 C */
 			{  30,   0,   0,   0,   0 },	/* 48-55 C */
+		},
+	},
+	{
+		/*
+		 * Pixel 11 Pro XL (kodiak), from stock's device tree
+		 * (factory build CP4A.261105.040.D1, dtbo entries 37 and 48,
+		 * board_id 0x80406: google,battery chg-temp-limits,
+		 * chg-cv-limits, chg-cc-limits, chg-battery-capacity).
+		 * Stock's top tier is 4.53 V before AAFV cycle-aging offsets;
+		 * cap at MAX77779_FV_MAX_UV (4.50 V) and cap charge current at
+		 * 2 A until thermal mitigation is wired.
+		 *
+		 * 46-48 C is only 2 C wide, so the hysteresis keeps a cooling
+		 * battery at 48-55 C settings until below 44 C (2 C inside
+		 * 42-46 C), on the safe side.
+		 */
+		.machine = "google,malibu-kodiak",
+		.design_uah = 5000000,
+		.cc_max_ua = 2000000,
+		.nbands = 7,
+		.ntiers = 7,
+		.temp_decic = { 0, 100, 200, 300, 420, 460, 480, 550 },
+		.cv_uv = {
+			4100000, 4200000, 4250000, 4300000, 4350000, 4400000,
+			MAX77779_FV_MAX_UV,
+		},
+		.cc_pct = {
+			{  50,  50,  50,  50,  30,  30,   0 },	/*  0-10 C */
+			{  70,  70,  70,  70,  30,  30,  30 },	/* 10-20 C */
+			{ 180, 150, 150, 150, 150,  50,  50 },	/* 20-30 C */
+			{ 180, 150, 150, 150, 150,  50,  50 },	/* 30-42 C */
+			{ 150, 150, 150, 150, 150,  50,  50 },	/* 42-46 C */
+			{  50,  50,  50,  50,   0,   0,   0 },	/* 46-48 C */
+			{  30,  30,   0,   0,   0,   0,   0 },	/* 48-55 C */
 		},
 	},
 };
@@ -708,9 +748,9 @@ static int guard_classify(const struct max77779_guard_table *tbl, int decic)
 {
 	int i;
 
-	if (decic < tbl->temp_decic[0] || decic >= tbl->temp_decic[GUARD_NBANDS])
+	if (decic < tbl->temp_decic[0] || decic >= tbl->temp_decic[tbl->nbands])
 		return -1;
-	for (i = 0; i < GUARD_NBANDS - 1; i++)
+	for (i = 0; i < tbl->nbands - 1; i++)
 		if (decic < tbl->temp_decic[i + 1])
 			break;
 	return i;
@@ -747,7 +787,7 @@ static int guard_top_tier(const struct max77779_guard_table *tbl, int band)
 {
 	int t;
 
-	for (t = GUARD_NTIERS - 1; t > 0; t--)
+	for (t = tbl->ntiers - 1; t > 0; t--)
 		if (tbl->cc_pct[band][t])
 			break;
 	return t;
