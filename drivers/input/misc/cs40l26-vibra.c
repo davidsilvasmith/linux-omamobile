@@ -64,10 +64,13 @@
 #define CS40L26_CCM_CORE_KILL		0x00000080
 #define CS40L26_CCM_CORE_RESET		0x00000281
 
-/* ROM firmware locations, revisions A1, B0 and B1 */
+/* ROM firmware locations: revisions A1, B0 and B1 vs B2 */
 #define CS40L26_ROM_PM_CUR_STATE	0x2800370
 #define CS40L26_ROM_HALO_STATE		0x2800fa8
 #define CS40L26_ROM_EVENT_MAP		0x2806fc4
+#define CS40L26_B2_ROM_PM_CUR_STATE	0x2801f98
+#define CS40L26_B2_ROM_HALO_STATE	0x2806af8
+#define CS40L26_B2_ROM_EVENT_MAP	0x2806fb0
 
 /* IDs */
 #define CS40L26_DEVID_MASK		GENMASK(23, 0)
@@ -77,6 +80,7 @@
 #define CS40L26_REVID_A1		0xa1
 #define CS40L26_REVID_B0		0xb0
 #define CS40L26_REVID_B1		0xb1
+#define CS40L26_REVID_B2		0xb2
 
 /* Bits and values */
 #define CS40L26_GLOBAL_EN		BIT(0)
@@ -128,8 +132,10 @@
 #define CS40L26_HALO_STATE_RUN		2
 
 /* Timing */
-#define CS40L26_RESET_PULSE_US		1500
-#define CS40L26_CP_READY_US		6000
+#define CS40L26_RESET_PULSE_US		2000
+#define CS40L26_CP_READY_US		10000
+#define CS40L26_DEVID_RETRY_US		5000
+#define CS40L26_DEVID_TRIES		5
 #define CS40L26_BST_SETTLE_US		10000
 #define CS40L26_POLL_US			1000
 #define CS40L26_MBOX_TRIES		10
@@ -324,6 +330,13 @@ static int cs40l26_wait_dsp_state(struct cs40l26 *cs40l26, u32 reg,
 static int cs40l26_rom_prepare(struct cs40l26 *cs40l26)
 {
 	struct regmap *regmap = cs40l26->regmap;
+	bool is_b2 = cs40l26->revid == CS40L26_REVID_B2;
+	u32 pm_cur_state = is_b2 ? CS40L26_B2_ROM_PM_CUR_STATE :
+				   CS40L26_ROM_PM_CUR_STATE;
+	u32 halo_state = is_b2 ? CS40L26_B2_ROM_HALO_STATE :
+				 CS40L26_ROM_HALO_STATE;
+	u32 event_map = is_b2 ? CS40L26_B2_ROM_EVENT_MAP :
+				CS40L26_ROM_EVENT_MAP;
 	unsigned int val;
 	int ret, i;
 
@@ -335,7 +348,7 @@ static int cs40l26_rom_prepare(struct cs40l26 *cs40l26)
 
 	/* No ROM effect on the GPI press/release events */
 	for (i = 0; i < 2; i++) {
-		ret = regmap_write(regmap, CS40L26_ROM_EVENT_MAP + i * sizeof(u32),
+		ret = regmap_write(regmap, event_map + i * sizeof(u32),
 				   CS40L26_EVENT_MAP_GPI_DISABLE);
 		if (ret)
 			return ret;
@@ -351,7 +364,7 @@ static int cs40l26_rom_prepare(struct cs40l26 *cs40l26)
 	if (ret)
 		return ret;
 
-	ret = regmap_read(regmap, CS40L26_ROM_HALO_STATE, &val);
+	ret = regmap_read(regmap, halo_state, &val);
 	if (ret)
 		return ret;
 	if (val != CS40L26_HALO_STATE_RUN) {
@@ -360,7 +373,7 @@ static int cs40l26_rom_prepare(struct cs40l26 *cs40l26)
 	}
 
 	/* Only kill the core once the ROM firmware is idle */
-	ret = cs40l26_wait_dsp_state(cs40l26, CS40L26_ROM_PM_CUR_STATE,
+	ret = cs40l26_wait_dsp_state(cs40l26, pm_cur_state,
 				     CS40L26_DSP_STATE_STANDBY,
 				     CS40L26_DSP_STATE_SHUTDOWN);
 	if (ret)
@@ -767,9 +780,15 @@ static void cs40l26_teardown(void *data)
 
 static int cs40l26_get_model(struct cs40l26 *cs40l26)
 {
-	int ret;
+	int ret, attempt;
 
-	ret = regmap_read(cs40l26->regmap, CS40L26_DEVID, &cs40l26->devid);
+	for (attempt = 0; attempt < CS40L26_DEVID_TRIES; attempt++) {
+		ret = regmap_read(cs40l26->regmap, CS40L26_DEVID, &cs40l26->devid);
+		if (ret != -EAGAIN)
+			break;
+		/* Retry transient I2C arbitration loss after reset release. */
+		usleep_range(CS40L26_DEVID_RETRY_US, CS40L26_DEVID_RETRY_US + 1000);
+	}
 	if (ret)
 		return dev_err_probe(cs40l26->dev, ret, "No answer at %#x\n",
 				     to_i2c_client(cs40l26->dev)->addr);
@@ -789,11 +808,12 @@ static int cs40l26_get_model(struct cs40l26 *cs40l26)
 				     "Unsupported device %#x\n", cs40l26->devid);
 	}
 
-	/* The ROM addresses above are those of revisions A1, B0 and B1 */
+	/* The ROM addresses above are those of revisions A1, B0, B1 and B2 */
 	switch (cs40l26->revid) {
 	case CS40L26_REVID_A1:
 	case CS40L26_REVID_B0:
 	case CS40L26_REVID_B1:
+	case CS40L26_REVID_B2:
 		break;
 	default:
 		return dev_err_probe(cs40l26->dev, -ENODEV,
