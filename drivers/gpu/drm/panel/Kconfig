@@ -237,6 +237,20 @@ config DRM_PANEL_GOOGLE_TG4C
 	  running, switches it between 60 and 120 Hz, puts it to sleep and
 	  exposes its brightness as a backlight.
 
+config DRM_PANEL_GS_PKCGDA
+	tristate "Google Pixel 11 CGYDA/PKKDA DSI AMOLED panel"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_HELPER
+	select DRM_DISPLAY_DSC_HELPER
+	help
+	  Say Y or M here if you want to enable support for the shared
+	  Google Pixel 11 command-mode AMOLED DSI panels: google,gs-cgyda
+	  (1280x2856, Pixel 11 Pro / grizzly) and google,gs-pkkda
+	  (1344x2992, Pixel 11 Pro XL / kodiak) with 30/60/120 Hz refresh
+	  rates and DSC 1.2 compression.
+
 config DRM_PANEL_LVDS
 	tristate "Generic LVDS panel driver"
 	depends on OF
