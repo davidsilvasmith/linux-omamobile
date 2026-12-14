@@ -80,6 +80,8 @@ EXPORT_SYMBOL_GPL(aoc_release_from_reset);
 
 void request_aoc_on(struct aoc_prvdata *p, bool status)
 {
+	if (!p->aoc_req_virt)
+		return;
 	iowrite32(!!status, p->aoc_req_virt);
 }
 EXPORT_SYMBOL_GPL(request_aoc_on);
@@ -87,6 +89,9 @@ EXPORT_SYMBOL_GPL(request_aoc_on);
 int wait_for_aoc_status(struct aoc_prvdata *p, bool status)
 {
 	unsigned long aoc_req_timeout;
+
+	if (!p->aoc_req_virt)
+		return 0;
 
 	aoc_req_timeout = jiffies + (2 * HZ);
 	while (time_before(jiffies, aoc_req_timeout)) {
@@ -242,9 +247,13 @@ EXPORT_SYMBOL_GPL(aoc_configure_hardware);
 
 void trigger_aoc_ramdump(struct aoc_prvdata *prvdata)
 {
-	struct mbox_chan *channel = prvdata->mbox_channels[15].channel;
+	struct mbox_chan *channel;
 	static const uint32_t command[] = { 0, 0, 0, 0, 0x0deada0c, 0, 0, 0 };
 
+	if (prvdata->aoc_mbox_channels <= 15 || !prvdata->mbox_channels[15].channel)
+		return;
+
+	channel = prvdata->mbox_channels[15].channel;
 	dev_notice(prvdata->dev, "Attempting to force AoC coredump\n");
 
 	mbox_send_message(channel, (void *)&command);
@@ -274,8 +283,16 @@ int configure_watchdog_interrupt(struct platform_device *pdev, struct aoc_prvdat
 	int ret = 0;
 	struct device *dev = &pdev->dev;
 
-	prvdata->watchdog_irq = platform_get_irq_byname(pdev, "watchdog");
+	if (prvdata->soc->optional_watchdog)
+		prvdata->watchdog_irq = platform_get_irq_byname_optional(pdev, "watchdog");
+	else
+		prvdata->watchdog_irq = platform_get_irq_byname(pdev, "watchdog");
 	if (prvdata->watchdog_irq < 0) {
+		if (prvdata->soc->optional_watchdog &&
+		    (prvdata->watchdog_irq == -ENXIO || prvdata->watchdog_irq == -EINVAL)) {
+			prvdata->watchdog_irq = 0;
+			return 0;
+		}
 		dev_err(dev, "failed to find watchdog irq\n");
 		return -EIO;
 	}
@@ -354,14 +371,16 @@ void configure_crash_interrupts(struct aoc_prvdata *prvdata, bool enable)
 		 * When loading aoc firmware in first time
 		 * Enable only irq of watchdog for balance irq state
 		 */
-		enable_irq(prvdata->watchdog_irq);
+		if (prvdata->watchdog_irq > 0)
+			enable_irq(prvdata->watchdog_irq);
 		prvdata->first_fw_load = false;
 	} else if (enable) {
 		if (prvdata->iommu_nonsecure_irq > 0)
 			enable_irq(prvdata->iommu_nonsecure_irq);
 		if (prvdata->iommu_secure_irq > 0)
 			enable_irq(prvdata->iommu_secure_irq);
-		enable_irq(prvdata->watchdog_irq);
+		if (prvdata->watchdog_irq > 0)
+			enable_irq(prvdata->watchdog_irq);
 	} else {
 		if (prvdata->iommu_nonsecure_irq > 0)
 			disable_irq_nosync(prvdata->iommu_nonsecure_irq);
@@ -370,7 +389,8 @@ void configure_crash_interrupts(struct aoc_prvdata *prvdata, bool enable)
 		/* Need to disable it to let APM handle it once we
 		 * retrigger it in aoc_watchdog_restart.
 		 */
-		disable_irq_nosync(prvdata->watchdog_irq);
+		if (prvdata->watchdog_irq > 0)
+			disable_irq_nosync(prvdata->watchdog_irq);
 	}
 }
 EXPORT_SYMBOL_GPL(configure_crash_interrupts);

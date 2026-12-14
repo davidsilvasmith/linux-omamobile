@@ -103,6 +103,11 @@ struct aoc_soc_data {
 	bool merge_subrevision_into_type;
 	bool force_vnom_default;
 	bool zero_heaps;
+	bool optional_mboxes;
+	bool optional_watchdog;
+	bool optional_chipid;
+	bool skip_interface_check;
+	bool malibu_interface_check;
 	u32 chipid_main_reg;
 	u32 chipid_main_shift;
 	u32 pcu_base;
@@ -117,6 +122,7 @@ struct aoc_prvdata {
 	bool firmware_submitted;
 	void *auth_header_virt;
 	dma_addr_t auth_header_dma;
+	size_t auth_header_size;
 	struct clk_bulk_data *dvfs_clks;
 	int num_dvfs_clks;
 	struct mbox_slot *mbox_channels;

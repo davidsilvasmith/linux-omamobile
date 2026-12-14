@@ -20,6 +20,7 @@
 #include "aoc.h"
 #include "aoc_firmware.h"
 #include "aoc-interface.h"
+#include "aoc-interface-malibu.h"
 
 struct aoc_auth_header {
 	u8 signature[512];
@@ -97,10 +98,7 @@ struct aoc_image_config {
 
 static u32 aoc_img_header_size(const struct firmware *fw)
 {
-	if(_aoc_fw_is_signed(fw))
-		return AOC_AUTH_HEADER_SIZE;
-
-	return 0UL;
+	return _aoc_fw_header_size(fw);
 }
 
 static bool region_is_in_firmware(size_t start, size_t length,
@@ -162,7 +160,12 @@ bool _aoc_fw_is_release(const struct firmware *fw)
 
 u32 _aoc_fw_get_header_version(const struct firmware *fw)
 {
-	const struct aoc_auth_header *header = (const struct aoc_auth_header *)(fw->data);
+	const struct aoc_auth_header *header;
+
+	if (!fw || !fw->data || fw->size < sizeof(*header))
+		return 0;
+
+	header = (const struct aoc_auth_header *)(fw->data);
 	if ((le32_to_cpu(header->header_v1.generation) == 1) &&
 			le32_to_cpu(header->header_v1.magic) == AOC_AUTH_HEADER_MAGIC_VALUE) {
 		return 1;
@@ -176,9 +179,40 @@ u32 _aoc_fw_get_header_version(const struct firmware *fw)
 	return 0;
 }
 
+static u32 aoc_fw_pq_header_gen(const struct firmware *fw)
+{
+	if (!fw || !fw->data || fw->size < sizeof(__le32))
+		return 0;
+
+	return le32_to_cpu(*(const __le32 *)fw->data);
+}
+
+u32 _aoc_fw_header_size(const struct firmware *fw)
+{
+	u32 pq_gen;
+
+	if (_aoc_fw_get_header_version(fw) != 0)
+		return AOC_AUTH_HEADER_SIZE;
+
+	pq_gen = aoc_fw_pq_header_gen(fw);
+	if (pq_gen == 1 && fw->size >= AOC_AUTH_HEADER_SIZE)
+		return AOC_AUTH_HEADER_SIZE;
+	if (pq_gen == 2 && fw->size >= AOC_PQ_AUTH_HEADER_SIZE)
+		return AOC_PQ_AUTH_HEADER_SIZE;
+
+	return 0;
+}
+
+bool _aoc_fw_has_pq_header(const struct firmware *fw)
+{
+	return _aoc_fw_get_header_version(fw) == 0 &&
+	       aoc_fw_pq_header_gen(fw) > 1 &&
+	       _aoc_fw_header_size(fw) >= AOC_PQ_AUTH_HEADER_SIZE;
+}
+
 bool _aoc_fw_is_signed(const struct firmware *fw)
 {
-	return _aoc_fw_get_header_version(fw) != 0;
+	return _aoc_fw_header_size(fw) != 0;
 }
 
 struct aoc_image_config *_aoc_fw_image_config(const struct firmware *fw)
@@ -254,6 +288,41 @@ bool _aoc_fw_is_compatible(const struct firmware *fw)
 	if (AocInterfaceCheck(fw->data + aoc_img_header_size(fw) + uuid_offset, uuid_size) != 0) {
 		pr_err("failed to validate method signature table\n");
 		return false;
+	}
+
+	return true;
+}
+
+bool _aoc_fw_is_compatible_malibu(const struct firmware *fw)
+{
+	const struct aoc_superbin_header *header = superbin_header(fw);
+	const u8 *table;
+	u32 uuid_offset, uuid_size;
+	size_t table_entries, i, j;
+
+	if (!_aoc_fw_is_release(fw))
+		return true;
+
+	uuid_offset = le32_to_cpu(header->uuid_table_offset);
+	uuid_size = le32_to_cpu(header->uuid_table_size);
+	table = fw->data + aoc_img_header_size(fw) + uuid_offset;
+	table_entries = uuid_size / AOC_MALIBU_UUID_SIZE;
+
+	for (i = 0; i < ARRAY_SIZE(aoc_malibu_uuids); i++) {
+		bool found = false;
+
+		for (j = 0; j < table_entries; j++) {
+			if (!memcmp(aoc_malibu_uuids[i],
+				    table + j * AOC_MALIBU_UUID_SIZE,
+				    AOC_MALIBU_UUID_SIZE)) {
+				found = true;
+				break;
+			}
+		}
+		if (!found) {
+			pr_err("failed to validate Malibu method signature table\n");
+			return false;
+		}
 	}
 
 	return true;
