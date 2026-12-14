@@ -25,6 +25,7 @@
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/types.h>
+#include <linux/unaligned.h>
 #include <linux/wait.h>
 
 #include "t7xx_a900a_fw.h"
@@ -42,6 +43,13 @@
 #define A900A_FW_BOOT_BUNDLE		"mediatek/a900a/boot-bundle.img"
 #define A900A_FW_SYS_BUNDLE		"mediatek/a900a/sys-bundle.img"
 #define A900A_FW_MODEM_BUNDLE		"mediatek/a900a/modem-bundle.img"
+#define A900A_FW_NV_IMPT		"mediatek/a900a/nv_impt.bin"
+#define A900A_FW_NV_CALI		"mediatek/a900a/nv_cali.bin"
+#define A900A_FW_NV_IML4		"mediatek/a900a/nv_iml4.bin"
+#define A900A_FW_NV_USER		"mediatek/a900a/nv_user.bin"
+#define A900A_FW_NV_BITMAP		"mediatek/a900a/nv_bitmap.bin"
+#define A900A_HBLR_MAGIC		"HBLR"
+#define A900A_HBLR_HDR_MIN_LEN		64U
 
 /* FLB (Flashless Boot) protocol constants */
 #define A900A_FLB_MAGIC			0x464c4254U	/* "TBLF" LE */
@@ -92,6 +100,7 @@
 #define A900A_FLB_MAX_PUBK_LEN		512U
 
 #define A900A_FW_RX_TIMEOUT_MS		5000U
+#define A900A_PL_DYNAMIC_TIMEOUT_MS	15000U
 #define A900A_FW_CHUNK_SZ		SZ_2K
 #define A900A_STAGE_POLL_STEP_US	50000U
 #define A900A_STAGE_POLL_TIMEOUT_US	5000000U
@@ -690,8 +699,9 @@ out_release:
 	return ret;
 }
 
-static int a900a_pl_recv_status(struct t7xx_a900a_fw_ctx *ctx,
-				struct cldma_ctrl *ap_ctrl, u8 cmd)
+static int a900a_pl_recv_status_timeout(struct t7xx_a900a_fw_ctx *ctx,
+					struct cldma_ctrl *ap_ctrl, u8 cmd,
+					unsigned int timeout_ms)
 {
 	struct device *dev = &ap_ctrl->t7xx_dev->pdev->dev;
 	__le32 pl_rsp = 0;
@@ -699,7 +709,7 @@ static int a900a_pl_recv_status(struct t7xx_a900a_fw_ctx *ctx,
 	int ret;
 
 	ret = a900a_cldma_recv_buf(ap_ctrl, ctx, &pl_rsp, sizeof(pl_rsp),
-				   A900A_FW_RX_TIMEOUT_MS);
+				   timeout_ms);
 	if (ret)
 		return ret;
 
@@ -712,6 +722,13 @@ static int a900a_pl_recv_status(struct t7xx_a900a_fw_ctx *ctx,
 	}
 
 	return 0;
+}
+
+static int a900a_pl_recv_status(struct t7xx_a900a_fw_ctx *ctx,
+				struct cldma_ctrl *ap_ctrl, u8 cmd)
+{
+	return a900a_pl_recv_status_timeout(ctx, ap_ctrl, cmd,
+					    A900A_FW_RX_TIMEOUT_MS);
 }
 
 static int a900a_send_pl_image(struct t7xx_pci_dev *t7xx_dev,
@@ -944,10 +961,18 @@ static void a900a_pl_dump_dbg_log(struct t7xx_pci_dev *t7xx_dev,
 static int a900a_pl_send_dynamic_nvram(struct t7xx_pci_dev *t7xx_dev,
 				       struct cldma_ctrl *ap_ctrl)
 {
+	static const char *const nv_fws[A900A_PL_DYNAMIC_NVRAM_SLOTS] = {
+		A900A_FW_NV_IMPT,
+		A900A_FW_NV_CALI,
+		A900A_FW_NV_IML4,
+		A900A_FW_NV_USER,
+		A900A_FW_NV_BITMAP,
+	};
 	struct t7xx_a900a_fw_ctx *ctx = t7xx_dev->a900a_fw;
 	struct device *dev = &t7xx_dev->pdev->dev;
 	u8 cap[A900A_PL_MODEM_CAP_LEN] = {};
-	__le32 img_size = 0;
+	size_t total_bytes = 0;
+	unsigned int loaded = 0;
 	unsigned int i;
 	int ret;
 
@@ -967,28 +992,71 @@ static int a900a_pl_send_dynamic_nvram(struct t7xx_pci_dev *t7xx_dev,
 
 	/*
 	 * preloader_cust enables pre-nvram=1, deferring ccci_md_post_init()
-	 * (MD bank4/HW remap, EMIMPU, sysram SMPU, and MD power-on) until all
-	 * five 0x71 PL_CMD_SEND_DYNAMIC_IMG slots finish. Passing size=0 triggers
-	 * zero-init completion without UFS NV.
+	 * and AP-preloaded NVRAM checksum verification (ram_compare_checksum_data)
+	 * until all five 0x71 PL_CMD_SEND_DYNAMIC_IMG slots finish. Send the
+	 * 5 HBLR bundles in Stock D1 mtk_thinmd order when staged, falling back
+	 * to size=0 zero-init per absent/unaligned slot.
 	 */
 	ctx->last_step = "pl_dynamic_nvram";
 	for (i = 0; i < A900A_PL_DYNAMIC_NVRAM_SLOTS; i++) {
+		const struct firmware *fw = NULL;
+		__le32 img_size = 0;
+
+		ret = firmware_request_nowarn(&fw, nv_fws[i], dev);
+		if (!ret) {
+			u32 hblr_sz = fw->size >= A900A_HBLR_HDR_MIN_LEN ?
+				      get_unaligned_le32(fw->data + 4) : 0;
+
+			if (fw->size < A900A_HBLR_HDR_MIN_LEN ||
+			    (fw->size & 0xf) || fw->size > U32_MAX ||
+			    memcmp(fw->data, A900A_HBLR_MAGIC, 4) != 0 ||
+			    hblr_sz != fw->size) {
+				dev_warn(dev,
+					 "a900a stage4: dynamic NVRAM %s invalid/unaligned (size=%zu hblr=%u); zero-init slot %u\n",
+					 nv_fws[i], fw->size, hblr_sz, i);
+				release_firmware(fw);
+				fw = NULL;
+			} else {
+				img_size = cpu_to_le32((u32)fw->size);
+			}
+		} else {
+			dev_info(dev,
+				 "a900a stage4: dynamic NVRAM %s absent (%d); zero-init slot %u\n",
+				 nv_fws[i], ret, i);
+		}
+
 		ret = a900a_send_cmd_echo(ctx, ap_ctrl,
 					  A900A_PL_CMD_SEND_DYNAMIC_IMG);
-		if (ret)
+		if (ret) {
+			release_firmware(fw);
 			return ret;
+		}
 		ret = a900a_cldma_send_buf(ctx, ap_ctrl, &img_size,
 					   sizeof(img_size));
-		if (ret)
+		if (ret) {
+			release_firmware(fw);
 			return ret;
-		ret = a900a_pl_recv_status(ctx, ap_ctrl,
-					   A900A_PL_CMD_SEND_DYNAMIC_IMG);
+		}
+		if (fw) {
+			ret = a900a_cldma_send_buf(ctx, ap_ctrl, fw->data,
+						   fw->size);
+			if (!ret) {
+				loaded++;
+				total_bytes += fw->size;
+			}
+			release_firmware(fw);
+			if (ret)
+				return ret;
+		}
+		ret = a900a_pl_recv_status_timeout(ctx, ap_ctrl,
+						   A900A_PL_CMD_SEND_DYNAMIC_IMG,
+						   A900A_PL_DYNAMIC_TIMEOUT_MS);
 		if (ret)
 			return ret;
 	}
 
-	dev_info(dev, "a900a stage4: PL dynamic NVRAM acked (%u slots, zero-size)\n",
-		 A900A_PL_DYNAMIC_NVRAM_SLOTS);
+	dev_info(dev, "a900a stage4: PL dynamic NVRAM acked (%u slots, preloaded=%u bytes=%zu)\n",
+		 A900A_PL_DYNAMIC_NVRAM_SLOTS, loaded, total_bytes);
 	a900a_pl_dump_dbg_log(t7xx_dev, ap_ctrl, true);
 	return 0;
 }

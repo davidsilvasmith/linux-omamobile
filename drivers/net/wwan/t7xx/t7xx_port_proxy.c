@@ -63,7 +63,7 @@
 
 #define T7XX_SAPRFS_TLV_MAGIC		0x12345678U
 #define T7XX_SAPRFS_TLV_TYPE_NESTED	0x0010U
-#define T7XX_SAPRFS_MAX_FRAME_LEN	(256U * 1024U)
+#define T7XX_SAPRFS_MAX_FRAME_LEN	(2048U * 1024U)
 #define T7XX_SAPRFS_TX_CHUNK_MAX	3456U
 #define T7XX_RFS_RX_QUEUE_MAXLEN	256
 
@@ -400,8 +400,10 @@ static struct sk_buff *t7xx_port_rfs_reasm_rx(struct t7xx_port *port,
 			if (stale)
 				dev_kfree_skb_any(stale);
 			dev_warn_ratelimited(port->dev,
-					     "Drop orphan %s RFS continuation len=%u\n",
-					     port_conf->name, skb->len);
+					     "Drop orphan %s RFS continuation len=%u head=%*ph\n",
+					     port_conf->name, skb->len,
+					     min_t(int, skb_headlen(skb), 64),
+					     skb->data);
 			dev_kfree_skb_any(skb);
 			return NULL;
 		}
@@ -605,6 +607,8 @@ static const struct t7xx_port_conf t7xx_port_conf[] = {
 		.rx_ch = PORT_CH_MD_RFS_RX,
 		.txq_index = Q_IDX_MD_RFS,
 		.rxq_index = Q_IDX_MD_RFS,
+		.txq_exp_index = Q_IDX_MD_RFS,
+		.rxq_exp_index = Q_IDX_MD_RFS,
 		.path_id = CLDMA_ID_MD,
 		.ops = &t7xx_rfs_port_ops,
 		.name = "mdrfs",
@@ -621,6 +625,8 @@ static const struct t7xx_port_conf t7xx_port_conf[] = {
 		.rx_ch = PORT_CH_AP_RFS_RX,
 		.txq_index = Q_IDX_AP_RFS,
 		.rxq_index = Q_IDX_AP_RFS,
+		.txq_exp_index = Q_IDX_AP_RFS,
+		.rxq_exp_index = Q_IDX_AP_RFS,
 		.path_id = CLDMA_ID_AP,
 		.ops = &t7xx_rfs_port_ops,
 		.name = "saprfs",
