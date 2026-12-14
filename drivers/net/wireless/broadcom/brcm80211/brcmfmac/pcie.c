@@ -82,6 +82,8 @@ BRCMF_FW_CLM_DEF(4389C1, "brcmfmac4389c1-pcie");
 BRCMF_FW_CLM_DEF(4383, "brcmfmac4383-pcie");
 /* BCM4398 rev 3, d0 (Pixel 8 Pro): the owner's firmware set */
 BRCMF_FW_CLM_DEF(4398D0, "brcmfmac4398d0-pcie");
+/* BCM4390 rev b1 (Pixel 11 / Malibu): provisional firmware set */
+BRCMF_FW_CLM_DEF(4390B1, "brcmfmac4390b1-pcie");
 BRCMF_FW_CLM_DEF(54591, "brcmfmac54591-pcie");
 
 /* firmware config files */
@@ -125,6 +127,7 @@ static const struct brcmf_firmware_mapping brcmf_pcie_fwnames[] = {
 	BRCMF_FW_ENTRY(BRCM_CC_4387_CHIP_ID, 0xFFFFFFFF, 4387C2), /* revision ID 7 */
 	BRCMF_FW_ENTRY(BRCM_CC_4389_CHIP_ID, 0xFFFFFFFF, 4389C1),
 	BRCMF_FW_ENTRY(BRCM_CC_4383_CHIP_ID, 0xFFFFFFFF, 4383),
+	BRCMF_FW_ENTRY(BRCM_CC_4390_CHIP_ID, 0xFFFFFFFF, 4390B1),
 	BRCMF_FW_ENTRY(BRCM_CC_4398_CHIP_ID, 0xFFFFFFF8, 4398D0),
 };
 
@@ -385,6 +388,7 @@ struct brcmf_otp_params {
 struct brcmf_pciedev_info {
 	bool restricted_dma;
 	enum brcmf_pcie_state state;
+	bool setup_done;
 	bool in_irq;
 	struct pci_dev *pdev;
 	char fw_name[BRCMF_FW_NAME_LEN];
@@ -857,13 +861,19 @@ brcmf_pcie_select_core(struct brcmf_pciedev_info *devinfo, u16 coreid)
 
 
 /*
- * The BCM4389 and the BCM4398 after it are reset, told the host is ready and
+ * The BCM4389, BCM4398, and BCM4390 are reset, told the host is ready and
  * serviced the way Broadcom's driver does for its multi-backplane chips.
  */
+static bool brcmf_pcie_is_4398_family(struct brcmf_pciedev_info *devinfo)
+{
+	return devinfo->pdev->device == BRCM_PCIE_4398_DEVICE_ID ||
+	       devinfo->pdev->device == BRCM_PCIE_4390_DEVICE_ID;
+}
+
 static bool brcmf_pcie_is_4389_family(struct brcmf_pciedev_info *devinfo)
 {
 	return devinfo->pdev->device == BRCM_PCIE_4389_DEVICE_ID ||
-	       devinfo->pdev->device == BRCM_PCIE_4398_DEVICE_ID;
+	       brcmf_pcie_is_4398_family(devinfo);
 }
 
 /*
@@ -877,6 +887,7 @@ static u32 brcmf_pcie_srpwr_domains(struct brcmf_pciedev_info *devinfo)
 	switch (devinfo->pdev->device) {
 	case BRCM_PCIE_4389_DEVICE_ID:
 		return BRCMF_PCIE_SRPWR_DMN_ALL;
+	case BRCM_PCIE_4390_DEVICE_ID:
 	case BRCM_PCIE_4398_DEVICE_ID:
 		/* and the scan MAC and SAQM domains (si_srpwr_domain_all_mask()) */
 		return BRCMF_PCIE_SRPWR_DMN_ALL | BRCMF_PCIE_SRPWR_DMN4_MACSCAN |
@@ -1270,7 +1281,7 @@ static void brcmf_pcie_bus_console_read(struct brcmf_pciedev_info *devinfo,
 	u8 ch;
 	u32 newidx;
 
-	if (!error && !BRCMF_FWCON_ON())
+	if (!devinfo->ci || (!error && !BRCMF_FWCON_ON()))
 		return;
 
 	console = &devinfo->shared.console;
@@ -1384,22 +1395,28 @@ static void brcmf_pcie_rx_process(struct brcmf_pciedev_info *devinfo)
 }
 
 /*
- * BCM4389 on INTx: completions were seen to go unprocessed until a later
- * interrupt (ioctl timeouts, a control ring that looks stuck). Broadcom's
- * driver re-runs its interrupt work after INTx with DMA'd indices
- * (dhd_bus_handle_intx_ahead_dma_indices()). Do the same, more often: after
- * each interrupt and each doorbell, look at the D2H rings every 10 ms for
- * the next 500 ms.
+ * BCM4389/BCM4390/BCM4398: completions can go unprocessed until a later
+ * interrupt or stall during long full-band scans (>500 ms) without
+ * intermediate partial-result MSIs. Broadcom's driver re-runs its interrupt
+ * work with DMA'd indices (dhd_bus_handle_intx_ahead_dma_indices()). Poll
+ * every 10 ms for the first 500 ms, then every 25 ms up to 4.5 s on
+ * BCM4390/4398 so full-band escan completions are harvested promptly.
  */
-#define BRCMF_PCIE_POLL_MS	10
-#define BRCMF_PCIE_POLL_COUNT	50
+#define BRCMF_PCIE_POLL_MS		10
+#define BRCMF_PCIE_POLL_SLOW_MS		25
+#define BRCMF_PCIE_POLL_COUNT		50
+#define BRCMF_PCIE_POLL_EXT_COUNT	210
 
 static void brcmf_pcie_kick_poll(struct brcmf_pciedev_info *devinfo)
 {
+	unsigned int count;
+
 	if (!devinfo->poll_enabled ||
 	    devinfo->state != BRCMFMAC_PCIE_STATE_UP)
 		return;
-	WRITE_ONCE(devinfo->poll_left, BRCMF_PCIE_POLL_COUNT);
+	count = brcmf_pcie_is_4398_family(devinfo) ?
+		BRCMF_PCIE_POLL_EXT_COUNT : BRCMF_PCIE_POLL_COUNT;
+	WRITE_ONCE(devinfo->poll_left, count);
 	mod_delayed_work(system_wq, &devinfo->poll_work,
 			 msecs_to_jiffies(BRCMF_PCIE_POLL_MS));
 }
@@ -1411,21 +1428,33 @@ static void brcmf_pcie_poll_worker(struct work_struct *work)
 			     poll_work);
 	u32 status;
 	unsigned int left;
+	unsigned int delay_ms;
 
 	if (devinfo->state != BRCMFMAC_PCIE_STATE_UP)
 		return;
 
 	status = brcmf_pcie_read_reg32(devinfo, devinfo->reginfo->mailboxint);
-	if (status & devinfo->reginfo->int_d2h_db)
-		brcmf_dbg(PCIE, "poll: mailboxint 0x%08x pending without an interrupt\n",
-			  status);
+	if (status) {
+		if (status & devinfo->reginfo->int_d2h_db)
+			brcmf_dbg(PCIE, "poll: mailboxint 0x%08x pending without an interrupt\n",
+				  status);
+		brcmf_pcie_write_reg32(devinfo, devinfo->reginfo->mailboxint,
+				       status);
+		if (status & devinfo->reginfo->int_fn0)
+			brcmf_pcie_handle_mb_data(devinfo);
+	}
 	brcmf_pcie_rx_process(devinfo);
 
 	left = READ_ONCE(devinfo->poll_left);
 	if (left) {
 		WRITE_ONCE(devinfo->poll_left, left - 1);
+		if (!brcmf_pcie_is_4398_family(devinfo) ||
+		    left > (BRCMF_PCIE_POLL_EXT_COUNT - BRCMF_PCIE_POLL_COUNT))
+			delay_ms = BRCMF_PCIE_POLL_MS;
+		else
+			delay_ms = BRCMF_PCIE_POLL_SLOW_MS;
 		queue_delayed_work(system_wq, &devinfo->poll_work,
-				   msecs_to_jiffies(BRCMF_PCIE_POLL_MS));
+				   msecs_to_jiffies(delay_ms));
 	}
 }
 
@@ -1433,33 +1462,50 @@ static irqreturn_t brcmf_pcie_isr_thread(int irq, void *arg)
 {
 	struct brcmf_pciedev_info *devinfo = (struct brcmf_pciedev_info *)arg;
 	u32 status;
+	int budget = 16;
 
 	devinfo->in_irq = true;
-	status = brcmf_pcie_read_reg32(devinfo, devinfo->reginfo->mailboxint);
-	brcmf_dbg(PCIE, "Enter %x\n", status);
-	if (status) {
-		brcmf_pcie_write_reg32(devinfo, devinfo->reginfo->mailboxint,
-				       status);
-		if (status & devinfo->reginfo->int_fn0)
-			brcmf_pcie_handle_mb_data(devinfo);
-		if (status & devinfo->reginfo->int_d2h_db) {
-			brcmf_pcie_rx_process(devinfo);
-			/* With INTx and DMA'd indices the interrupt can
-			 * overtake the index update it announces; Broadcom's
-			 * driver looks again later
-			 * (dhd_bus_handle_intx_ahead_dma_indices()).
-			 */
-			if (devinfo->dma_idx_sz &&
-			    brcmf_pcie_is_4389_family(devinfo) &&
-			    devinfo->state == BRCMFMAC_PCIE_STATE_UP) {
-				usleep_range(500, 1000);
+	do {
+		status = brcmf_pcie_read_reg32(devinfo,
+					       devinfo->reginfo->mailboxint);
+		brcmf_dbg(PCIE, "Enter %x\n", status);
+		if (status) {
+			brcmf_pcie_write_reg32(devinfo,
+					       devinfo->reginfo->mailboxint,
+					       status);
+			if (status & devinfo->reginfo->int_fn0)
+				brcmf_pcie_handle_mb_data(devinfo);
+			if (status & devinfo->reginfo->int_d2h_db) {
 				brcmf_pcie_rx_process(devinfo);
+				/*
+				 * With INTx/MSI and DMA'd indices the
+				 * interrupt can overtake the index update it
+				 * announces; Broadcom's driver looks again
+				 * later (dhd_bus_handle_intx_ahead_dma_indices()).
+				 */
+				if (devinfo->dma_idx_sz &&
+				    brcmf_pcie_is_4389_family(devinfo) &&
+				    devinfo->state == BRCMFMAC_PCIE_STATE_UP) {
+					usleep_range(500, 1000);
+					brcmf_pcie_rx_process(devinfo);
+				}
 			}
 		}
-	}
-	brcmf_pcie_bus_console_read(devinfo, false);
-	if (devinfo->state == BRCMFMAC_PCIE_STATE_UP)
+		brcmf_pcie_bus_console_read(devinfo, false);
+		if (devinfo->state != BRCMFMAC_PCIE_STATE_UP)
+			break;
+		/*
+		 * Unmask before re-checking mailboxint so edge-triggered MSI
+		 * cannot stay latched with a missed edge after return.
+		 */
 		brcmf_pcie_intr_enable(devinfo);
+		if (!brcmf_pcie_read_reg32(devinfo,
+					   devinfo->reginfo->mailboxint) ||
+		    --budget <= 0)
+			break;
+		brcmf_pcie_intr_disable(devinfo);
+	} while (true);
+
 	brcmf_pcie_kick_poll(devinfo);
 	devinfo->in_irq = false;
 	return IRQ_HANDLED;
@@ -1498,7 +1544,8 @@ static void brcmf_pcie_release_irq(struct brcmf_pciedev_info *devinfo)
 	if (!devinfo->irq_allocated)
 		return;
 
-	brcmf_pcie_intr_disable(devinfo);
+	if (devinfo->ci)
+		brcmf_pcie_intr_disable(devinfo);
 	free_irq(pdev->irq, devinfo);
 	pci_disable_msi(pdev);
 
@@ -1511,8 +1558,12 @@ static void brcmf_pcie_release_irq(struct brcmf_pciedev_info *devinfo)
 	if (devinfo->in_irq)
 		brcmf_err(bus, "Still in IRQ (processing) !!!\n");
 
-	status = brcmf_pcie_read_reg32(devinfo, devinfo->reginfo->mailboxint);
-	brcmf_pcie_write_reg32(devinfo, devinfo->reginfo->mailboxint, status);
+	if (devinfo->ci) {
+		status = brcmf_pcie_read_reg32(devinfo,
+					       devinfo->reginfo->mailboxint);
+		brcmf_pcie_write_reg32(devinfo, devinfo->reginfo->mailboxint,
+				       status);
+	}
 
 	devinfo->irq_allocated = false;
 }
@@ -2183,6 +2234,7 @@ static int brcmf_pcie_reset(struct device *dev)
 	 * interrupt thread and the poll from re-arming. brcmf_pcie_setup()
 	 * sets it UP again.
 	 */
+	WRITE_ONCE(devinfo->setup_done, false);
 	devinfo->state = BRCMFMAC_PCIE_STATE_DOWN;
 	brcmf_pcie_fwcon_timer(devinfo, false);
 	brcmf_pcie_intr_disable(devinfo);
@@ -2417,7 +2469,7 @@ static void brcmf_pcie_db7_trap(struct brcmf_pciedev_info *devinfo)
 {
 	u32 flags2;
 
-	if (devinfo->pdev->device != BRCM_PCIE_4398_DEVICE_ID ||
+	if (!devinfo->ci || !brcmf_pcie_is_4398_family(devinfo) ||
 	    devinfo->fw_halted || !devinfo->shared.tcm_base_address)
 		return;
 
@@ -2513,7 +2565,7 @@ static int brcmf_pcie_download_fw_nvram(struct brcmf_pciedev_info *devinfo,
 	 * dhdpcie_wait_readshared_area_addr(), "boot intr"). Interrupts are
 	 * not set up yet, so poll for it.
 	 */
-	if (devinfo->pdev->device == BRCM_PCIE_4398_DEVICE_ID) {
+	if (brcmf_pcie_is_4398_family(devinfo)) {
 		u32 mbint = BRCMF_PCIE_BARO_PCIE_ENUM_OFFSET +
 			    devinfo->reginfo->mailboxint;
 		u32 intstatus = 0;
@@ -3076,8 +3128,6 @@ static void brcmf_pcie_setup(struct device *dev, int ret,
 				 BRCMF_PCIE_SHARED_D2H_SYNC_XORCSUM);
 	bus->msgbuf->max_flowrings = devinfo->shared.max_flowrings;
 
-	init_waitqueue_head(&devinfo->mbdata_resp_wait);
-
 	ret = brcmf_attach(&devinfo->pdev->dev);
 	if (ret)
 		goto fail;
@@ -3085,6 +3135,8 @@ static void brcmf_pcie_setup(struct device *dev, int ret,
 	brcmf_pcie_bus_console_read(devinfo, false);
 
 	brcmf_pcie_fwcon_timer(devinfo, true);
+	/* Pairs with smp_load_acquire() in brcmf_pcie_pm_enter_D3(). */
+	smp_store_release(&devinfo->setup_done, true);
 
 	return;
 
@@ -3351,6 +3403,7 @@ brcmf_pcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		of_property_read_bool(pdev->dev.of_node, "brcm,requires-restricted-dma");
 	spin_lock_init(&devinfo->tcm_lock);
 	mutex_init(&devinfo->rx_lock);
+	init_waitqueue_head(&devinfo->mbdata_resp_wait);
 	INIT_DELAYED_WORK(&devinfo->poll_work, brcmf_pcie_poll_worker);
 	pcie_bus_dev = NULL;
 	devinfo->ci = brcmf_chip_attach(devinfo, pdev->device,
@@ -3488,6 +3541,7 @@ brcmf_pcie_remove(struct pci_dev *pdev)
 	brcmf_pcie_bus_console_read(devinfo, false);
 	brcmf_pcie_fwcon_timer(devinfo, false);
 
+	WRITE_ONCE(devinfo->setup_done, false);
 	devinfo->state = BRCMFMAC_PCIE_STATE_DOWN;
 	cancel_delayed_work_sync(&devinfo->poll_work);
 	if (devinfo->ci)
@@ -3559,7 +3613,17 @@ static int brcmf_pcie_pm_enter_D3(struct device *dev)
 	brcmf_dbg(PCIE, "Enter\n");
 
 	bus = dev_get_drvdata(dev);
+	if (!bus || !bus->bus_priv.pcie)
+		return -EBUSY;
 	devinfo = bus->bus_priv.pcie->devinfo;
+	/* Pairs with smp_store_release() in brcmf_pcie_setup(). */
+	if (!devinfo || devinfo->state != BRCMFMAC_PCIE_STATE_UP ||
+	    bus->state != BRCMF_BUS_UP)
+		return -EBUSY;
+
+	/* Ensure async brcmf_pcie_setup() finished ring/attach before D3. */
+	if (!smp_load_acquire(&devinfo->setup_done))
+		return -EBUSY;
 
 	brcmf_pcie_fwcon_timer(devinfo, false);
 	brcmf_bus_change_state(bus, BRCMF_BUS_DOWN);
@@ -3618,6 +3682,30 @@ static int brcmf_pcie_pm_enter_D3(struct device *dev)
 }
 
 
+static bool brcmf_pcie_device_up(struct brcmf_pciedev_info *devinfo)
+{
+	u32 intmask;
+	u32 pwrctl;
+	u32 armbp;
+
+	brcmf_pcie_select_core(devinfo, BCMA_CORE_PCIE2);
+	intmask = brcmf_pcie_read_reg32(devinfo, devinfo->reginfo->intmask);
+	if (!intmask || intmask == 0xffffffff)
+		return false;
+
+	if (brcmf_pcie_has_srpwr(devinfo)) {
+		pwrctl = brcmf_pcie_read_reg32(devinfo,
+					       BRCMF_PCIE_BARO_PCIE_ENUM_OFFSET +
+					       BRCMF_PCIE_PCIE2REG_POWERCTL);
+		armbp = BRCMF_PCIE_SRPWR_DMN1_ARMBP <<
+			BRCMF_PCIE_SRPWR_STATUS_SHIFT;
+		if (pwrctl == 0xffffffff || !(pwrctl & armbp))
+			return false;
+	}
+
+	return true;
+}
+
 static int brcmf_pcie_pm_leave_D3(struct device *dev)
 {
 	struct brcmf_pciedev_info *devinfo;
@@ -3628,12 +3716,18 @@ static int brcmf_pcie_pm_leave_D3(struct device *dev)
 	brcmf_dbg(PCIE, "Enter\n");
 
 	bus = dev_get_drvdata(dev);
+	if (!bus || !bus->bus_priv.pcie)
+		return -ENODEV;
 	devinfo = bus->bus_priv.pcie->devinfo;
+	if (!devinfo)
+		return -ENODEV;
 	brcmf_dbg(PCIE, "Enter, dev=%p, bus=%p\n", dev, bus);
 
 	/* Check if device is still up and running, if so we are ready */
-	if (brcmf_pcie_read_reg32(devinfo, devinfo->reginfo->intmask) != 0) {
+	if (brcmf_pcie_device_up(devinfo)) {
 		brcmf_dbg(PCIE, "Try to wakeup device....\n");
+		brcmf_pcie_set_bar_coherent(devinfo);
+		brcmf_pcie_tcm_win_reset(devinfo);
 		/*
 		 * With mailbox data as control messages there is no D0 inform:
 		 * the host-ready doorbell below resumes the device.
@@ -3645,7 +3739,6 @@ static int brcmf_pcie_pm_leave_D3(struct device *dev)
 		dev_dbg(dev, "hot resume\n");
 		devinfo->state = BRCMFMAC_PCIE_STATE_UP;
 		devinfo->d3_ack_pending = false;
-		brcmf_pcie_select_core(devinfo, BCMA_CORE_PCIE2);
 		brcmf_bus_change_state(bus, BRCMF_BUS_UP);
 		brcmf_pcie_intr_enable(devinfo);
 		brcmf_pcie_hostready(devinfo);
@@ -3732,6 +3825,7 @@ static const struct pci_device_id brcmf_pcie_devid_table[] = {
 	BRCMF_PCIE_DEVICE(BRCM_PCIE_4387_DEVICE_ID, WCC_SEED),
 	BRCMF_PCIE_DEVICE(BRCM_PCIE_4389_DEVICE_ID, WCC_SEED),
 	BRCMF_PCIE_DEVICE(BRCM_PCIE_4383_DEVICE_ID, WCC_SEED),
+	BRCMF_PCIE_DEVICE(BRCM_PCIE_4390_DEVICE_ID, WCC_SEED),
 	BRCMF_PCIE_DEVICE(BRCM_PCIE_4398_DEVICE_ID, WCC_SEED),
 	BRCMF_PCIE_DEVICE(BRCM_PCIE_43752_DEVICE_ID, WCC_SEED),
 	BRCMF_PCIE_DEVICE(CY_PCIE_54591_DEVICE_ID, CYW),
