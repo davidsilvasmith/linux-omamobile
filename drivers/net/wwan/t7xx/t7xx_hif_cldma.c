@@ -266,6 +266,11 @@ static void t7xx_cldma_rx_done(struct work_struct *work)
 	pm_runtime_put_autosuspend(md_ctrl->dev);
 }
 
+static bool t7xx_task_should_stop(void)
+{
+	return (current->flags & PF_KTHREAD) && kthread_should_stop();
+}
+
 static int t7xx_cldma_gpd_tx_collect(struct cldma_queue *queue)
 {
 	struct cldma_ctrl *md_ctrl = queue->md_ctrl;
@@ -276,7 +281,7 @@ static int t7xx_cldma_gpd_tx_collect(struct cldma_queue *queue)
 	dma_addr_t dma_free;
 	struct sk_buff *skb;
 
-	while (!kthread_should_stop()) {
+	while (!t7xx_task_should_stop()) {
 		spin_lock_irqsave(&queue->ring_lock, flags);
 		req = queue->tr_done;
 		if (!req) {
@@ -815,6 +820,7 @@ void t7xx_cldma_reset(struct cldma_ctrl *md_ctrl)
 	spin_lock_irqsave(&md_ctrl->cldma_lock, flags);
 	md_ctrl->txq_active = 0;
 	md_ctrl->rxq_active = 0;
+	md_ctrl->txq_started = 0;
 	t7xx_cldma_disable_irq(md_ctrl);
 	spin_unlock_irqrestore(&md_ctrl->cldma_lock, flags);
 
@@ -1042,7 +1048,7 @@ static void t7xx_cldma_set_recv_skb(struct cldma_queue *queue,
 static bool t7xx_cldma_tx_ready(struct cldma_ctrl *md_ctrl,
 				struct cldma_queue *queue, int qno)
 {
-	return READ_ONCE(queue->budget) > 0 || kthread_should_stop() ||
+	return READ_ONCE(queue->budget) > 0 || t7xx_task_should_stop() ||
 	       !(READ_ONCE(md_ctrl->txq_active) & BIT(qno));
 }
 
@@ -1129,7 +1135,7 @@ int t7xx_cldma_send_skb(struct cldma_ctrl *md_ctrl, int qno, struct sk_buff *skb
 
 		ret = wait_event_interruptible_exclusive(queue->req_wq,
 							 t7xx_cldma_tx_ready(md_ctrl, queue, qno));
-		if (!ret && (kthread_should_stop() ||
+		if (!ret && (t7xx_task_should_stop() ||
 			     !(READ_ONCE(md_ctrl->txq_active) & BIT(qno))))
 			ret = -EIO;
 	} while (!ret);
