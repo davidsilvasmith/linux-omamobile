@@ -159,7 +159,8 @@ static int malibu_spmi_transfer_locked(struct malibu_spmi *spmi, u32 cmd,
 			return ret;
 		}
 		if (status & MALIBU_SPMI_STATUS_ERRORS) {
-			if (attempt == 0) {
+			/* A failed write may already have changed a PMIC register. */
+			if (attempt == 0 && !tx) {
 				if (atomic_ctx)
 					udelay(20);
 				else
