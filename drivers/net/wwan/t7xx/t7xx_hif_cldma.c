@@ -58,6 +58,7 @@
 
 #define CHECK_Q_STOP_TIMEOUT_US		1000000
 #define CHECK_Q_STOP_STEP_US		10000
+#define CLDMA_TX_TIMEOUT_MS		5000
 
 static void md_cd_queue_struct_reset(struct cldma_queue *queue, struct cldma_ctrl *md_ctrl,
 				     enum mtk_txrx tx_rx, unsigned int index)
@@ -321,23 +322,25 @@ static void t7xx_cldma_txq_empty_hndl(struct cldma_queue *queue)
 	unsigned long flags;
 	bool pending_gpd;
 
-	if (!(md_ctrl->txq_active & BIT(queue->index)))
+	if (!(md_ctrl->txq_active & BIT(queue->index)) ||
+	    !t7xx_cldma_is_accessible(md_ctrl))
 		return;
 
 	spin_lock_irqsave(&queue->ring_lock, flags);
 	req = list_prev_entry_circular(queue->tx_next, &queue->tr_ring->gpd_ring, entry);
+	pending_gpd = (req->gpd->flags & GPD_FLAGS_HWO) && req->skb;
 	spin_unlock_irqrestore(&queue->ring_lock, flags);
 
-	pending_gpd = (req->gpd->flags & GPD_FLAGS_HWO) && req->skb;
-
 	spin_lock_irqsave(&md_ctrl->cldma_lock, flags);
-	if (pending_gpd) {
+	if (pending_gpd && (md_ctrl->txq_active & BIT(queue->index)) &&
+	    (md_ctrl->txq_started & BIT(queue->index))) {
 		struct t7xx_cldma_hw *hw_info = &md_ctrl->hw_info;
 
 		/* Check current processing TGPD, 64-bit address is in a table by Q index */
 		ul_curr_addr = ioread64_lo_hi(hw_info->ap_pdn_base + REG_CLDMA_UL_CURRENT_ADDRL_0 +
 					      queue->index * sizeof(u64));
-		if (req->gpd_addr != ul_curr_addr) {
+		if (req->gpd_addr != ul_curr_addr &&
+		    t7xx_cldma_hw_queue_status(hw_info, queue->index, MTK_TX)) {
 			spin_unlock_irqrestore(&md_ctrl->cldma_lock, flags);
 			dev_err(md_ctrl->dev, "CLDMA%d queue %d is not empty\n",
 				md_ctrl->hif_id, queue->index);
@@ -830,6 +833,7 @@ void t7xx_cldma_reset(struct cldma_ctrl *md_ctrl)
 		spin_lock_irqsave(&md_ctrl->cldma_lock, flags);
 		md_cd_queue_struct_reset(&md_ctrl->txq[i], md_ctrl, MTK_TX, i);
 		spin_unlock_irqrestore(&md_ctrl->cldma_lock, flags);
+		wake_up_all(&md_ctrl->txq[i].req_wq);
 	}
 
 	for (i = 0; i < CLDMA_RXQ_NUM; i++) {
@@ -1092,51 +1096,82 @@ int t7xx_cldma_send_skb(struct cldma_ctrl *md_ctrl, int qno, struct sk_buff *skb
 	}
 	spin_unlock_irqrestore(&md_ctrl->cldma_lock, flags);
 
+	if (!t7xx_pci_sleep_disable_complete(md_ctrl->t7xx_dev)) {
+		ret = -ETIMEDOUT;
+		goto allow_sleep;
+	}
+
 	do {
+		spin_lock_irqsave(&md_ctrl->cldma_lock, flags);
+		if (!(md_ctrl->txq_active & BIT(qno))) {
+			spin_unlock_irqrestore(&md_ctrl->cldma_lock, flags);
+			ret = -EIO;
+			break;
+		}
+		spin_unlock_irqrestore(&md_ctrl->cldma_lock, flags);
+
 		spin_lock_irqsave(&queue->ring_lock, flags);
 		tx_req = queue->tx_next;
-		if (queue->budget > 0 && !tx_req->skb) {
+		if (queue->budget > 0 && tx_req && !tx_req->skb) {
 			struct list_head *gpd_ring = &queue->tr_ring->gpd_ring;
 
+			ret = t7xx_cldma_gpd_handle_tx_request(queue, tx_req, skb);
+			if (ret) {
+				spin_unlock_irqrestore(&queue->ring_lock, flags);
+				break;
+			}
 			queue->budget--;
-			t7xx_cldma_gpd_handle_tx_request(queue, tx_req, skb);
 			queue->tx_next = list_next_entry_circular(tx_req, gpd_ring, entry);
 			atomic_inc(&queue->tx_prod_cnt);
 			spin_unlock_irqrestore(&queue->ring_lock, flags);
-
-			if (!t7xx_pci_sleep_disable_complete(md_ctrl->t7xx_dev)) {
-				ret = -ETIMEDOUT;
-				break;
-			}
 
 			/* Protect the access to the modem for queues operations (resume/start)
 			 * which access shared locations by all the queues.
 			 * cldma_lock is independent of ring_lock which is per queue.
 			 */
 			spin_lock_irqsave(&md_ctrl->cldma_lock, flags);
-			t7xx_cldma_hw_start_send(md_ctrl, qno, tx_req);
+			if (md_ctrl->txq_active & BIT(qno))
+				t7xx_cldma_hw_start_send(md_ctrl, qno, tx_req);
 			spin_unlock_irqrestore(&md_ctrl->cldma_lock, flags);
 
 			break;
 		}
 		spin_unlock_irqrestore(&queue->ring_lock, flags);
 
-		if (!t7xx_pci_sleep_disable_complete(md_ctrl->t7xx_dev)) {
-			ret = -ETIMEDOUT;
-			break;
+		/* Reclaim any completed TX GPDs whose IRQ was coalesced or delayed */
+		if (t7xx_cldma_gpd_tx_collect(queue) > 0) {
+			ret = 0;
+			continue;
 		}
 
-		if (!t7xx_cldma_hw_queue_status(&md_ctrl->hw_info, qno, MTK_TX)) {
+		if (t7xx_cldma_hw_accessible(md_ctrl)) {
 			spin_lock_irqsave(&md_ctrl->cldma_lock, flags);
-			t7xx_cldma_hw_resume_queue(&md_ctrl->hw_info, qno, MTK_TX);
-			atomic_inc(&queue->doorbell_cnt);
+			if ((md_ctrl->txq_active & BIT(qno)) &&
+			    (md_ctrl->txq_started & BIT(qno)) &&
+			    !t7xx_cldma_hw_queue_status(&md_ctrl->hw_info, qno, MTK_TX)) {
+				t7xx_cldma_hw_resume_queue(&md_ctrl->hw_info, qno, MTK_TX);
+				atomic_inc(&queue->doorbell_cnt);
+			}
 			spin_unlock_irqrestore(&md_ctrl->cldma_lock, flags);
 		}
 
-		ret = wait_event_interruptible_exclusive(queue->req_wq,
-							 t7xx_cldma_tx_ready(md_ctrl, queue, qno));
-		if (!ret && (t7xx_task_should_stop() ||
-			     !(READ_ONCE(md_ctrl->txq_active) & BIT(qno))))
+		ret = wait_event_interruptible_timeout(queue->req_wq,
+						       t7xx_cldma_tx_ready(md_ctrl, queue, qno),
+						       msecs_to_jiffies(CLDMA_TX_TIMEOUT_MS));
+		if (ret < 0)
+			break;
+		if (!ret) {
+			if (t7xx_cldma_gpd_tx_collect(queue) > 0)
+				continue;
+
+			dev_err_ratelimited(md_ctrl->dev,
+					    "CLDMA%d TX queue %d send timed out (budget=%d)\n",
+					    md_ctrl->hif_id, qno, READ_ONCE(queue->budget));
+			ret = -ETIMEDOUT;
+			break;
+		}
+		ret = 0;
+		if (t7xx_task_should_stop() || !(READ_ONCE(md_ctrl->txq_active) & BIT(qno)))
 			ret = -EIO;
 	} while (!ret);
 
