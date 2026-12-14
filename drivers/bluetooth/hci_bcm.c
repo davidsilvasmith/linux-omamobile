@@ -755,9 +755,13 @@ static int bcm_power_cycle_to_init(struct hci_uart *hu, unsigned int init_speed)
 					      msecs_to_jiffies(50));
 
 	bcm_release_irq(bcm->dev);
-	bcm_gpio_set_power(bcm->dev, false);
+	err = bcm_gpio_set_power(bcm->dev, false);
 	if (hu->serdev)
 		serdev_device_close(hu->serdev);
+	if (err) {
+		bt_dev_err(hu->hdev, "BCM: Failed to power down (%d)", err);
+		return err;
+	}
 	msleep(150);
 
 	/*
