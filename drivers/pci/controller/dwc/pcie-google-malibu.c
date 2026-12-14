@@ -11,6 +11,7 @@
  * app_ltssm_en link training for Malibu PCIe controllers.
  */
 
+#include <linux/bitfield.h>
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/err.h>
@@ -44,6 +45,7 @@ struct malibu_pcie {
 	int link_down_irq;
 	int ltssm_irq;
 	int aggr_err_irq;
+	bool l1ss_reported;
 };
 
 #define to_malibu_pcie(dw_pcie) \
@@ -66,7 +68,14 @@ struct malibu_pcie {
 #define MALIBU_PCIE_SUBSYS_GEN_CTRL		0x40
 #define MALIBU_PCIE_SUBSYS_GEN_KEEP_MASK	0x70007U
 #define MALIBU_PCIE_DBI_MISC_CTRL		0xb44
+#define MALIBU_PCIE_DBI_L1SUB_T_POWER_OFF	GENMASK(1, 0)
+#define MALIBU_PCIE_DBI_L1SUB_T_L1_2		GENMASK(5, 2)
+#define MALIBU_PCIE_DBI_L1SUB_T_PCLKACK		GENMASK(7, 6)
+#define MALIBU_PCIE_DBI_L1SUB_TIMING_MASK	GENMASK(7, 0)
 #define MALIBU_PCIE_DBI_MISC_CTRL_BIT		BIT(8)
+#define MALIBU_PCIE_L1SS_T_POWER_ON_SCALE	1	/* 10 us units */
+#define MALIBU_PCIE_L1SS_T_POWER_ON_VALUE	20	/* 200 us */
+#define MALIBU_PCIE_L1SS_CM_RESTORE_US		42
 #define MALIBU_PCIE_DBI_LTR_CTRL		0xc80
 #define MALIBU_PCIE_DBI_LTR_CTRL_VAL		2
 #define MALIBU_PCIE_LINK_TRAINING_BIT		BIT(29)
@@ -104,6 +113,56 @@ static int malibu_pcie_verify_psm_on(struct malibu_pcie *pcie)
 	return 0;
 }
 
+static void malibu_pcie_setup_l1ss(struct malibu_pcie *pcie)
+{
+	struct dw_pcie *pci = &pcie->pci;
+	u16 l1ss;
+	u32 val;
+
+	l1ss = dw_pcie_find_ext_capability(pci, PCI_EXT_CAP_ID_L1SS);
+	if (!l1ss) {
+		dev_warn(pci->dev, "no L1 PM Substates capability in DBI\n");
+		pci->l1ss_support = false;
+		return;
+	}
+
+	val = dw_pcie_readl_dbi(pci, l1ss + PCI_L1SS_CAP);
+	val &= ~(PCI_L1SS_CAP_CM_RESTORE_TIME | PCI_L1SS_CAP_P_PWR_ON_SCALE |
+		 PCI_L1SS_CAP_P_PWR_ON_VALUE);
+	val |= FIELD_PREP(PCI_L1SS_CAP_CM_RESTORE_TIME,
+			  MALIBU_PCIE_L1SS_CM_RESTORE_US) |
+	       FIELD_PREP(PCI_L1SS_CAP_P_PWR_ON_SCALE,
+			  MALIBU_PCIE_L1SS_T_POWER_ON_SCALE) |
+	       FIELD_PREP(PCI_L1SS_CAP_P_PWR_ON_VALUE,
+			  MALIBU_PCIE_L1SS_T_POWER_ON_VALUE);
+	val |= PCI_L1SS_CAP_PCIPM_L1_1 | PCI_L1SS_CAP_PCIPM_L1_2 |
+	       PCI_L1SS_CAP_ASPM_L1_1 | PCI_L1SS_CAP_ASPM_L1_2 |
+	       PCI_L1SS_CAP_L1_PM_SS;
+	dw_pcie_writel_dbi(pci, l1ss + PCI_L1SS_CAP, val);
+
+	/* Preserve BIT(8) MISC_CTRL while updating [7:0] L1.2 entry timings. */
+	val = dw_pcie_readl_dbi(pci, MALIBU_PCIE_DBI_MISC_CTRL);
+	val &= ~MALIBU_PCIE_DBI_L1SUB_TIMING_MASK;
+	val |= MALIBU_PCIE_DBI_MISC_CTRL_BIT |
+	       FIELD_PREP(MALIBU_PCIE_DBI_L1SUB_T_POWER_OFF, 2) |
+	       FIELD_PREP(MALIBU_PCIE_DBI_L1SUB_T_L1_2, 10) |
+	       FIELD_PREP(MALIBU_PCIE_DBI_L1SUB_T_PCLKACK, 3);
+	dw_pcie_writel_dbi(pci, MALIBU_PCIE_DBI_MISC_CTRL, val);
+
+	if (pcie->l1ss_reported) {
+		dev_dbg(pci->dev,
+			"L1 PM Substates advertised (cap %#010x, L1SUB %#x)\n",
+			dw_pcie_readl_dbi(pci, l1ss + PCI_L1SS_CAP),
+			dw_pcie_readl_dbi(pci, MALIBU_PCIE_DBI_MISC_CTRL));
+		return;
+	}
+	pcie->l1ss_reported = true;
+	dev_info(pci->dev,
+		 "L1 PM Substates advertised (cap %#010x, L1SUB %#x)\n",
+		 dw_pcie_readl_dbi(pci, l1ss + PCI_L1SS_CAP),
+		 dw_pcie_readl_dbi(pci, MALIBU_PCIE_DBI_MISC_CTRL));
+}
+
 static void malibu_pcie_hw_init(struct malibu_pcie *pcie)
 {
 	struct dw_pcie *pci = &pcie->pci;
@@ -117,6 +176,9 @@ static void malibu_pcie_hw_init(struct malibu_pcie *pcie)
 	val = dw_pcie_readl_dbi(pci, MALIBU_PCIE_DBI_MISC_CTRL);
 	dw_pcie_writel_dbi(pci, MALIBU_PCIE_DBI_MISC_CTRL,
 			   val | MALIBU_PCIE_DBI_MISC_CTRL_BIT);
+
+	if (pci->l1ss_support)
+		malibu_pcie_setup_l1ss(pcie);
 
 	if (device_property_present(dev, "google,disable-completion-timeout")) {
 		exp_cap = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
@@ -427,6 +489,8 @@ static int malibu_pcie_probe(struct platform_device *pdev)
 				     "failed to parse aggr_err IRQ\n");
 
 	platform_set_drvdata(pdev, pcie);
+	pcie->pci.l1ss_support = device_property_read_bool(dev,
+							   "supports-clkreq");
 
 	ret = malibu_pcie_link_pwrctrl_suppliers(dev);
 	if (ret)
