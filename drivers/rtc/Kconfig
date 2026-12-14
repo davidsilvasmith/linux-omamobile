@@ -1235,6 +1235,17 @@ config RTC_DRV_DA9063
 	  This driver can also be built as a module. If so, the module
 	  will be called "rtc-da9063".
 
+config RTC_DRV_DA9188
+	tristate "Dialog/Google DA9188 PMIC RTC"
+	depends on OF && (ARM64 || COMPILE_TEST)
+	help
+	  Say yes here to build the real-time clock driver for the DA9188
+	  PMIC exposed via the Google Tensor G6 (Malibu) CPM controller or
+	  a parent regmap.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called rtc-da9188.
+
 config RTC_DRV_EFI
 	tristate "EFI RTC"
 	depends on EFI && !X86
