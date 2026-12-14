@@ -469,7 +469,7 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 	ufs->core_pd_active = true;
 	ret = ufs_malibu_phy_wait_power(&ufs->phy);
 	if (ret)
-		goto put_cpm;
+		goto put_core;
 	ret = ufs_malibu_check_idle(hci);
 	if (ret)
 		goto put_core;

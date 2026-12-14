@@ -27,6 +27,9 @@
 #define MALIBU_UFS_REFCLK_WAIT_US	0xff
 #define MALIBU_UFS_SS_PHY_STATUS	0x014
 #define MALIBU_UFS_SS_PHY_BUSY		GENMASK(3, 0)
+#define MALIBU_UFS_PHY_POWER_TIMEOUT_US	1000000
+#define MALIBU_UFS_PHY_POWER_POLL_US	100
+#define MALIBU_UFS_TOP_POWER_TIMEOUT_US	10000
 
 #define MALIBU_MPHY_ADDR_LO		0x810e
 #define MALIBU_MPHY_ADDR_HI		0x810f
@@ -165,6 +168,8 @@ int ufs_malibu_phy_prepare(struct ufs_malibu_phy *phy)
 	malibu_top_update(phy, MALIBU_UFS_TOP_REXT, MALIBU_UFS_REXT_TRIM | MALIBU_UFS_REXT_OVERRIDE,
 			  MALIBU_UFS_REXT_OVERRIDE | phy->rext);
 	writel(phy->hs_lss, phy->top + MALIBU_UFS_TOP_LSS_MODE);
+	/* Ensure posted TOP setup writes reach hardware before HsioSUfs.v on. */
+	readl(phy->top + MALIBU_UFS_TOP_LSS_MODE);
 	return 0;
 }
 
@@ -175,12 +180,14 @@ int ufs_malibu_phy_wait_power(struct ufs_malibu_phy *phy)
 
 	ret = readl_poll_timeout(phy->psm, status,
 				 (status & MALIBU_UFS_PSM_STATE) == MALIBU_UFS_PSM_ON,
-				 20, 250000);
+				 MALIBU_UFS_PHY_POWER_POLL_US,
+				 MALIBU_UFS_PHY_POWER_TIMEOUT_US);
 	if (ret)
 		return ret;
 
 	return readl_poll_timeout(phy->top + MALIBU_UFS_TOP_STATUS, status,
-				  status & MALIBU_UFS_TOP_POWER_READY, 20, 2000);
+				  status & MALIBU_UFS_TOP_POWER_READY, 20,
+				  MALIBU_UFS_TOP_POWER_TIMEOUT_US);
 }
 
 /* The caller holds the core power domain; zero selects the pre-discovery delay. */
