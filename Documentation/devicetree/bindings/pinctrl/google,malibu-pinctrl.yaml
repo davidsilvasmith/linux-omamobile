@@ -1,0 +1,124 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/pinctrl/google,malibu-pinctrl.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Google Tensor G6 Malibu pad and GPIO controllers
+
+maintainers:
+  - Peter Griffin <peter.griffin@linaro.org>
+
+description: |
+  Memory-mapped pad and GPIO controllers for the Google Tensor G6 (Malibu)
+  AOSS, LSIOS, GDMC, and PCIe subsystems. Each block provides GPIO lines and,
+  where wired to an upstream interrupt aggregator, per-pad interrupts.
+
+properties:
+  compatible:
+    enum:
+      - google,malibu-aoss-pinctrl
+      - google,malibu-aoss-audio-pinctrl
+      - google,malibu-gdmc-pinctrl
+      - google,malibu-lsios-pinctrl
+      - google,malibu-pcie-pinctrl
+
+  $nodename:
+    pattern: '^(pinctrl|gpio)@(3BCE0000|[0-9a-f]+)$'
+
+  reg:
+    maxItems: 1
+
+  gpio-controller: true
+
+  '#gpio-cells':
+    const: 2
+
+  gpio-ranges:
+    maxItems: 1
+
+  gpio-reserved-ranges: true
+
+  interrupt-controller: true
+
+  '#interrupt-cells':
+    const: 2
+
+  '#address-cells':
+    const: 0
+
+  interrupts-extended: true
+
+  google,irq-pad-mapping:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    description: |
+      Pad index corresponding to each entry in interrupts-extended when
+      per-pad interrupts route to distinct upstream SGIA inputs.
+
+  power-domains:
+    maxItems: 1
+
+  power-domain-names:
+    const: csr_access_pd
+
+patternProperties:
+  '^[a-z0-9][a-z0-9-]*-pins$':
+    type: object
+    additionalProperties: false
+
+    patternProperties:
+      '^[a-z0-9][a-z0-9-]*-cfg$':
+        type: object
+        allOf:
+          - $ref: pinmux-node.yaml#
+          - $ref: pincfg-node.yaml#
+
+        properties:
+          pins:
+            minItems: 1
+            maxItems: 16
+            items:
+              pattern: '^PAD([0-9]|[1-9][0-9]|1[01][0-9]|12[0-2])$'
+
+          function:
+            enum:
+              - gpio
+              - func1
+              - func2
+              - func3
+
+          bias-disable: true
+          bias-pull-up:
+            type: boolean
+          bias-pull-down:
+            type: boolean
+          drive-strength:
+            minimum: 0
+            maximum: 15
+          input-enable: true
+          output-disable: true
+          output-enable: true
+          output-high: true
+          output-low: true
+
+        required:
+          - pins
+
+        unevaluatedProperties: false
+
+required:
+  - compatible
+  - reg
+  - gpio-controller
+  - '#gpio-cells'
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    pinctrl@49be000 {
+        compatible = "google,malibu-pcie-pinctrl";
+        reg = <0x49be000 0x5000>;
+        gpio-controller;
+        #gpio-cells = <2>;
+    };
