@@ -14,10 +14,12 @@
 #include <linux/lockdep.h>
 #include <linux/mailbox_client.h>
 #include <linux/malibu-cpm.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_irq.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm.h>
 #include <linux/pm_domain.h>
@@ -51,6 +53,21 @@
 #define MALIBU_CPM_HSION_DOMAIN		7
 #define MALIBU_CPM_HSIOS_DOMAIN		8
 #define MALIBU_CPM_LSIOE_DOMAIN		5
+#define MALIBU_CPM_THERMAL_DESTINATION	0x0c
+#define MALIBU_CPM_THERMAL_TIMEOUT_MS	3000
+#define MALIBU_CPM_THERMAL_OP_TMU_GET_TEMP	0x01
+#define MALIBU_CPM_THERMAL_OP_NTC_ENABLE	0x08
+#define MALIBU_CPM_THERMAL_OP_NTC_READ_TEMP	0x09
+#define MALIBU_CPM_THERMAL_OP_NTC_CLEAR_DATA	0x16
+#define MALIBU_CPM_THERMAL_HW_ID	GENMASK(23, 16)
+#define MALIBU_CPM_THERMAL_STATUS	GENMASK(31, 24)
+#define MALIBU_CPM_THERMAL_TMU_TEMP	GENMASK(7, 0)
+#define MALIBU_CPM_THERMAL_NTC_RAW	GENMASK(15, 0)
+#define MALIBU_CPM_THERMAL_NTC_MIN_RAW	500U
+#define MALIBU_CPM_THERMAL_NTC_OPEN_RAW	0xffffU
+#define MALIBU_CPM_THERMAL_SVC_TMU	0
+#define MALIBU_CPM_THERMAL_SVC_NTC	1
+#define MALIBU_CPM_THERMAL_NTC_CHANNELS	8
 #define MALIBU_CPM_CLOCK_TIMEOUT_MS	1000
 #define MALIBU_CPM_RESET_TIMEOUT_MS	3000
 #define MALIBU_CPM_DISPLAY_DOMAIN	0x23
@@ -99,6 +116,8 @@ struct malibu_cpm {
 	struct mutex request_lock;
 	/* Serialize tokenless power transitions across all domains. */
 	struct mutex transition_lock;
+	/* Serialize one-time NTC channel initialization. */
+	struct mutex ntc_lock;
 	/* Protect response and transition state against the RX callback. */
 	spinlock_t response_lock;
 	u32 frame[4];
@@ -112,6 +131,7 @@ struct malibu_cpm {
 	bool awaiting_reply;
 	bool awaiting_transition;
 	bool transition_stalled;
+	bool ntc_enabled;
 	bool running;
 	bool remote_reset;
 	bool stalled;
@@ -370,6 +390,184 @@ int malibu_cpm_ufs_decouple_enable(struct device *supplier)
 	return malibu_cpm_write_ufs_enable(cpm, MALIBU_CPM_UFS_VCCQ_CONTROL);
 }
 EXPORT_SYMBOL_GPL(malibu_cpm_ufs_decouple_enable);
+
+static const s8 malibu_cpm_tmu_hw_tzid[] = {
+	[0] = 0,	/* BIG */
+	[1] = -1,
+	[2] = 1,	/* MID */
+	[3] = -1,
+	[4] = 5,	/* GPU */
+	[5] = 6,	/* TPU */
+	[6] = 7,	/* AUR */
+	[7] = -1,
+	[8] = 11,	/* MEMSS */
+	[9] = -1,
+	[10] = 2,	/* MIDLL */
+	[11] = 3,	/* CME */
+	[12] = 4,	/* DSU */
+	[13] = 8,	/* ISPFE */
+	[14] = 9,	/* ISPBE */
+	[15] = 10,	/* C3P */
+	[16] = 12,	/* AOSS */
+};
+
+static const struct {
+	u16 adc;
+	s32 temp_mc;
+} malibu_cpm_ntc_lut[] = {
+	{ 63500, -23000 },
+	{ 61000, -10000 },
+	{ 58000, -1000 },
+	{ 57000, 2000 },
+	{ 52000, 12000 },
+	{ 47000, 20000 },
+	{ 33000, 40000 },
+	{ 26000, 50000 },
+	{ 20000, 61000 },
+	{ 18000, 64000 },
+	{ 15000, 71000 },
+	{ 10000, 86000 },
+	{ 2900, 132000 },
+};
+
+static int malibu_cpm_ntc_adc_to_mc(u16 adc)
+{
+	unsigned int i;
+
+	if (adc >= malibu_cpm_ntc_lut[0].adc)
+		return malibu_cpm_ntc_lut[0].temp_mc;
+
+	for (i = 0; i < ARRAY_SIZE(malibu_cpm_ntc_lut) - 1; i++) {
+		u16 hi_adc = malibu_cpm_ntc_lut[i].adc;
+		u16 lo_adc = malibu_cpm_ntc_lut[i + 1].adc;
+		s32 lo_mc = malibu_cpm_ntc_lut[i].temp_mc;
+		s32 hi_mc = malibu_cpm_ntc_lut[i + 1].temp_mc;
+
+		if (adc >= lo_adc) {
+			s64 num = (s64)(adc - lo_adc) * (lo_mc - hi_mc);
+
+			return hi_mc + (int)div_s64(num, hi_adc - lo_adc);
+		}
+	}
+
+	return malibu_cpm_ntc_lut[ARRAY_SIZE(malibu_cpm_ntc_lut) - 1].temp_mc;
+}
+
+static int malibu_cpm_thermal_xfer(struct malibu_cpm *cpm, u8 op, u8 hw_id,
+				   u32 *reply_word)
+{
+	const u32 payload[] = {
+		FIELD_PREP(MALIBU_CPM_THERMAL_HW_ID, hw_id) | op, 0, 0,
+	};
+	u32 reply[3];
+	int ret;
+
+	ret = malibu_cpm_request(cpm, MALIBU_CPM_THERMAL_DESTINATION, payload,
+				 MALIBU_CPM_THERMAL_TIMEOUT_MS, 0, reply);
+	if (ret)
+		return ret;
+
+	if ((s8)FIELD_GET(MALIBU_CPM_THERMAL_STATUS, reply[0]))
+		return -ENODATA;
+
+	if (reply_word)
+		*reply_word = reply[1];
+	return 0;
+}
+
+static int malibu_cpm_ensure_ntc_enabled(struct malibu_cpm *cpm)
+{
+	int ret;
+
+	if (READ_ONCE(cpm->ntc_enabled))
+		return 0;
+
+	guard(mutex)(&cpm->ntc_lock);
+	if (cpm->ntc_enabled)
+		return 0;
+
+	ret = malibu_cpm_thermal_xfer(cpm, MALIBU_CPM_THERMAL_OP_NTC_ENABLE,
+				      0, NULL);
+	if (ret)
+		return ret;
+
+	ret = malibu_cpm_thermal_xfer(cpm, MALIBU_CPM_THERMAL_OP_NTC_CLEAR_DATA,
+				      0, NULL);
+	if (ret)
+		return ret;
+
+	/* Allow the SAR ADC time to publish an initial sample after clear. */
+	msleep(30);
+	WRITE_ONCE(cpm->ntc_enabled, true);
+	return 0;
+}
+
+/**
+ * malibu_cpm_read_thermal - read a Malibu CPM TMU or NTC sensor temperature
+ * @supplier: parent CPM device (google,malibu-cpm-io)
+ * @service: sensor domain selector (0 = on-die TMU, 1 = board NTC)
+ * @sensor_id: DT thermal-sensor channel index
+ * @temp_mc: output temperature in millidegrees Celsius
+ */
+int malibu_cpm_read_thermal(struct device *supplier, u8 service, u8 sensor_id,
+			    int *temp_mc)
+{
+	struct malibu_cpm *cpm;
+	u32 word;
+	u8 hw_id;
+	u8 op;
+	int ret;
+
+	if (!supplier || !temp_mc)
+		return -EINVAL;
+
+	if (service == MALIBU_CPM_THERMAL_SVC_TMU) {
+		if (sensor_id >= ARRAY_SIZE(malibu_cpm_tmu_hw_tzid) ||
+		    malibu_cpm_tmu_hw_tzid[sensor_id] < 0)
+			return -EINVAL;
+		hw_id = malibu_cpm_tmu_hw_tzid[sensor_id];
+		op = MALIBU_CPM_THERMAL_OP_TMU_GET_TEMP;
+	} else if (service == MALIBU_CPM_THERMAL_SVC_NTC) {
+		if (sensor_id >= MALIBU_CPM_THERMAL_NTC_CHANNELS)
+			return -EINVAL;
+		hw_id = sensor_id;
+		op = MALIBU_CPM_THERMAL_OP_NTC_READ_TEMP;
+	} else {
+		return -EINVAL;
+	}
+
+	guard(device)(supplier);
+	if (supplier->driver != &malibu_cpm_driver.driver)
+		return -EPROBE_DEFER;
+
+	cpm = dev_get_drvdata(supplier);
+	if (!cpm)
+		return -EPROBE_DEFER;
+
+	if (service == MALIBU_CPM_THERMAL_SVC_NTC) {
+		ret = malibu_cpm_ensure_ntc_enabled(cpm);
+		if (ret)
+			return ret;
+	}
+
+	ret = malibu_cpm_thermal_xfer(cpm, op, hw_id, &word);
+	if (ret)
+		return ret;
+
+	if (service == MALIBU_CPM_THERMAL_SVC_TMU) {
+		*temp_mc = (int)FIELD_GET(MALIBU_CPM_THERMAL_TMU_TEMP, word) * 1000;
+	} else {
+		u16 raw = FIELD_GET(MALIBU_CPM_THERMAL_NTC_RAW, word);
+
+		if (raw < MALIBU_CPM_THERMAL_NTC_MIN_RAW ||
+		    raw == MALIBU_CPM_THERMAL_NTC_OPEN_RAW)
+			return -ENODATA;
+		*temp_mc = malibu_cpm_ntc_adc_to_mc(raw);
+	}
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(malibu_cpm_read_thermal);
 
 struct malibu_cpm_usb2_rail {
 	struct regulator_desc desc;
@@ -1767,6 +1965,7 @@ static int malibu_cpm_probe(struct platform_device *pdev)
 	cpm->sequence = 1;
 	mutex_init(&cpm->request_lock);
 	mutex_init(&cpm->transition_lock);
+	mutex_init(&cpm->ntc_lock);
 	mutex_init(&cpm->irq_bus_lock);
 	spin_lock_init(&cpm->response_lock);
 	init_completion(&cpm->tx_done);
@@ -1819,6 +2018,9 @@ static int malibu_cpm_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to register CPM IRQ domain\n");
 	platform_set_drvdata(pdev, cpm);
+	ret = devm_of_platform_populate(dev);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to populate CPM children\n");
 	return 0;
 }
 
