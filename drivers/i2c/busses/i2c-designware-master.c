@@ -688,11 +688,14 @@ irqreturn_t i2c_dw_isr_master(struct dw_i2c_dev *dev)
 {
 	unsigned int stat, enabled;
 
+	if (pm_runtime_suspended(dev->dev) || READ_ONCE(dev->suspended))
+		return IRQ_NONE;
+
 	regmap_read(dev->map, DW_IC_ENABLE, &enabled);
 	regmap_read(dev->map, DW_IC_RAW_INTR_STAT, &stat);
 	if (!enabled || !(stat & ~DW_IC_INTR_ACTIVITY))
 		return IRQ_NONE;
-	if (pm_runtime_suspended(dev->dev) || stat == GENMASK(31, 0))
+	if (stat == GENMASK(31, 0))
 		return IRQ_NONE;
 	dev_dbg(dev->dev, "enabled=%#x stat=%#x\n", enabled, stat);
 
@@ -876,6 +879,14 @@ i2c_dw_xfer_common(struct dw_i2c_dev *dev, struct i2c_msg msgs[], int num)
 	PM_RUNTIME_ACQUIRE_AUTOSUSPEND(dev->dev, pm);
 	if (PM_RUNTIME_ACQUIRE_ERR(&pm))
 		return -ENXIO;
+
+	/*
+	 * PM_RUNTIME_ACQUIRE_AUTOSUSPEND() uses RPM_TRANSPARENT, which returns
+	 * 0 even when runtime PM has been disabled while suspended (such as
+	 * during shutdown); refuse MMIO access if still suspended.
+	 */
+	if (READ_ONCE(dev->suspended) || pm_runtime_status_suspended(dev->dev))
+		return -ESHUTDOWN;
 
 	ret = i2c_dw_acquire_lock(dev);
 	if (ret)
