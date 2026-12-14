@@ -1028,3 +1028,4 @@ module_platform_driver(gsa_driver);
 
 MODULE_DESCRIPTION("Google GSA mailbox");
 MODULE_LICENSE("GPL");
+MODULE_SOFTDEP("pre: trusty-virtio trusty-ipc");
