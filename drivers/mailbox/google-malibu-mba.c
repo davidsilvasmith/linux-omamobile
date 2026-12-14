@@ -257,14 +257,20 @@ static void malibu_mba_quiesce_hw_locked(struct malibu_mba *mba)
 static void malibu_mba_quiesce_hw(struct malibu_mba *mba, bool atomic_ctx)
 {
 	bool need_disable = false;
-	bool locked = true;
+	bool locked;
 	unsigned long flags = 0;
 	u32 config;
 
-	if (atomic_ctx)
+	if (atomic_ctx) {
 		locked = spin_trylock_irqsave(&mba->lock, flags);
-	else
+		if (!locked) {
+			dev_warn(mba->controller.dev,
+				 "mailbox restart could not lock queue for quiesce\n");
+			return;
+		}
+	} else {
 		spin_lock_irqsave(&mba->lock, flags);
+	}
 
 	mba->started = false;
 	config = readl(mba->base + MALIBU_MBA_IRQ_CONTROL);
@@ -275,22 +281,24 @@ static void malibu_mba_quiesce_hw(struct malibu_mba *mba, bool atomic_ctx)
 		mba->irq_disabled = true;
 		need_disable = true;
 	}
-	if (locked)
-		spin_unlock_irqrestore(&mba->lock, flags);
+	spin_unlock_irqrestore(&mba->lock, flags);
 
 	if (need_disable)
 		disable_irq(mba->irq);
 
 	if (atomic_ctx) {
 		locked = spin_trylock_irqsave(&mba->lock, flags);
+		if (!locked) {
+			dev_warn(mba->controller.dev,
+				 "mailbox restart skipped RX drain: queue is busy\n");
+			return;
+		}
 	} else {
 		spin_lock_irqsave(&mba->lock, flags);
-		locked = true;
 	}
 
 	malibu_mba_quiesce_hw_locked(mba);
-	if (locked)
-		spin_unlock_irqrestore(&mba->lock, flags);
+	spin_unlock_irqrestore(&mba->lock, flags);
 }
 
 static int malibu_mba_restart_notify(struct notifier_block *nb,
