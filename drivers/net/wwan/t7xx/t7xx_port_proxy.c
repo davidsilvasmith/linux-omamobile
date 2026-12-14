@@ -1060,6 +1060,43 @@ static struct t7xx_port *t7xx_port_proxy_find_port(struct t7xx_pci_dev *t7xx_dev
 	return NULL;
 }
 
+void t7xx_port_log_erec_summary(struct device *dev, const char *tag,
+				const u8 *buf, size_t len)
+{
+	char ascii[384];
+	size_t i = 0, pos = 0;
+
+	if (!buf || !len)
+		return;
+
+	dev_info(dev, "a900a_hs_trace erec_hdr tag=%s len=%zu head=%*ph\n",
+		 tag, len, (int)min_t(size_t, len, 64), buf);
+
+	while (i < len && pos + 2 < sizeof(ascii)) {
+		size_t run_start;
+		size_t run_len;
+		size_t copy_len;
+
+		while (i < len && (buf[i] < 0x20 || buf[i] > 0x7e))
+			i++;
+		run_start = i;
+		while (i < len && buf[i] >= 0x20 && buf[i] <= 0x7e)
+			i++;
+		run_len = i - run_start;
+		if (run_len < 3)
+			continue;
+		if (pos)
+			ascii[pos++] = ' ';
+		copy_len = min(run_len, sizeof(ascii) - 1 - pos);
+		memcpy(ascii + pos, buf + run_start, copy_len);
+		pos += copy_len;
+	}
+	ascii[pos] = '\0';
+	if (pos)
+		dev_info(dev, "a900a_hs_trace erec_ascii tag=%s len=%zu text=%s\n",
+			 tag, len, ascii);
+}
+
 /**
  * t7xx_port_proxy_recv_skb() - Dispatch received skb.
  * @queue: CLDMA queue.
@@ -1104,6 +1141,11 @@ int t7xx_port_proxy_recv_skb(struct cldma_queue *queue, struct sk_buff *skb)
 				     channel, skb_len, md_st,
 				     le32_to_cpu(ccci_h->packet_header),
 				     le32_to_cpu(ccci_h->ex_msg));
+		if (le32_to_cpu(ccci_h->ex_msg) == MD_EX_CHK_ACK_ID &&
+		    skb_len > sizeof(*ccci_h) && !skb_linearize(skb))
+			t7xx_port_log_erec_summary(dev, "rx_unmapped",
+						   skb->data + sizeof(*ccci_h),
+						   skb->len - sizeof(*ccci_h));
 		goto drop_skb;
 	}
 
