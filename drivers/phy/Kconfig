@@ -91,6 +91,16 @@ config PHY_ECONET_PCIE
 	  callback for PCIe GEN1 and GEN2 ports. This PHY is found on
 	  EcoNet SoCs including EN751221 and EN7528.
 
+config PHY_GOOGLE_MALIBU_PCIE
+	tristate "Google Malibu PCIe PHY driver"
+	depends on OF && (ARM64 || COMPILE_TEST)
+	select GENERIC_PHY
+	help
+	  Enable support for the PCIe PHY on Google Tensor G6 (Malibu).
+	  Provides device tree resource mapping, runtime PM power-domain
+	  sequencing, and generic PHY lifecycle hooks for Malibu PCIe.
+	  To build this driver as a module, choose M here.
+
 config PHY_GOOGLE_USB
 	tristate "Google Tensor SoC USB PHY driver"
 	select GENERIC_PHY
