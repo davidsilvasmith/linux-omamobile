@@ -153,6 +153,7 @@ examples:
             phys = <&pcie_phy>;
             phy-names = "pcie";
             reset-gpios = <&pcie_pinctrl 3 GPIO_ACTIVE_LOW>;
+            supports-clkreq;
             #interrupt-cells = <1>;
             interrupt-map-mask = <0 0 0 7>;
             interrupt-map = <0 0 0 1 &pcie1_intc 0>,
