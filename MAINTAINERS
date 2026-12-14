@@ -11204,6 +11204,7 @@ P:	Documentation/process/maintainer-soc-clean-dts.rst
 C:	irc://irc.oftc.net/pixel6-kernel-dev
 F:	Documentation/devicetree/bindings/clock/google,gs101-clock.yaml
 F:	Documentation/devicetree/bindings/clock/google,gs201-clock.yaml
+F:	Documentation/devicetree/bindings/clock/google,malibu-cpm-io.yaml
 F:	Documentation/devicetree/bindings/clock/google,zuma-clock.yaml
 F:	Documentation/devicetree/bindings/clock/google,zumapro*
 F:	Documentation/devicetree/bindings/devfreq/google,gs201-mif.yaml
@@ -11215,6 +11216,7 @@ F:	Documentation/devicetree/bindings/soc/google/google,gs101-pmu-intr-gen.yaml
 F:	Documentation/devicetree/bindings/soc/google/google,gs201-bcl.yaml
 F:	Documentation/devicetree/bindings/usb/google,lga-dwc3.yaml
 F:	arch/arm64/boot/dts/exynos/google/
+F:	drivers/clk/clk-google-malibu-cpm.c
 F:	drivers/clk/samsung/clk-gs101.c
 F:	drivers/clk/samsung/clk-gs201.c
 F:	drivers/clk/samsung/clk-zuma.c
@@ -11231,6 +11233,8 @@ F:	drivers/usb/dwc3/dwc3-google.c
 F:	drivers/watchdog/google-malibu-wdt.c
 F:	include/dt-bindings/clock/google,gs101*
 F:	include/dt-bindings/clock/google,gs201*
+F:	include/dt-bindings/clock/google,malibu-cpm-io.h
+F:	include/linux/malibu-cpm.h
 F:	include/dt-bindings/clock/google,zuma-acpm.h
 F:	include/dt-bindings/clock/google,zuma.h
 F:	include/dt-bindings/clock/google,zumapro*
