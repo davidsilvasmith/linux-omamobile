@@ -98,7 +98,11 @@ static int t7xx_port_ctrl_tx(struct t7xx_port *port, struct sk_buff *skb)
 	port_conf = port->port_conf;
 	ctl = port->t7xx_dev->md->fsm_ctl;
 	md_state = t7xx_fsm_get_md_state(ctl);
-	if (md_state == MD_STATE_WAITING_FOR_HS1 || md_state == MD_STATE_WAITING_FOR_HS2) {
+	if (md_state == MD_STATE_WAITING_FOR_HS1 ||
+	    md_state == MD_STATE_WAITING_FOR_HS2 ||
+	    md_state == MD_STATE_STOPPED ||
+	    md_state == MD_STATE_WAITING_TO_STOP ||
+	    md_state == MD_STATE_INVALID) {
 		dev_warn(port->dev, "Cannot write to %s port when md_state=%d\n",
 			 port_conf->name, md_state);
 		return -ENODEV;
@@ -114,7 +118,7 @@ static int t7xx_port_ctrl_tx(struct t7xx_port *port, struct sk_buff *skb)
 			dev_kfree_skb(cloned);
 			dev_err(port->dev, "Write error on %s port, %d\n",
 				port_conf->name, ret);
-			return cnt ? cnt + ret : ret;
+			return cnt ? cnt : ret;
 		}
 		cnt += cur->len;
 		if (cur == skb)
@@ -133,7 +137,7 @@ static int t7xx_port_wwan_tx(struct wwan_port *port, struct sk_buff *skb)
 	const struct t7xx_port_conf *port_conf = port_private->port_conf;
 	int ret;
 
-	if (!port_private->chan_enable)
+	if (!READ_ONCE(port_private->chan_enable))
 		return -EINVAL;
 
 	if (port_conf->port_type != WWAN_PORT_FASTBOOT)
@@ -209,7 +213,7 @@ static int t7xx_port_wwan_recv_skb(struct t7xx_port *port, struct sk_buff *skb)
 static int t7xx_port_wwan_enable_chl(struct t7xx_port *port)
 {
 	spin_lock(&port->port_update_lock);
-	port->chan_enable = true;
+	WRITE_ONCE(port->chan_enable, true);
 	spin_unlock(&port->port_update_lock);
 
 	return 0;
@@ -218,7 +222,7 @@ static int t7xx_port_wwan_enable_chl(struct t7xx_port *port)
 static int t7xx_port_wwan_disable_chl(struct t7xx_port *port)
 {
 	spin_lock(&port->port_update_lock);
-	port->chan_enable = false;
+	WRITE_ONCE(port->chan_enable, false);
 	spin_unlock(&port->port_update_lock);
 
 	return 0;
