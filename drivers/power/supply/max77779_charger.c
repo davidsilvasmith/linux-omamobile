@@ -111,6 +111,7 @@ MODULE_PARM_DESC(follow_source,
 #define GUARD_HYST_DECIC		20	/* 2.0 C into a band before relaxing */
 #define GUARD_MAX_BANDS			7
 #define GUARD_MAX_TIERS			7
+#define MAX77779_STOP_RESUME_GAP	5	/* resume at end - 5 */
 
 /**
  * struct max77779_guard_table - a board's step-charging policy
@@ -232,6 +233,9 @@ struct max77779_charger {
 	int behaviour;
 	bool held;		/* charge inhibited through charge_behaviour */
 	bool guard_inhibit;	/* charge inhibited by the temperature guard */
+	bool stop_inhibit;	/* charge inhibited at end_threshold */
+	int end_threshold;
+	bool work_ready;
 	bool guard_active;
 	bool guard_warned;
 	bool guard_no_reading;	/* the last look found no reading */
@@ -286,11 +290,11 @@ static int max77779_charger_set_mode(struct max77779_charger *chg,
 				  MAX77779_MODE, mode);
 }
 
-/* Charging and buck unless the user or the guard holds charging off */
+/* Charging and buck unless the user, guard or threshold holds charging off */
 static unsigned int max77779_charger_wanted_mode(struct max77779_charger *chg)
 {
-	return chg->held || chg->guard_inhibit ? MAX77779_MODE_BUCK :
-						 MAX77779_MODE_CHG_BUCK;
+	return (chg->held || chg->guard_inhibit || chg->stop_inhibit) ?
+	       MAX77779_MODE_BUCK : MAX77779_MODE_CHG_BUCK;
 }
 
 /*
@@ -404,7 +408,7 @@ static int max77779_charger_status(struct max77779_charger *chg, int *status)
 
 	if (!(ok & MAX77779_INPUT_OK))
 		*status = POWER_SUPPLY_STATUS_DISCHARGING;
-	else if (chg->held || chg->guard_inhibit)
+	else if (chg->held || chg->guard_inhibit || READ_ONCE(chg->stop_inhibit))
 		*status = POWER_SUPPLY_STATUS_NOT_CHARGING;
 	else
 		switch (FIELD_GET(MAX77779_CHG_DTLS, dtls)) {
@@ -436,7 +440,8 @@ static int max77779_charger_charge_type(struct max77779_charger *chg, int *type)
 	if (ret)
 		return ret;
 
-	if (!(ok & MAX77779_INPUT_OK) || chg->held || chg->guard_inhibit) {
+	if (!(ok & MAX77779_INPUT_OK) || chg->held || chg->guard_inhibit ||
+	    READ_ONCE(chg->stop_inhibit)) {
 		*type = POWER_SUPPLY_CHARGE_TYPE_NONE;
 		return 0;
 	}
@@ -527,6 +532,10 @@ static int max77779_charger_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
 		val->intval = chg->behaviour;
 		return 0;
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
+		scoped_guard(mutex, &chg->lock)
+			val->intval = chg->end_threshold;
+		return 0;
 	default:
 		return -EINVAL;
 	}
@@ -539,6 +548,19 @@ static int max77779_charger_set_property(struct power_supply *psy,
 	struct max77779_charger *chg = power_supply_get_drvdata(psy);
 	bool hold, was, was_left;
 	int ret;
+
+	if (psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD) {
+		if (val->intval < 1 || val->intval > 100)
+			return -EINVAL;
+		scoped_guard(mutex, &chg->lock) {
+			chg->end_threshold = val->intval;
+			if (chg->work_ready)
+				mod_delayed_work(system_freezable_wq,
+						 &chg->guard_work, 0);
+		}
+		power_supply_changed(chg->psy);
+		return 0;
+	}
 
 	if (psp != POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR)
 		return -EINVAL;
@@ -578,7 +600,8 @@ static int max77779_charger_set_property(struct power_supply *psy,
 static int max77779_charger_property_is_writeable(struct power_supply *psy,
 						  enum power_supply_property psp)
 {
-	return psp == POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR;
+	return psp == POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR ||
+	       psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD;
 }
 
 static const enum power_supply_property max77779_charger_props[] = {
@@ -590,6 +613,7 @@ static const enum power_supply_property max77779_charger_props[] = {
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,
 	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
 };
 
 static const struct power_supply_desc max77779_charger_desc = {
@@ -891,6 +915,69 @@ static void guard_release(struct max77779_charger *chg)
 	dev_info(chg->dev, "temperature guard off\n");
 }
 
+static int max77779_charger_stop_read_soc(int *soc)
+{
+	union power_supply_propval val;
+	struct power_supply *psy;
+	int ret;
+
+	psy = power_supply_get_by_name(guard_psy);
+	if (!psy)
+		return -ENODEV;
+	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_CAPACITY, &val);
+	power_supply_put(psy);
+	if (!ret)
+		*soc = val.intval;
+	return ret;
+}
+
+static void max77779_charger_stop_work(struct max77779_charger *chg)
+{
+	int end, soc = -1, resume;
+	bool stopped, was;
+	int ret = 0;
+
+	scoped_guard(mutex, &chg->lock) {
+		end = chg->end_threshold;
+		was = chg->stop_inhibit;
+	}
+
+	stopped = was;
+	if (end >= 100) {
+		stopped = false;
+	} else if (!max77779_charger_stop_read_soc(&soc)) {
+		if (!stopped) {
+			stopped = soc >= end;
+		} else {
+			resume = max(end - MAX77779_STOP_RESUME_GAP, 0);
+			stopped = soc > resume;
+		}
+	}
+
+	if (stopped == was)
+		return;
+
+	scoped_guard(mutex, &chg->lock) {
+		if (chg->end_threshold >= 100)
+			stopped = false;
+		if (stopped == chg->stop_inhibit)
+			return;
+		WRITE_ONCE(chg->stop_inhibit, stopped);
+		ret = max77779_charger_apply_mode(chg);
+		if (ret)
+			WRITE_ONCE(chg->stop_inhibit, was);
+	}
+
+	if (!ret) {
+		if (soc >= 0)
+			dev_info(chg->dev, "charge %s at %d %%\n",
+				 stopped ? "stopped" : "resumed", soc);
+		else
+			dev_info(chg->dev, "charge resumed: no limit\n");
+		power_supply_changed(chg->psy);
+	}
+}
+
 static void max77779_charger_guard(struct work_struct *work)
 {
 	struct max77779_charger *chg =
@@ -901,6 +988,8 @@ static void max77779_charger_guard(struct work_struct *work)
 	unsigned int next_ms = GUARD_PERIOD_MS;
 	unsigned int ok;
 	u32 fv, cc;
+
+	max77779_charger_stop_work(chg);
 
 	if (!temp_guard || !tbl) {
 		if (temp_guard && !chg->guard_warned) {
@@ -1123,14 +1212,17 @@ static void max77779_charger_restore(void *data)
 	guard_release(chg);
 	if (chg->otg)
 		regulator_disable(chg->boost);
-	if (chg->held || chg->otg || chg->otg_left)
+	if (chg->held || chg->stop_inhibit || chg->otg || chg->otg_left)
 		max77779_charger_set_mode(chg, MAX77779_MODE_CHG_BUCK);
+	WRITE_ONCE(chg->stop_inhibit, false);
 }
 
 static void max77779_charger_cancel_work(void *data)
 {
 	struct max77779_charger *chg = data;
 
+	scoped_guard(mutex, &chg->lock)
+		chg->work_ready = false;
 	cancel_delayed_work_sync(&chg->source_work);
 	cancel_delayed_work_sync(&chg->guard_work);
 	cancel_delayed_work_sync(&chg->poll);
@@ -1153,6 +1245,7 @@ int max77779_charger_probe(struct device *dev, struct regmap *map)
 	chg->map = map;
 	dev_set_drvdata(dev, chg);
 	chg->behaviour = POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO;
+	chg->end_threshold = 100;
 	chg->last = ~0U;
 	INIT_DELAYED_WORK(&chg->poll, max77779_charger_poll);
 	INIT_DELAYED_WORK(&chg->guard_work, max77779_charger_guard);
@@ -1232,6 +1325,8 @@ int max77779_charger_probe(struct device *dev, struct regmap *map)
 		return dev_err_probe(dev, PTR_ERR(rdev),
 				     "failed to register the OTG regulator\n");
 
+	scoped_guard(mutex, &chg->lock)
+		chg->work_ready = true;
 	queue_delayed_work(system_freezable_wq, &chg->poll, 0);
 	queue_delayed_work(system_freezable_wq, &chg->guard_work, 0);
 	if (!follow_source)
