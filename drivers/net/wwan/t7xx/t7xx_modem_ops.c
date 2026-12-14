@@ -645,27 +645,42 @@ static int t7xx_parse_host_rt_data(struct t7xx_fsm_ctl *ctl, struct t7xx_sys_inf
 	return 0;
 }
 
+static bool t7xx_hk_should_stop(struct t7xx_fsm_ctl *ctl)
+{
+	return ((current->flags & PF_KTHREAD) && kthread_should_stop()) ||
+	       READ_ONCE(ctl->stopping) ||
+	       READ_ONCE(ctl->curr_state) == FSM_STATE_STOPPED;
+}
+
+static int t7xx_core_info_reset(struct t7xx_fsm_ctl *ctl,
+				struct t7xx_sys_info *core,
+				enum t7xx_fsm_event_state exit_event)
+{
+	bool ongoing = core->handshake_ongoing;
+
+	core->ready = false;
+	core->handshake_ongoing = false;
+	if (!ongoing || !ctl)
+		return 0;
+
+	return t7xx_fsm_append_event(ctl, exit_event, NULL, 0);
+}
+
 static int t7xx_core_reset(struct t7xx_modem *md)
 {
 	struct device *dev = &md->t7xx_dev->pdev->dev;
 	struct t7xx_fsm_ctl *ctl = md->fsm_ctl;
+	int ret_md, ret_ap;
 
-	md->core_md.ready = false;
+	ret_md = t7xx_core_info_reset(ctl, &md->core_md, FSM_EVENT_MD_HS2_EXIT);
+	ret_ap = t7xx_core_info_reset(ctl, &md->core_ap, FSM_EVENT_AP_HS2_EXIT);
 
 	if (!ctl) {
 		dev_err(dev, "FSM is not initialized\n");
 		return -EINVAL;
 	}
 
-	if (md->core_md.handshake_ongoing) {
-		int ret = t7xx_fsm_append_event(ctl, FSM_EVENT_MD_HS2_EXIT, NULL, 0);
-
-		if (ret)
-			return ret;
-	}
-
-	md->core_md.handshake_ongoing = false;
-	return 0;
+	return ret_md ? ret_md : ret_ap;
 }
 
 static void t7xx_core_hk_handler(struct t7xx_modem *md, struct t7xx_sys_info *core_info,
@@ -680,7 +695,7 @@ static void t7xx_core_hk_handler(struct t7xx_modem *md, struct t7xx_sys_info *co
 
 	t7xx_prepare_host_rt_data_query(core_info);
 
-	while (!kthread_should_stop() && !READ_ONCE(ctl->stopping)) {
+	while (!t7xx_hk_should_stop(ctl)) {
 		bool event_received = false;
 
 		spin_lock_irqsave(&ctl->event_lock, flags);
@@ -702,9 +717,8 @@ static void t7xx_core_hk_handler(struct t7xx_modem *md, struct t7xx_sys_info *co
 			break;
 
 		wait_event_interruptible(ctl->event_wq, !list_empty(&ctl->event_queue) ||
-					 kthread_should_stop() ||
-					 READ_ONCE(ctl->stopping));
-		if (kthread_should_stop() || READ_ONCE(ctl->stopping))
+					 t7xx_hk_should_stop(ctl));
+		if (t7xx_hk_should_stop(ctl))
 			goto err_free_event;
 	}
 
@@ -950,15 +964,21 @@ static struct t7xx_modem *t7xx_md_alloc(struct t7xx_pci_dev *t7xx_dev)
 int t7xx_md_reset(struct t7xx_pci_dev *t7xx_dev)
 {
 	struct t7xx_modem *md = t7xx_dev->md;
+	int ret;
 
 	md->md_init_finish = false;
-	md->exp_id = 0;
 	t7xx_fsm_reset(md);
+	ret = t7xx_core_reset(md);
+	if (md->fsm_ctl)
+		wake_up_all(&md->fsm_ctl->event_wq);
+	cancel_work_sync(&md->handshake_work);
+	cancel_work_sync(&md->ap_handshake_work);
+	md->exp_id = 0;
 	t7xx_cldma_reset(md->md_ctrl[CLDMA_ID_MD]);
 	t7xx_cldma_reset(md->md_ctrl[CLDMA_ID_AP]);
 	t7xx_port_proxy_reset(md->port_prox);
 	md->md_init_finish = true;
-	return t7xx_core_reset(md);
+	return ret;
 }
 
 /**
