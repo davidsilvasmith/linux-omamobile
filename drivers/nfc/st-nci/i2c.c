@@ -383,6 +383,7 @@ static const struct of_device_id of_st_nci_i2c_match[] = {
 	{ .compatible = "st,st21nfcc-i2c" },
 	/* Plain NCI, without NDLC framing */
 	{ .compatible = "st,st54j-i2c", .data = (void *)true },
+	{ .compatible = "st,st21nfc", .data = (void *)true },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, of_st_nci_i2c_match);
