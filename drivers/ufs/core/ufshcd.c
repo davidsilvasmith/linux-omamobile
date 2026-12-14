@@ -3089,9 +3089,11 @@ static bool ufshcd_is_write_cmd(const struct scsi_cmnd *cmd)
 
 	switch (cmd->cmnd[0]) {
 	case FORMAT_UNIT:
+	case ERASE:
 	case SYNCHRONIZE_CACHE:
 	case SYNCHRONIZE_CACHE_16:
 	case UNMAP:
+	case SANITIZE:
 	case WRITE_6:
 	case WRITE_10:
 	case WRITE_12:
@@ -3102,7 +3104,9 @@ static bool ufshcd_is_write_cmd(const struct scsi_cmnd *cmd)
 	case WRITE_SAME:
 	case WRITE_SAME_16:
 	case WRITE_BUFFER:
+	case PERSISTENT_RESERVE_OUT:
 	case SECURITY_PROTOCOL_OUT:
+	case ZBC_OUT:
 		return true;
 	default:
 		return false;
