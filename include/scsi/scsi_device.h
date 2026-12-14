@@ -220,6 +220,7 @@ struct scsi_device {
 	unsigned read_before_ms:1;	/* perform a READ before MODE SENSE */
 	unsigned no_report_opcodes:1;	/* no REPORT SUPPORTED OPERATION CODES */
 	unsigned no_write_same:1;	/* no WRITE SAME command */
+	unsigned force_read_only:1;	/* host requires read-only disk */
 	unsigned use_16_for_rw:1; /* Use read/write(16) over read/write(10) */
 	unsigned use_16_for_sync:1;	/* Use sync (16) over sync (10) */
 	unsigned skip_ms_page_8:1;	/* do not use MODE SENSE page 0x08 */

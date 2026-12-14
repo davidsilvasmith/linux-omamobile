@@ -398,7 +398,7 @@ static void ufshcd_disable_intr(struct ufs_hba *hba, u32 intrs)
 
 static void ufshcd_configure_wb(struct ufs_hba *hba)
 {
-	if (!ufshcd_is_wb_allowed(hba))
+	if ((hba->quirks & UFSHCD_QUIRK_READ_ONLY) || !ufshcd_is_wb_allowed(hba))
 		return;
 
 	ufshcd_wb_toggle(hba, true);
@@ -3085,6 +3085,33 @@ static int ufshcd_init_cmd_priv(struct Scsi_Host *host, struct scsi_cmnd *cmd)
 	return 0;
 }
 
+static bool ufshcd_is_write_cmd(const struct scsi_cmnd *cmd)
+{
+	if (cmd->sc_data_direction == DMA_TO_DEVICE)
+		return true;
+
+	switch (cmd->cmnd[0]) {
+	case FORMAT_UNIT:
+	case SYNCHRONIZE_CACHE:
+	case SYNCHRONIZE_CACHE_16:
+	case UNMAP:
+	case WRITE_6:
+	case WRITE_10:
+	case WRITE_12:
+	case WRITE_16:
+	case WRITE_VERIFY:
+	case WRITE_VERIFY_12:
+	case WRITE_VERIFY_16:
+	case WRITE_SAME:
+	case WRITE_SAME_16:
+	case WRITE_BUFFER:
+	case SECURITY_PROTOCOL_OUT:
+		return true;
+	default:
+		return false;
+	}
+}
+
 /**
  * ufshcd_queuecommand - main entry point for SCSI requests
  * @host: SCSI host pointer
@@ -3139,6 +3166,13 @@ static enum scsi_qc_status ufshcd_queuecommand(struct Scsi_Host *host,
 		goto out;
 	case UFSHCD_STATE_ERROR:
 		set_host_byte(cmd, DID_ERROR);
+		scsi_done(cmd);
+		goto out;
+	}
+
+	if (unlikely((hba->quirks & UFSHCD_QUIRK_READ_ONLY) &&
+		     ufshcd_is_write_cmd(cmd))) {
+		scsi_build_sense(cmd, 0, DATA_PROTECT, 0x27, 0x00);
 		scsi_done(cmd);
 		goto out;
 	}
@@ -5348,6 +5382,13 @@ link_startup:
 	do {
 		ufshcd_vops_link_startup_notify(hba, PRE_CHANGE);
 
+		ret = ufshcd_vops_prepare_link_startup(hba);
+		if (ret) {
+			ufshcd_update_evt_hist(hba, UFS_EVT_LINK_STARTUP_FAIL,
+					       (u32)ret);
+			goto out;
+		}
+
 		ret = ufshcd_dme_link_startup(hba);
 
 		/* check if device is detected by inter-connect layer */
@@ -5648,6 +5689,11 @@ static int ufshcd_sdev_configure(struct scsi_device *sdev,
 	 * resume, causing more messages and so on.
 	 */
 	sdev->silence_suspend = 1;
+
+	if (hba->quirks & UFSHCD_QUIRK_READ_ONLY) {
+		sdev->force_read_only = 1;
+		sdev->no_write_same = 1;
+	}
 
 	if (hba->vops && hba->vops->config_scsi_dev)
 		hba->vops->config_scsi_dev(sdev);
@@ -6298,6 +6344,9 @@ out:
  */
 static void ufshcd_force_reset_auto_bkops(struct ufs_hba *hba)
 {
+	if (hba->quirks & UFSHCD_QUIRK_READ_ONLY)
+		return;
+
 	if (ufshcd_keep_autobkops_enabled_except_suspend(hba)) {
 		hba->auto_bkops_enabled = false;
 		hba->ee_ctrl_mask |= MASK_EE_URGENT_BKOPS;
@@ -9163,9 +9212,16 @@ void ufshcd_parse_dev_ref_clk_freq(struct ufs_hba *hba, struct clk *refclk)
 
 static int ufshcd_set_dev_ref_clk(struct ufs_hba *hba)
 {
+	bool read_only = hba->quirks & UFSHCD_QUIRK_READ_ONLY_REF_CLK;
 	int err;
 	u32 ref_clk;
 	u32 freq = hba->dev_ref_clk_freq;
+
+	if (read_only && freq >= ARRAY_SIZE(ufs_ref_clk_freqs) - 1) {
+		dev_err(hba->dev,
+			"cannot validate bRefClkFreq without a valid host reference clock\n");
+		return -EINVAL;
+	}
 
 	err = ufshcd_query_attr_retry(hba, UPIU_QUERY_OPCODE_READ_ATTR,
 			QUERY_ATTR_IDN_REF_CLK_FREQ, 0, 0, &ref_clk);
@@ -9174,6 +9230,18 @@ static int ufshcd_set_dev_ref_clk(struct ufs_hba *hba)
 		dev_err(hba->dev, "failed reading bRefClkFreq. err = %d\n",
 			err);
 		goto out;
+	}
+
+	if (read_only) {
+		dev_info(hba->dev, "bRefClkFreq=%#x, expected %#x (%lu Hz)\n",
+			 ref_clk, freq, ufs_ref_clk_freqs[freq].freq_hz);
+		if (ref_clk != freq) {
+			dev_err(hba->dev,
+				"bRefClkFreq mismatch; leaving the device attribute unchanged\n");
+			return -EINVAL;
+		}
+
+		return 0;
 	}
 
 	if (ref_clk == freq)
@@ -9238,7 +9306,8 @@ static void ufshcd_set_timestamp_attr(struct ufs_hba *hba)
 	u64 ts_ns;
 	int err;
 
-	if (dev_info->wspecversion < 0x400 ||
+	if ((hba->quirks & UFSHCD_QUIRK_READ_ONLY) ||
+	    dev_info->wspecversion < 0x400 ||
 	    hba->dev_quirks & UFS_DEVICE_QUIRK_NO_TIMESTAMP_SUPPORT)
 		return;
 
@@ -9393,6 +9462,12 @@ static int ufshcd_post_device_init(struct ufs_hba *hba)
 {
 	int ret;
 
+	if (hba->quirks & UFSHCD_QUIRK_READ_ONLY_REF_CLK) {
+		ret = ufshcd_set_dev_ref_clk(hba);
+		if (ret)
+			return ret;
+	}
+
 	ufshcd_tune_unipro_params(hba);
 
 	/* UFS device is also active now */
@@ -9414,7 +9489,8 @@ static int ufshcd_post_device_init(struct ufs_hba *hba)
 	 * Set the right value to bRefClkFreq in LS_MODE before attempting to
 	 * switch to HS gears.
 	 */
-	if (ufshcd_get_op_mode(hba) == LS_MODE &&
+	if (!(hba->quirks & UFSHCD_QUIRK_READ_ONLY_REF_CLK) &&
+	    ufshcd_get_op_mode(hba) == LS_MODE &&
 	    hba->dev_ref_clk_freq != REF_CLK_FREQ_INVAL)
 		ufshcd_set_dev_ref_clk(hba);
 
