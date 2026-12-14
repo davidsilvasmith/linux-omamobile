@@ -24,6 +24,7 @@
 #include <linux/regulator/driver.h>
 #include <linux/regulator/machine.h>
 #include <linux/reset-controller.h>
+#include <linux/rtc.h>
 #include <linux/spinlock.h>
 #include <linux/suspend.h>
 #include <linux/unaligned.h>
@@ -308,7 +309,15 @@ static int malibu_cpm_request(struct malibu_cpm *cpm, u8 destination, const u32 
 
 #define MALIBU_CPM_REGULATOR_DESTINATION	0x0a
 #define MALIBU_CPM_REGULATOR_TIMEOUT_MS	3000
-#define MALIBU_CPM_REGULATOR_REQUEST	0x01000000
+#define MALIBU_CPM_PMIC_SVC_REGULATOR	1
+#define MALIBU_CPM_PMIC_SVC_RTC		2
+#define MALIBU_CPM_PMIC_SVC_GPIO	3
+#define MALIBU_CPM_RTC_EPOCH_2020	1577836800LL
+#define MALIBU_CPM_RTC_OP_READ_TIME	3
+#define MALIBU_CPM_RTC_OP_SET_TIME	4
+#define MALIBU_CPM_RTC_OP_ALARM_IRQ_EN	5
+#define MALIBU_CPM_RTC_OP_READ_ALARM	6
+#define MALIBU_CPM_RTC_OP_SET_ALARM	7
 #define MALIBU_CPM_REGULATOR_STATUS	GENMASK(31, 24)
 #define MALIBU_CPM_RAIL_GET_ENABLED	1
 #define MALIBU_CPM_RAIL_SET_ENABLED	2
@@ -368,11 +377,12 @@ struct malibu_cpm_usb2_rail {
 	bool must_be_on;
 };
 
-static int malibu_cpm_rail_request(struct malibu_cpm *cpm, unsigned int id,
-				   unsigned int op, u32 argument, u32 *value)
+static int malibu_cpm_pmic_xfer(struct malibu_cpm *cpm, u8 service,
+				unsigned int id, unsigned int op, u32 arg1,
+				u32 arg2, u32 *val1, u32 *val2)
 {
 	const u32 payload[] = {
-		MALIBU_CPM_REGULATOR_REQUEST | (op << 16) | id, argument, 0,
+		((u32)service << 24) | (op << 16) | id, arg1, arg2,
 	};
 	u32 reply[3];
 	int ret;
@@ -385,10 +395,164 @@ static int malibu_cpm_rail_request(struct malibu_cpm *cpm, unsigned int id,
 	if (reply[0] & MALIBU_CPM_REGULATOR_STATUS)
 		return -EPIPE;
 
-	if (value)
-		*value = reply[1];
+	if (val1)
+		*val1 = reply[1];
+	if (val2)
+		*val2 = reply[2];
 	return 0;
 }
+
+/**
+ * malibu_cpm_rtc_xfer - dispatch a DA9188 RTC operation via CPM
+ * @supplier: parent CPM device (google,malibu-cpm-io)
+ * @op: RTC operation selector
+ * @tm: RTC time payload for time read/set operations
+ * @alrm: RTC alarm payload for alarm read/set operations
+ * @enabled: alarm IRQ enable flag for alarm IRQ enable operations
+ */
+int malibu_cpm_rtc_xfer(struct device *supplier, enum malibu_cpm_rtc_op op,
+			struct rtc_time *tm, struct rtc_wkalrm *alrm,
+			unsigned int enabled)
+{
+#if IS_ENABLED(CONFIG_RTC_LIB)
+	struct malibu_cpm *cpm;
+	time64_t t;
+	u32 val1, val2;
+	int ret;
+
+	if (!supplier)
+		return -EINVAL;
+
+	switch (op) {
+	case MALIBU_CPM_RTC_READ_TIME:
+	case MALIBU_CPM_RTC_SET_TIME:
+		if (!tm)
+			return -EINVAL;
+		break;
+	case MALIBU_CPM_RTC_READ_ALARM:
+	case MALIBU_CPM_RTC_SET_ALARM:
+		if (!alrm)
+			return -EINVAL;
+		break;
+	case MALIBU_CPM_RTC_ALARM_IRQ_ENABLE:
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	guard(device)(supplier);
+	if (supplier->driver != &malibu_cpm_driver.driver)
+		return -EPROBE_DEFER;
+
+	cpm = dev_get_drvdata(supplier);
+	if (!cpm)
+		return -EPROBE_DEFER;
+
+	switch (op) {
+	case MALIBU_CPM_RTC_READ_TIME:
+		ret = malibu_cpm_pmic_xfer(cpm, MALIBU_CPM_PMIC_SVC_RTC, 0,
+					   MALIBU_CPM_RTC_OP_READ_TIME, 0, 0,
+					   &val1, NULL);
+		if (ret)
+			return ret;
+		rtc_time64_to_tm((time64_t)val1 + MALIBU_CPM_RTC_EPOCH_2020, tm);
+		return 0;
+	case MALIBU_CPM_RTC_SET_TIME:
+		t = rtc_tm_to_time64(tm);
+		if (t < MALIBU_CPM_RTC_EPOCH_2020 ||
+		    t - MALIBU_CPM_RTC_EPOCH_2020 > U32_MAX)
+			return -EINVAL;
+		return malibu_cpm_pmic_xfer(cpm, MALIBU_CPM_PMIC_SVC_RTC, 0,
+					    MALIBU_CPM_RTC_OP_SET_TIME,
+					    (u32)(t - MALIBU_CPM_RTC_EPOCH_2020),
+					    0, NULL, NULL);
+	case MALIBU_CPM_RTC_READ_ALARM:
+		ret = malibu_cpm_pmic_xfer(cpm, MALIBU_CPM_PMIC_SVC_RTC, 0,
+					   MALIBU_CPM_RTC_OP_READ_ALARM, 0, 0,
+					   &val1, &val2);
+		if (ret)
+			return ret;
+		alrm->enabled = !!val1;
+		alrm->pending = 0;
+		rtc_time64_to_tm((time64_t)val2 + MALIBU_CPM_RTC_EPOCH_2020,
+				 &alrm->time);
+		return 0;
+	case MALIBU_CPM_RTC_SET_ALARM:
+		t = rtc_tm_to_time64(&alrm->time);
+		if (t < MALIBU_CPM_RTC_EPOCH_2020 ||
+		    t - MALIBU_CPM_RTC_EPOCH_2020 > U32_MAX)
+			return -EINVAL;
+		return malibu_cpm_pmic_xfer(cpm, MALIBU_CPM_PMIC_SVC_RTC, 0,
+					    MALIBU_CPM_RTC_OP_SET_ALARM,
+					    alrm->enabled ? 1 : 0,
+					    (u32)(t - MALIBU_CPM_RTC_EPOCH_2020),
+					    NULL, NULL);
+	case MALIBU_CPM_RTC_ALARM_IRQ_ENABLE:
+		return malibu_cpm_pmic_xfer(cpm, MALIBU_CPM_PMIC_SVC_RTC, 0,
+					    MALIBU_CPM_RTC_OP_ALARM_IRQ_EN,
+					    enabled ? 1 : 0, 0, NULL, NULL);
+	default:
+		return -EINVAL;
+	}
+#else
+	return -EOPNOTSUPP;
+#endif
+}
+EXPORT_SYMBOL_GPL(malibu_cpm_rtc_xfer);
+
+static int malibu_cpm_pmic_request(struct malibu_cpm *cpm, u8 service,
+				   unsigned int id, unsigned int op,
+				   u32 argument, u32 *value)
+{
+	return malibu_cpm_pmic_xfer(cpm, service, id, op, argument, 0, value,
+				    NULL);
+}
+
+static int malibu_cpm_rail_request(struct malibu_cpm *cpm, unsigned int id,
+				   unsigned int op, u32 argument, u32 *value)
+{
+	return malibu_cpm_pmic_request(cpm, MALIBU_CPM_PMIC_SVC_REGULATOR, id,
+				       op, argument, value);
+}
+
+/**
+ * malibu_cpm_gpio_xfer - dispatch a DA9188 GPIO or vGPIO operation via CPM
+ * @supplier: parent CPM device (google,malibu-cpm-io)
+ * @op: GPIO operation selector
+ * @pin: physical (0..18) or virtual (19..49) DA9188 GPIO index
+ * @arg: operation argument (direction or output value)
+ * @reply: optional output word for read/direction operations
+ */
+int malibu_cpm_gpio_xfer(struct device *supplier, enum malibu_cpm_gpio_op op,
+			 u16 pin, u32 arg, u32 *reply)
+{
+	struct malibu_cpm *cpm;
+
+	if (!supplier)
+		return -EINVAL;
+
+	switch (op) {
+	case MALIBU_CPM_GPIO_GET_DIR:
+	case MALIBU_CPM_GPIO_SET_DIR:
+	case MALIBU_CPM_GPIO_GET_VAL:
+	case MALIBU_CPM_GPIO_SET_VAL:
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	guard(device)(supplier);
+	if (supplier->driver != &malibu_cpm_driver.driver)
+		return -EPROBE_DEFER;
+
+	cpm = dev_get_drvdata(supplier);
+	if (!cpm)
+		return -EPROBE_DEFER;
+
+	return malibu_cpm_pmic_request(cpm, MALIBU_CPM_PMIC_SVC_GPIO, pin, op,
+				       arg, reply);
+}
+EXPORT_SYMBOL_GPL(malibu_cpm_gpio_xfer);
 
 static int malibu_cpm_rail_state(struct malibu_cpm *cpm, unsigned int id)
 {
