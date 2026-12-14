@@ -42,3 +42,19 @@ config DRM_GS_DECON
 
 	  To compile this driver as a module, choose M here: the module
 	  will be called gs-decon.
+
+config DRM_GOOGLE_MALIBU_DC9X00
+	tristate "Google Malibu DC9x00 IRQ scaffold and flip-only KMS driver"
+	depends on DRM && OF && MMU && (ARM64 || COMPILE_TEST)
+	select DRM_CLIENT_SELECTION
+	select DRM_GEM_DMA_HELPER
+	select DRM_KMS_HELPER
+	select APERTURE_HELPERS
+	help
+	  Driver for the Google Malibu DC9x00 display controller. By default
+	  (stage=0) it safely reserves the output-0 frame-start IRQ masked and
+	  supports guarded BE CSR sampling; stage=1 counts frame-start IRQs
+	  and stage=2 provides flip-only atomic KMS over an active display.
+
+	  To build this driver as a module, choose M here. The module is
+	  called malibu-dc9x00.
