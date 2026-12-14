@@ -94,6 +94,19 @@ static int fsm_ee_message_handler(struct t7xx_port *port, struct t7xx_fsm_ctl *c
 			break;
 		}
 
+		if (skb->len > sizeof(*ctrl_msg_h)) {
+			u32 payload_len = le32_to_cpu(ctrl_msg_h->data_length);
+
+			if (!skb_linearize(skb)) {
+				size_t avail = skb->len - sizeof(*ctrl_msg_h);
+
+				t7xx_port_log_erec_summary(dev,
+							   port->port_conf->name,
+							   skb->data + sizeof(*ctrl_msg_h),
+							   min_t(size_t, payload_len, avail));
+			}
+		}
+
 		ret = t7xx_fsm_append_event(ctl, FSM_EVENT_MD_EX_REC_OK, NULL, 0);
 		if (ret)
 			dev_err(dev, "Failed to append Modem Exception Received event");
