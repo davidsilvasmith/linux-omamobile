@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/google/google,malibu-aoc.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Google Tensor G6 (Malibu) AoC (Always-on Compute)
+
+maintainers:
+  - Peter Griffin <peter.griffin@linaro.org>
+
+description: |
+  The Always-on Compute (AoC) DSP handles audio and sensor offload on Google
+  Tensor G6 (Malibu) SoCs, executing firmware from a dedicated reserved-memory
+  carveout.
+
+properties:
+  compatible:
+    oneOf:
+      - enum:
+          - google,malibu-aoc
+          - google,aoc
+      - items:
+          - const: google,malibu-aoc
+          - const: google,aoc
+
+  reg:
+    items:
+      - description: AoC SRAM and control register block (blk_aoc)
+      - description: AoC LPCM clock/power control registers (lpcm)
+
+  reg-names:
+    items:
+      - const: blk_aoc
+      - const: lpcm
+
+  memory-region:
+    maxItems: 1
+    description: Reserved DRAM carveout assigned to the AoC firmware.
+
+  iommus:
+    minItems: 1
+    maxItems: 256
+
+  mboxes:
+    minItems: 1
+    maxItems: 128
+
+  firmware-name:
+    maxItems: 1
+
+  sensor-1v8-supply:
+    description: 1.8 V sensor supply rail.
+
+  sensor-3v3-supply:
+    description: 3.3 V sensor supply rail.
+
+  google,board-id:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Board identifier passed to the AoC firmware.
+
+  google,board-rev:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Board revision passed to the AoC firmware.
+
+  google,board-cfg:
+    $ref: /schemas/types.yaml#/definitions/string
+    description: Board configuration string passed to the AoC firmware.
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - memory-region
+
+additionalProperties: false
+
+examples:
+  - |
+    soc {
+        #address-cells = <2>;
+        #size-cells = <2>;
+
+        aoc@a800000 {
+            compatible = "google,malibu-aoc", "google,aoc";
+            reg = <0x0 0x0a800000 0x0 0x500000>,
+                  <0x0 0x0d120000 0x0 0x20000>;
+            reg-names = "blk_aoc", "lpcm";
+            memory-region = <&aoc_reserve>;
+            status = "disabled";
+        };
+    };

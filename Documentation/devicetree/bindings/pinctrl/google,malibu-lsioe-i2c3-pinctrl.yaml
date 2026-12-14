@@ -26,6 +26,16 @@ properties:
   reg:
     maxItems: 1
 
+  gpio-controller: true
+
+  '#gpio-cells':
+    const: 2
+
+  gpio-ranges:
+    maxItems: 1
+
+  gpio-reserved-ranges: true
+
   power-domains:
     maxItems: 1
 
@@ -71,6 +81,8 @@ patternProperties:
             - XLSIOE_I23C5_SDA
             - XLSIOE_I23C8_SCL
             - XLSIOE_I23C8_SDA
+            - XLSIOE_I23C9_SCL
+            - XLSIOE_I23C9_SDA
 
       function:
         enum:

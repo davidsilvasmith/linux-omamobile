@@ -53,6 +53,9 @@ properties:
   '#iommu-cells':
     const: 1
 
+  power-domains:
+    maxItems: 1
+
   dma-coherent:
     description: |
       Present if page table walks made by the SMMU are cache coherent with the

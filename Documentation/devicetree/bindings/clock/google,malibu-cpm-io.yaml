@@ -52,7 +52,14 @@ properties:
       HSIOS and UFS core is a child of UFS preparation. On Grizzly, domain
       8 is the DPU wrapper, domain 9 is its back end, and domain 10 is
       DSI0. The back end is a child of the wrapper and DSI0 is a child of
-      the back end.
+      the back end. Domain 11 is AOSS_PG for always-on subsystem peripherals,
+      domain 12 is DPU FE0 (child of the back end), domain 13 is DPU FE1
+      (child of DPU FE0), domain 14 is DSI1 (child of the back end),
+      domain 15 is the PCIe subsystem wrapper (pcie.v), domain 16 is
+      PCIe controller 1 (child of domain 17), domain 17 is the PCIe
+      top/PHY domain (PcieTop.v, child of domain 15), domain 18 is
+      the AoC/AURDSP subsystem power domain (aurdsp.v), and domain 19 is
+      PCIe controller 0 (child of domain 17).
 
   regulators:
     type: object
@@ -112,6 +119,24 @@ properties:
           - regulator-max-microvolt
           - regulator-always-on
 
+      ldo-18s:
+        $ref: /schemas/regulator/regulator.yaml#
+        unevaluatedProperties: false
+        description: Switchable 3.1 V DA9189 display VCI rail.
+        properties:
+          regulator-name:
+            const: ldo_18s
+          regulator-min-microvolt:
+            const: 3100000
+          regulator-max-microvolt:
+            const: 3100000
+          regulator-always-on: false
+          regulator-boot-on: false
+        required:
+          - regulator-name
+          - regulator-min-microvolt
+          - regulator-max-microvolt
+
     required:
       - ldo-19m
       - buck-12s
@@ -140,7 +165,67 @@ properties:
       - buck-11s
       - buck-13s
 
+  touch-regulators:
+    type: object
+    description: DA9189 touchscreen analog and digital rails exposed through CPM.
+    additionalProperties: false
+    properties:
+      ldo-26s:
+        $ref: '#/$defs/touch-rail'
+        description: 3.3 V touchscreen analog AVDD supply.
+        properties:
+          regulator-name:
+            const: ldo_26s
+          regulator-min-microvolt:
+            const: 3300000
+          regulator-max-microvolt:
+            const: 3300000
+      ldo-27s:
+        $ref: '#/$defs/touch-rail'
+        description: 1.8 V touchscreen digital DVDD supply.
+        properties:
+          regulator-name:
+            const: ldo_27s
+          regulator-min-microvolt:
+            const: 1800000
+          regulator-max-microvolt:
+            const: 1800000
+    required:
+      - ldo-26s
+      - ldo-27s
+
+  rtc:
+    type: object
+    $ref: /schemas/rtc/rtc.yaml#
+    description: DA9188 PMIC real-time clock exposed through CPM.
+    unevaluatedProperties: false
+    properties:
+      compatible:
+        const: google,da9188-rtc
+      interrupts:
+        maxItems: 1
+    required:
+      - compatible
+
+  tmu-thermal:
+    $ref: /schemas/thermal/google,malibu-cpm-thermal.yaml#
+
+  ntc-thermal:
+    $ref: /schemas/thermal/google,malibu-cpm-thermal.yaml#
+
+patternProperties:
+  '^v?gpio$':
+    $ref: /schemas/gpio/google,da9188-gpio.yaml#
+
 $defs:
+  touch-rail:
+    $ref: /schemas/regulator/regulator.yaml#
+    unevaluatedProperties: false
+    required:
+      - regulator-name
+      - regulator-min-microvolt
+      - regulator-max-microvolt
+
   ufs-rail:
     $ref: /schemas/regulator/regulator.yaml#
     unevaluatedProperties: false

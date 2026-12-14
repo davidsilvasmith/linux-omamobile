@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/net/mediatek,a900a-modem.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek A900A PCIe Cellular Modem
+
+maintainers:
+  - Peter Griffin <peter.griffin@linaro.org>
+
+description: |
+  PCIe-attached MediaTek A900A cellular modem endpoint and its sideband GPIO
+  lines on Google Tensor G6 (Malibu) platforms.
+
+properties:
+  compatible:
+    items:
+      - const: pci14c3,0900
+      - const: pciclass,0d40
+
+  reg:
+    maxItems: 1
+
+  pmic-en-gpios:
+    maxItems: 1
+    description: GPIO enabling the modem PMIC rails.
+
+  pmic-reset-gpios:
+    maxItems: 1
+    description: GPIO resetting the modem PMIC.
+
+  reboot-int-b-gpios:
+    maxItems: 1
+    description: Modem reboot interrupt GPIO.
+
+  pmic-faultb-gpios:
+    maxItems: 1
+    description: Modem PMIC fault input GPIO.
+
+  mddump-gpios:
+    maxItems: 1
+    description: GPIO requesting a modem memory dump.
+
+  pe-wake-gpios:
+    maxItems: 1
+    description: PCIe wake input GPIO from the modem.
+
+  aee-reboot-h-gpios:
+    maxItems: 1
+    description: Modem AEE reboot handshake GPIO.
+
+  ap2cp-apawake-gpios:
+    maxItems: 1
+    description: AP-to-CP awake handshake GPIO.
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    pcie@49de024 {
+        #address-cells = <3>;
+        #size-cells = <2>;
+        device_type = "pci";
+        reg = <0x049de024 0x68>;
+        bus-range = <0x0 0xff>;
+        ranges = <0x02000000 0x0 0x20200000 0x20200000 0x0 0x100000>;
+
+        pci@0,0 {
+            #address-cells = <3>;
+            #size-cells = <2>;
+            reg = <0x0 0x0 0x0 0x0 0x0>;
+            compatible = "pciclass,0604";
+            device_type = "pci";
+            ranges;
+
+            modem@0,0 {
+                compatible = "pci14c3,0900", "pciclass,0d40";
+                reg = <0x0 0x0 0x0 0x0 0x0>;
+                pmic-en-gpios = <&hsios_ufs_gpio 6 GPIO_ACTIVE_HIGH>;
+                pmic-reset-gpios = <&hsios_ufs_gpio 2 GPIO_ACTIVE_LOW>;
+                pe-wake-gpios = <&aoss_alert_gpio 0x54 GPIO_ACTIVE_HIGH>;
+            };
+        };
+    };
