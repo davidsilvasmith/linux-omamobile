@@ -1,0 +1,1677 @@
+// SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+
+#include <dt-bindings/clock/google,malibu-cpm-io.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	interrupt-parent = <&gic>;
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu-map {
+			cluster0 {
+				core0 {
+					cpu = <&cpu0>;
+				};
+
+				core1 {
+					cpu = <&cpu1>;
+				};
+			};
+
+			cluster1 {
+				core0 {
+					cpu = <&cpu2>;
+				};
+
+				core1 {
+					cpu = <&cpu3>;
+				};
+
+				core2 {
+					cpu = <&cpu4>;
+				};
+
+				core3 {
+					cpu = <&cpu5>;
+				};
+			};
+
+			cluster2 {
+				core0 {
+					cpu = <&cpu6>;
+				};
+			};
+		};
+
+		cpu0: cpu@0 {
+			compatible = "arm,c1-pro";
+			device_type = "cpu";
+			reg = <0x000>;
+			enable-method = "psci";
+		};
+
+		cpu1: cpu@100 {
+			compatible = "arm,c1-pro";
+			device_type = "cpu";
+			reg = <0x100>;
+			enable-method = "psci";
+		};
+
+		cpu2: cpu@200 {
+			compatible = "arm,c1-pro";
+			device_type = "cpu";
+			reg = <0x200>;
+			enable-method = "psci";
+		};
+
+		cpu3: cpu@300 {
+			compatible = "arm,c1-pro";
+			device_type = "cpu";
+			reg = <0x300>;
+			enable-method = "psci";
+		};
+
+		cpu4: cpu@400 {
+			compatible = "arm,c1-pro";
+			device_type = "cpu";
+			reg = <0x400>;
+			enable-method = "psci";
+		};
+
+		cpu5: cpu@500 {
+			compatible = "arm,c1-pro";
+			device_type = "cpu";
+			reg = <0x500>;
+			enable-method = "psci";
+		};
+
+		cpu6: cpu@600 {
+			compatible = "arm,c1-ultra";
+			device_type = "cpu";
+			reg = <0x600>;
+			enable-method = "psci";
+		};
+	};
+
+	gic: interrupt-controller@9228000 {
+		compatible = "arm,gic-v3";
+		reg = <0x0 0x09228000 0x0 0x10000>,
+		      <0x0 0x092a8000 0x0 0x200000>;
+		interrupts = <GIC_PPI 9 IRQ_TYPE_LEVEL_HIGH 0>;
+		interrupt-controller;
+		#interrupt-cells = <4>;
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+	};
+
+	gtc_clk: clock-gtc {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <38400000>;
+	};
+
+	psci {
+		compatible = "arm,psci-1.0";
+		method = "smc";
+	};
+
+	/* Fixed reservations shared by the October Grizzly and Kodiak DTs. */
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		boot-metadata@543e000 {
+			reg = <0x0 0x543e000 0x0 0x2000>;
+			no-map;
+		};
+
+		xhci-dma@a810000 {
+			reg = <0x0 0xa810000 0x0 0x40000>;
+			no-map;
+		};
+
+		nvmem@ebd2000 {
+			reg = <0x0 0xebd2000 0x0 0x488>;
+			no-map;
+		};
+
+		pkvm_guest_firmware: pkvm-guest-firmware@8af00000 {
+			compatible = "linux,pkvm-guest-firmware-memory";
+			reg = <0x0 0x8af00000 0x0 0xb4000>;
+			no-map;
+			status = "disabled";
+		};
+
+		cpu-stats@8b20f000 {
+			reg = <0x0 0x8b20f000 0x0 0x1000>;
+			no-map;
+		};
+
+		/* Keep the stock node names used by ABL fixups. */
+		coresight_trace@8b300000 {
+			reg = <0x0 0x8b300000 0x0 0x100000>;
+			no-map;
+		};
+
+		gdmc-trace@8b400000 {
+			reg = <0x0 0x8b400000 0x0 0x10000>;
+			no-map;
+		};
+
+		gdmc-mailbox@8b420000 {
+			reg = <0x0 0x8b420000 0x0 0x4000>;
+			no-map;
+		};
+
+		gdmc_metrics_dma_buffer: gdmc_metrics_dma_buffer@8b42c000 {
+			reg = <0x0 0x8b42c000 0x0 0x4000>;
+			no-map;
+		};
+
+		gvdu_dma_region@8b430000 {
+			reg = <0x0 0x8b430000 0x0 0x4000>;
+			no-map;
+		};
+
+		bl31-log@8b600000 {
+			reg = <0x0 0x8b600000 0x0 0x200000>;
+			no-map;
+		};
+
+		cpm_tracepoint_ipc_dma_buff@8cdf4000 {
+			reg = <0x0 0x8cdf4000 0x0 0x4000>;
+			no-map;
+		};
+
+		cpm_tracepoint_buff@8ce00000 {
+			reg = <0x0 0x8ce00000 0x0 0x200000>;
+			no-map;
+		};
+
+		cap_tracepoint_buff@8d000000 {
+			reg = <0x0 0x8d000000 0x0 0x200000>;
+			no-map;
+		};
+
+		vfa_tracepoint_buff@8d200000 {
+			reg = <0x0 0x8d200000 0x0 0x20000>;
+			no-map;
+		};
+
+		log_kevents@90200000 {
+			reg = <0x0 0x90200000 0x0 0x300000>;
+			no-map;
+		};
+
+		cdd-log@90700000 {
+			reg = <0x0 0x90700000 0x0 0x10000>;
+			no-map;
+		};
+
+		debug_kinfo_reserved@90714000 {
+			reg = <0x0 0x90714000 0x0 0x4000>;
+			no-map;
+		};
+
+		cdd@91200000 {
+			reg = <0x0 0x91200000 0x0 0x400000>;
+			no-map;
+		};
+
+		cdd-header@951f8000 {
+			reg = <0x0 0x951f8000 0x0 0x8000>;
+			no-map;
+		};
+
+		ramoops@95200000 {
+			compatible = "ramoops";
+			reg = <0x0 0x95200000 0x0 0x400000>;
+			console-size = <0x200000>;
+			pmsg-size = <0x200000>;
+		};
+
+		bootloader-log@95600000 {
+			reg = <0x0 0x95600000 0x0 0x100000>;
+			no-map;
+		};
+
+		xhci-dma-dram@97000000 {
+			reg = <0x0 0x97000000 0x0 0x3f4000>;
+			no-map;
+		};
+
+		xhci-dma-buffer@973f4000 {
+			reg = <0x0 0x973f4000 0x0 0xc000>;
+			no-map;
+		};
+
+		tpu-fw@a0000000 {
+			reg = <0x0 0xa0000000 0x0 0xa00000>;
+			no-map;
+		};
+
+		guest0-tpu-fw@a0a00000 {
+			reg = <0x0 0xa0a00000 0x0 0x200000>;
+		};
+
+		guest1-tpu-fw@a0c00000 {
+			reg = <0x0 0xa0c00000 0x0 0x200000>;
+		};
+
+		guest2-tpu-fw@a0e00000 {
+			reg = <0x0 0xa0e00000 0x0 0x200000>;
+		};
+
+		vpu-fw@a1000000 {
+			reg = <0x0 0xa1000000 0x0 0x100000>;
+		};
+
+		iif-wait-table@a1360000 {
+			reg = <0x0 0xa1360000 0x0 0x20000>;
+			no-map;
+		};
+
+		iif-signal-table@a1380000 {
+			reg = <0x0 0xa1380000 0x0 0x20000>;
+			no-map;
+		};
+
+		gxp-secure-data@a1400000 {
+			reg = <0x0 0xa1400000 0x0 0x900000>;
+			no-map;
+		};
+
+		gxp-fw@a1d00000 {
+			reg = <0x0 0xa1d00000 0x0 0x300000>;
+			no-map;
+		};
+
+		gxp-mcu-fw@a2000000 {
+			reg = <0x0 0xa2000000 0x0 0x400000>;
+			no-map;
+		};
+
+		gsa-gme@a2400000 {
+			reg = <0x0 0xa2400000 0x0 0x3db0000>;
+			no-map;
+		};
+
+		gsa_reserved_log@a61b0000 {
+			reg = <0x0 0xa61b0000 0x0 0x4000>;
+			no-map;
+		};
+
+		gpu-fw@b9f00000 {
+			reg = <0x0 0xb9f00000 0x0 0x2100000>;
+			no-map;
+		};
+
+		abl@be000000 {
+			reg = <0x0 0xbe000000 0x0 0x1000000>;
+			no-map;
+		};
+
+		faceauth-model@c0000000 {
+			reg = <0x0 0xc0000000 0x0 0x4b00000>;
+		};
+
+		faceauth-image@c4b00000 {
+			reg = <0x0 0xc4b00000 0x0 0x4800000>;
+		};
+
+		aoc_reserve: aoc@eb000000 {
+			reg = <0x0 0xeb000000 0x0 0x4000000>;
+			no-map;
+		};
+
+		gc-firmware@f6fce000 {
+			reg = <0x0 0xf6fce000 0x0 0x32000>;
+			no-map;
+		};
+
+		pkvm_iommu_cma: pkvm-iommu-cma {
+			compatible = "pkvm,cma";
+			size = <0x0 0x800000>;
+			reusable;
+			status = "disabled";
+		};
+	};
+
+	timer {
+		compatible = "arm,armv8-timer";
+		interrupts = <GIC_PPI 13 IRQ_TYPE_LEVEL_LOW 0>,
+			     <GIC_PPI 14 IRQ_TYPE_LEVEL_LOW 0>,
+			     <GIC_PPI 11 IRQ_TYPE_LEVEL_LOW 0>,
+			     <GIC_PPI 10 IRQ_TYPE_LEVEL_LOW 0>;
+	};
+
+		amb_smmu: iommu@4190000 {
+		compatible = "arm,smmu-v3";
+		reg = <0x0 0x04190000 0x0 0x20000>;
+		#iommu-cells = <1>;
+		dma-coherent;
+		interrupts-extended = <&fabstby_sgia 0xf>, <&fabstby_sgia 0x11>,
+				      <&fabstby_sgia 0x16>;
+		interrupt-names = "eventq", "gerror", "priq";
+		status = "disabled";
+	};
+
+	fabstby_sgia: interrupt-controller@4371000 {
+		compatible = "google,malibu-pulse-sgia";
+		reg = <0x0 0x04371000 0x0 0x20>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		#address-cells = <0>;
+		interrupts = <GIC_SPI 0xf4 IRQ_TYPE_LEVEL_HIGH 0>;
+		status = "disabled";
+	};
+
+	hsion_sgia: interrupt-controller@a1cd060 {
+		compatible = "google,malibu-level-sgia";
+		reg = <0x0 0x0a1cd060 0x0 0x20>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		#address-cells = <0>;
+		interrupts = <GIC_SPI 0x162 IRQ_TYPE_LEVEL_HIGH 0>;
+		power-domains = <&cpm MALIBU_CPM_PD_HSION>;
+		status = "disabled";
+	};
+
+	cpm_tx: mailbox@ea60000 {
+		compatible = "google,malibu-mba-v3-queue";
+		reg = <0x0 0x0ea60000 0x0 0x1000>;
+		#mbox-cells = <1>;
+		interrupts = <GIC_SPI 0xf IRQ_TYPE_LEVEL_HIGH 0>;
+		status = "disabled";
+	};
+
+	cpm_rx: mailbox@ea61000 {
+		compatible = "google,malibu-mba-v3-queue";
+		reg = <0x0 0x0ea61000 0x0 0x1000>;
+		#mbox-cells = <1>;
+		interrupts = <GIC_SPI 0x10 IRQ_TYPE_LEVEL_HIGH 0>;
+		status = "disabled";
+	};
+
+	cpm: system-controller {
+		compatible = "google,malibu-cpm-io";
+		#clock-cells = <1>;
+		#reset-cells = <1>;
+		#power-domain-cells = <1>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		mboxes = <&cpm_tx 0>, <&cpm_rx 0>;
+		mbox-names = "tx", "rx";
+		status = "disabled";
+
+		da9188_gpio: gpio {
+			compatible = "google,da9188-gpio";
+			gpio-controller;
+			#gpio-cells = <2>;
+			ngpios = <19>;
+			status = "disabled";
+		};
+
+		da9188_vgpio: vgpio {
+			compatible = "google,da9188-vgpio";
+			gpio-controller;
+			#gpio-cells = <2>;
+			ngpios = <31>;
+			status = "disabled";
+		};
+
+		da9188_rtc: rtc {
+			compatible = "google,da9188-rtc";
+			interrupt-parent = <&cpm>;
+			interrupts = <0 IRQ_TYPE_NONE>;
+			wakeup-source;
+			status = "disabled";
+		};
+
+		tmu_thermal: tmu-thermal {
+			compatible = "google,malibu-cpm-tmu", "google,tmu-thermal";
+			#thermal-sensor-cells = <1>;
+			status = "disabled";
+		};
+
+		ntc_thermal: ntc-thermal {
+			compatible = "google,malibu-cpm-ntc", "google,ntc-thermal";
+			#thermal-sensor-cells = <1>;
+			status = "disabled";
+		};
+	};
+
+	lsioe_sgia: interrupt-controller@3a0d2020 {
+		compatible = "google,malibu-level-sgia";
+		reg = <0x0 0x3a0d2020 0x0 0x20>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		#address-cells = <0>;
+		interrupts = <GIC_SPI 0x18c IRQ_TYPE_LEVEL_HIGH 0>;
+		power-domains = <&cpm MALIBU_CPM_PD_LSIOE>;
+		status = "disabled";
+	};
+
+	aoss_alert_gpio: gpio@e500000 {
+		compatible = "google,malibu-aoss-pinctrl";
+		reg = <0x0 0x0e500000 0x0 0x7b000>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		gpio-reserved-ranges = <0x42 4>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		#address-cells = <0>;
+		interrupts-extended =
+			<&aoss_sgia5 0x10>,
+			<&aoss_sgia5 0x12>,
+			<&aoss_sgia5 0x1c>,
+			<&aoss_alert_sgia 0x01>,
+			<&aoss_alert_sgia 0x03>,
+			<&aoss_alert_sgia 0x0c>,
+			<&aoss_alert_sgia 0x0d>,
+			<&aoss_alert_sgia 0x0e>,
+			<&aoss_alert_sgia 0x12>,
+			<&aoss_alert_sgia 0x14>,
+			<&aoss_alert_sgia 0x15>,
+			<&aoss_alert_sgia 0x1e>,
+			<&aoss_sgia7 0x00>,
+			<&aoss_sgia7 0x01>;
+		google,irq-pad-mapping = <
+			0x2a 0x2c 0x36 0x3f 0x41 0x54 0x55
+			0x56 0x5a 0x60 0x61 0x72 0x75 0x76
+		>;
+		status = "disabled";
+
+		aoss_pg_spi2_default: aoss-pg-spi2-default-pins {
+			spi-cfg {
+				pins = "PAD20", "PAD21";
+				function = "func2";
+				bias-disable;
+				drive-strength = <5>;
+				input-enable;
+				output-enable;
+			};
+
+			miso-cfg {
+				pins = "PAD22";
+				function = "func2";
+				bias-pull-down;
+				input-enable;
+				output-disable;
+			};
+
+			cs-cfg {
+				pins = "PAD23";
+				function = "gpio";
+				bias-disable;
+				drive-strength = <5>;
+				input-enable;
+				output-enable;
+			};
+		};
+
+		aoss_pg_spi2_sleep: aoss-pg-spi2-sleep-pins {
+			spi-cfg {
+				pins = "PAD20", "PAD21";
+				function = "gpio";
+				input-enable;
+				output-low;
+			};
+
+			miso-cfg {
+				pins = "PAD22";
+				function = "gpio";
+				bias-pull-down;
+				input-enable;
+				output-disable;
+			};
+
+			cs-cfg {
+				pins = "PAD23";
+				function = "gpio";
+				input-enable;
+				output-high;
+			};
+		};
+
+		ts0_int_default: ts0-int-default-pins {
+			int-cfg {
+				pins = "PAD54";
+				function = "gpio";
+				bias-pull-up;
+				input-enable;
+				output-disable;
+			};
+		};
+
+		ts0_int_sleep: ts0-int-sleep-pins {
+			int-cfg {
+				pins = "PAD54";
+				function = "gpio";
+				bias-pull-up;
+				input-enable;
+				output-disable;
+			};
+		};
+
+		gpio_keys_default: gpio-keys-default-pins {
+			keys-cfg {
+				pins = "PAD114", "PAD117", "PAD118";
+				function = "gpio";
+				bias-pull-up;
+				input-enable;
+				output-disable;
+			};
+		};
+
+		aoss_pg_uart0_default: aoss-pg-uart0-default-pins {
+			rx-cfg {
+				pins = "PAD0", "PAD3";
+				function = "func1";
+				bias-pull-up;
+				input-enable;
+				output-disable;
+			};
+
+			tx-cfg {
+				pins = "PAD1", "PAD2";
+				function = "func1";
+				bias-disable;
+				drive-strength = <2>;
+				input-enable;
+				output-enable;
+			};
+		};
+
+		aoss_pg_uart0_sleep: aoss-pg-uart0-sleep-pins {
+			rx-cfg {
+				pins = "PAD0", "PAD3";
+				function = "gpio";
+				bias-pull-up;
+				input-enable;
+				output-disable;
+			};
+
+			tx-cfg {
+				pins = "PAD1", "PAD2";
+				function = "gpio";
+				input-enable;
+				output-high;
+			};
+		};
+
+		aoss_pg_i3c0_default: aoss-pg-i3c0-default-pins {
+			i3c-cfg {
+				pins = "PAD24", "PAD25";
+				function = "func1";
+				bias-disable;
+				drive-strength = <3>;
+				input-enable;
+				output-enable;
+			};
+		};
+
+		aoss_pg_i3c0_sleep: aoss-pg-i3c0-sleep-pins {
+			i3c-cfg {
+				pins = "PAD24", "PAD25";
+				function = "gpio";
+				bias-pull-up;
+				input-enable;
+				output-disable;
+			};
+		};
+
+		ifpmic_int_default: ifpmic-int-default-pins {
+			int-cfg {
+				pins = "PAD96";
+				function = "gpio";
+				bias-pull-up;
+				input-enable;
+				output-disable;
+			};
+		};
+
+		ifpmic_alert_default: ifpmic-alert-default-pins {
+			alert-cfg {
+				pins = "PAD97";
+				function = "gpio";
+				bias-pull-up;
+				input-enable;
+				output-disable;
+			};
+		};
+
+		bt_hci_default: bt-hci-default-pins {
+			regon-ff-cfg {
+				pins = "PAD27";
+				function = "gpio";
+				bias-disable;
+				drive-strength = <0>;
+				input-enable;
+				output-enable;
+			};
+
+			dev-wake-cfg {
+				pins = "PAD41";
+				function = "gpio";
+				bias-disable;
+				drive-strength = <0>;
+				input-enable;
+				output-enable;
+			};
+
+			host-wake-cfg {
+				pins = "PAD42";
+				function = "gpio";
+				bias-pull-down;
+				input-enable;
+				output-disable;
+			};
+		};
+
+		nfc2aoss_clk_req_1v2: nfc2aoss-clk-req-pins {
+			clk-req-cfg {
+				pins = "PAD82";
+				function = "func1";
+				bias-pull-down;
+				input-enable;
+				output-disable;
+			};
+		};
+	};
+
+	aoss_sgia4: interrupt-controller@e602020 {
+		compatible = "google,malibu-level-sgia";
+		reg = <0x0 0x0e602020 0x0 0x20>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		#address-cells = <0>;
+		interrupts-extended = <&aoss_sgia 5>;
+		status = "disabled";
+	};
+
+	aoss_sgia5: interrupt-controller@e602040 {
+		compatible = "google,malibu-level-sgia";
+		reg = <0x0 0x0e602040 0x0 0x20>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		#address-cells = <0>;
+		interrupts-extended = <&aoss_sgia 0>;
+		status = "disabled";
+	};
+
+	aoss_alert_sgia: interrupt-controller@e602060 {
+		compatible = "google,malibu-level-sgia";
+		reg = <0x0 0x0e602060 0x0 0x20>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		#address-cells = <0>;
+		interrupts-extended = <&aoss_sgia 1>;
+		status = "disabled";
+	};
+
+	aoss_sgia7: interrupt-controller@e602080 {
+		compatible = "google,malibu-level-sgia";
+		reg = <0x0 0x0e602080 0x0 0x20>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		#address-cells = <0>;
+		interrupts-extended = <&aoss_sgia 2>;
+		status = "disabled";
+	};
+
+	aoss_sgia: interrupt-controller@e6020c0 {
+		compatible = "google,malibu-level-sgia";
+		reg = <0x0 0x0e6020c0 0x0 0x20>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		#address-cells = <0>;
+		interrupts = <GIC_SPI 0x17 IRQ_TYPE_LEVEL_HIGH 0>;
+		status = "disabled";
+	};
+
+	aoss_audio_pinctrl: pinctrl@e680000 {
+		compatible = "google,malibu-aoss-audio-pinctrl";
+		reg = <0x0 0x0e680000 0x0 0x20000>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		gpio-reserved-ranges = <1 1 3 1 5 1 7 1 10 1 14 1 18 1 27 1>;
+		power-domains = <&cpm MALIBU_CPM_PD_AOSS_PG>;
+		power-domain-names = "csr_access_pd";
+		status = "disabled";
+
+		aoss2nfc_clk_19p2mhz_1v2: aoss2nfc-clk-pins {
+			clk-cfg {
+				pins = "PAD28";
+				function = "func1";
+				bias-disable;
+				drive-strength = <0>;
+				input-enable;
+				output-enable;
+			};
+		};
+	};
+
+	watchdog_cl0: wdt0: watchdog@200c4000 {
+		compatible = "google,malibu-wdt", "google,wdt";
+		reg = <0x0 0x200c4000 0x0 0x1000>;
+		clocks = <&gtc_clk>;
+		timeout-sec = <24>;
+		status = "disabled";
+	};
+
+	watchdog_cl1: wdt1: watchdog@200c5000 {
+		compatible = "google,malibu-wdt", "google,wdt";
+		reg = <0x0 0x200c5000 0x0 0x1000>;
+		clocks = <&gtc_clk>;
+		timeout-sec = <30>;
+		status = "disabled";
+	};
+
+	pcie_level_sgia: interrupt-controller@49b00a0 {
+		compatible = "google,malibu-level-sgia";
+		reg = <0x0 0x049b00a0 0x0 0x20>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		#address-cells = <0>;
+		interrupts = <GIC_SPI 0x1dc IRQ_TYPE_LEVEL_HIGH 0>;
+		power-domains = <&cpm MALIBU_CPM_PD_PCIE>;
+		status = "disabled";
+	};
+
+	pcie_pulse_sgia: interrupt-controller@49b0000 {
+		compatible = "google,malibu-pulse-sgia";
+		reg = <0x0 0x049b0000 0x0 0x20>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		#address-cells = <0>;
+		interrupt-parent = <&pcie_level_sgia>;
+		interrupts = <0>;
+		power-domains = <&cpm MALIBU_CPM_PD_PCIE>;
+		status = "disabled";
+	};
+
+	pcie_multicast_sgia: interrupt-controller@49b0040 {
+		compatible = "google,malibu-level-sgia";
+		reg = <0x0 0x049b0040 0x0 0x20>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		#address-cells = <0>;
+		interrupt-parent = <&pcie_level_sgia>;
+		interrupts = <4>;
+		power-domains = <&cpm MALIBU_CPM_PD_PCIE>;
+		status = "disabled";
+	};
+
+	pcie_pinctrl: pinctrl@49be000 {
+		compatible = "google,malibu-pcie-pinctrl";
+		reg = <0x0 0x049be000 0x0 0x5000>;
+		gpio-controller;
+		gpio-ranges = <&pcie_pinctrl 0 0 5>;
+		#gpio-cells = <2>;
+		gpio-reserved-ranges = <4 1>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		power-domains = <&cpm MALIBU_CPM_PD_PCIE>;
+		status = "disabled";
+
+		pcie1_default: pcie1-default-pins {
+			clkreq-cfg {
+				pins = "PAD2";
+				function = "func1";
+				bias-pull-up;
+				input-enable;
+			};
+
+			perstn-cfg {
+				pins = "PAD3";
+				function = "gpio";
+				bias-disable;
+				output-enable;
+			};
+		};
+	};
+
+	pcie_top_psm_state: syscon@480a03c {
+		compatible = "google,malibu-pcie-top-psm-state", "syscon";
+		reg = <0x0 0x0480a03c 0x0 0x4>;
+		status = "disabled";
+	};
+
+	pcie_subsystem_general: syscon@4b46000 {
+		compatible = "google,malibu-pcie-subsystem-general", "syscon";
+		reg = <0x0 0x04b46000 0x0 0x1000>;
+		status = "disabled";
+	};
+
+	pcie_phy: phy@49de000 {
+		compatible = "google,malibu-pcie-phy";
+		reg = <0x0 0x049de000 0x0 0x24>,
+		      <0x0 0x04a20000 0x0 0x14000>,
+		      <0x0 0x04b47000 0x0 0x1000>;
+		reg-names = "top", "phy_sram", "phy";
+		#phy-cells = <0>;
+		power-domains = <&cpm MALIBU_CPM_PD_PCIE_TOP>;
+		status = "disabled";
+	};
+
+	pcie0: pcie@49de024 {
+		compatible = "google,malibu-pcie";
+		reg = <0x0 0x049de024 0x0 0x68>,
+		      <0x0 0x04b40000 0x0 0x1000>,
+		      <0x0 0x04bee000 0x0 0xd00>,
+		      <0x0 0x04eee000 0x0 0x1ff24>,
+		      <0x0 0x0480a034 0x0 0x4>,
+		      <0x4 0x20000000 0x0 0x100000>;
+		reg-names = "top", "sii", "dbi", "atu", "psm_state", "config";
+		#address-cells = <3>;
+		#size-cells = <2>;
+		device_type = "pci";
+		ranges = <0x01000000 0x0 0x20100000 0x4 0x20100000 0x0 0x100000>,
+			 <0x02000000 0x0 0x20200000 0x4 0x20200000 0x0 0xfe00000>,
+			 <0x03000000 0x4 0x30000000 0x4 0x30000000 0x0 0x10000000>;
+		bus-range = <0x00 0xff>;
+		interrupts-extended =
+			<&gic GIC_SPI 0x1ac IRQ_TYPE_LEVEL_HIGH 0>,
+			<&gic GIC_SPI 0x1ad IRQ_TYPE_LEVEL_HIGH 0>,
+			<&gic GIC_SPI 0x1ae IRQ_TYPE_LEVEL_HIGH 0>,
+			<&gic GIC_SPI 0x1af IRQ_TYPE_LEVEL_HIGH 0>,
+			<&gic GIC_SPI 0x1b0 IRQ_TYPE_LEVEL_HIGH 0>,
+			<&gic GIC_SPI 0x1b1 IRQ_TYPE_LEVEL_HIGH 0>,
+			<&gic GIC_SPI 0x1b2 IRQ_TYPE_LEVEL_HIGH 0>,
+			<&gic GIC_SPI 0x1b3 IRQ_TYPE_LEVEL_HIGH 0>,
+			<&pcie_pulse_sgia 4>,
+			<&pcie_multicast_sgia 0x0c>,
+			<&pcie_multicast_sgia 0x00>;
+		interrupt-names = "msi0", "msi1", "msi2", "msi3", "msi4",
+				  "msi5", "msi6", "msi7", "link_down",
+				  "ltssm_int", "aggr_err";
+		phys = <&pcie_phy>;
+		phy-names = "pcie";
+		power-domains = <&cpm MALIBU_CPM_PD_PCIE_CTRL0>;
+		google,top-psm-state = <&pcie_top_psm_state>;
+		google,pcie-subsystem-general = <&pcie_subsystem_general>;
+		reset-gpios = <&pcie_pinctrl 1 GPIO_ACTIVE_LOW>;
+		iommu-map = <0x100 &amb_smmu 0x8300 1>;
+		linux,pci-domain = <0>;
+		max-link-speed = <4>;
+		#interrupt-cells = <1>;
+		interrupt-map-mask = <0 0 0 7>;
+		interrupt-map = <0 0 0 1 &pcie0_intc 0>,
+				<0 0 0 2 &pcie0_intc 1>,
+				<0 0 0 3 &pcie0_intc 2>,
+				<0 0 0 4 &pcie0_intc 3>;
+		status = "disabled";
+
+		pcie0_intc: legacy-interrupt-controller {
+			#address-cells = <0>;
+			interrupt-controller;
+			#interrupt-cells = <1>;
+		};
+	};
+
+	pcie1: pcie@49de08c {
+		compatible = "google,malibu-pcie";
+		reg = <0x0 0x049de08c 0x0 0x68>,
+		      <0x0 0x04b41000 0x0 0x1000>,
+		      <0x0 0x04fee000 0x0 0xd00>,
+		      <0x0 0x052ee000 0x0 0x1ff24>,
+		      <0x0 0x0480a038 0x0 0x4>,
+		      <0x4 0x00000000 0x0 0x100000>;
+		reg-names = "top", "sii", "dbi", "atu", "psm_state", "config";
+		#address-cells = <3>;
+		#size-cells = <2>;
+		device_type = "pci";
+		ranges = <0x01000000 0x0 0x100000 0x4 0x100000 0x0 0x100000>,
+			 <0x02000000 0x0 0x200000 0x4 0x200000 0x0 0xfe00000>,
+			 <0x03000000 0x4 0x10000000 0x4 0x10000000 0x0 0x10000000>;
+		bus-range = <0x00 0xff>;
+		interrupts-extended =
+			<&gic GIC_SPI 0x1b4 IRQ_TYPE_LEVEL_HIGH 0>,
+			<&gic GIC_SPI 0x1b5 IRQ_TYPE_LEVEL_HIGH 0>,
+			<&gic GIC_SPI 0x1b6 IRQ_TYPE_LEVEL_HIGH 0>,
+			<&gic GIC_SPI 0x1b7 IRQ_TYPE_LEVEL_HIGH 0>,
+			<&gic GIC_SPI 0x1b8 IRQ_TYPE_LEVEL_HIGH 0>,
+			<&gic GIC_SPI 0x1b9 IRQ_TYPE_LEVEL_HIGH 0>,
+			<&gic GIC_SPI 0x1ba IRQ_TYPE_LEVEL_HIGH 0>,
+			<&gic GIC_SPI 0x1bb IRQ_TYPE_LEVEL_HIGH 0>,
+			<&pcie_pulse_sgia 9>,
+			<&pcie_multicast_sgia 0x19>,
+			<&pcie_multicast_sgia 0x0d>;
+		interrupt-names = "msi0", "msi1", "msi2", "msi3", "msi4",
+				  "msi5", "msi6", "msi7", "link_down",
+				  "ltssm_int", "aggr_err";
+		phys = <&pcie_phy>;
+		phy-names = "pcie";
+		google,top-psm-state = <&pcie_top_psm_state>;
+		google,pcie-subsystem-general = <&pcie_subsystem_general>;
+		power-domains = <&cpm MALIBU_CPM_PD_PCIE_CTRL1>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pcie1_default>;
+		reset-gpios = <&pcie_pinctrl 3 GPIO_ACTIVE_LOW>;
+		iommu-map = <0x100 &amb_smmu 0x8308 1>;
+		dma-coherent;
+		linux,pci-domain = <1>;
+		max-link-speed = <3>;
+		#interrupt-cells = <1>;
+		interrupt-map-mask = <0 0 0 7>;
+		interrupt-map = <0 0 0 1 &pcie1_intc 0>,
+				<0 0 0 2 &pcie1_intc 1>,
+				<0 0 0 3 &pcie1_intc 2>,
+				<0 0 0 4 &pcie1_intc 3>;
+		status = "disabled";
+
+		pcie1_intc: legacy-interrupt-controller {
+			#address-cells = <0>;
+			interrupt-controller;
+			#interrupt-cells = <1>;
+		};
+	};
+
+	gdmc_pinctrl: pinctrl@6480000 {
+		compatible = "google,malibu-gdmc-pinctrl";
+		reg = <0x0 0x06480000 0x0 0x15000>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		gpio-reserved-ranges = <7 8>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		interrupts-extended = <&aoss_sgia4 6>, <&aoss_sgia4 5>,
+				      <&aoss_sgia4 4>, <&aoss_sgia4 2>,
+				      <&aoss_sgia4 1>, <&aoss_sgia4 3>,
+				      <&aoss_sgia4 0>;
+		google,irq-pad-mapping = <0 1 2 5 6 17 20>;
+		status = "disabled";
+
+		nfc2ap_host_irq_1v2: nfc2ap-host-irq-pins {
+			host-irq-cfg {
+				pins = "PAD1";
+				function = "gpio";
+				bias-pull-down;
+				input-enable;
+				output-disable;
+			};
+		};
+	};
+
+	aoss_pg_sgia: interrupt-controller@d105000 {
+		compatible = "google,malibu-level-sgia";
+		reg = <0x0 0x0d105000 0x0 0x20>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		#address-cells = <0>;
+		interrupts = <GIC_SPI 0x0d IRQ_TYPE_LEVEL_HIGH 0>;
+		status = "disabled";
+	};
+
+	aoss_pg_i3c0: i3c@da21000 {
+		compatible = "snps,dw-i3c-master-1.00a";
+		reg = <0x0 0x0da21000 0x0 0x2a0>;
+		#address-cells = <3>;
+		#size-cells = <0>;
+		interrupts-extended = <&aoss_pg_sgia 0x0c>;
+		clocks = <&cpm MALIBU_CPM_CLK_AOSS_I3C0>,
+			 <&cpm MALIBU_CPM_CLK_AOSS_I3C0_APB>;
+		clock-names = "core", "apb";
+		resets = <&cpm MALIBU_CPM_RST_AOSS_I3C0>;
+		power-domains = <&cpm MALIBU_CPM_PD_AOSS_PG>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&aoss_pg_i3c0_default>;
+		pinctrl-1 = <&aoss_pg_i3c0_sleep>;
+		i2c-scl-hz = <400000>;
+		status = "disabled";
+	};
+
+	aoss_pg_uart0: serial@da24000 {
+		compatible = "google,malibu-uart", "snps,dw-apb-uart";
+		reg = <0x0 0x0da24000 0x0 0x100>;
+		reg-shift = <2>;
+		reg-io-width = <4>;
+		interrupts-extended = <&aoss_pg_sgia 0x07>;
+		clocks = <&cpm MALIBU_CPM_CLK_AOSS_UART0>,
+			 <&cpm MALIBU_CPM_CLK_AOSS_UART0_APB>;
+		clock-names = "baudclk", "apb_pclk";
+		resets = <&cpm MALIBU_CPM_RST_AOSS_UART0>;
+		power-domains = <&cpm MALIBU_CPM_PD_AOSS_PG>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&aoss_pg_uart0_default>;
+		pinctrl-1 = <&aoss_pg_uart0_sleep>;
+		uart-has-rtscts;
+		status = "disabled";
+	};
+
+	aoss_pg_spi0: spi@da2a000 {
+		compatible = "google,spi", "google,malibu-spi";
+		reg = <0x0 0x0da2a000 0x0 0x100>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		interrupts-extended = <&aoss_pg_sgia 0x00>;
+		clocks = <&cpm MALIBU_CPM_CLK_AOSS_SPI0>,
+			 <&cpm MALIBU_CPM_CLK_AOSS_SPI0_APB>;
+		clock-names = "ssi_clk", "pclk";
+		resets = <&cpm MALIBU_CPM_RST_AOSS_SPI0>;
+		reset-names = "spi";
+		power-domains = <&cpm MALIBU_CPM_PD_AOSS_PG>;
+		num-cs = <1>;
+		cs-gpios = <&aoss_alert_gpio 0x0b GPIO_ACTIVE_LOW>;
+		status = "disabled";
+	};
+
+	aoss_pg_spi2: spi@da2c000 {
+		compatible = "google,spi", "google,malibu-spi";
+		reg = <0x0 0x0da2c000 0x0 0x100>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		interrupts-extended = <&aoss_pg_sgia 0x03>;
+		clocks = <&cpm MALIBU_CPM_CLK_AOSS_SPI2>,
+			 <&cpm MALIBU_CPM_CLK_AOSS_SPI2_APB>;
+		clock-names = "ssi_clk", "pclk";
+		resets = <&cpm MALIBU_CPM_RST_AOSS_SPI2>;
+		reset-names = "spi";
+		power-domains = <&cpm MALIBU_CPM_PD_AOSS_PG>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&aoss_pg_spi2_default>;
+		pinctrl-1 = <&aoss_pg_spi2_sleep>;
+		num-cs = <1>;
+		cs-gpios = <&aoss_alert_gpio 0x17 GPIO_ACTIVE_LOW>;
+		status = "disabled";
+	};
+
+	lsioe_i2c0: i2c@3a1ca000 {
+		compatible = "google,i2c-mbu", "google,malibu-i2c", "snps,designware-i2c";
+		reg = <0x0 0x3a1ca000 0x0 0x100>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		interrupts-extended = <&lsioe_sgia 0x14>;
+		clocks = <&cpm MALIBU_CPM_CLK_I2C0>, <&cpm MALIBU_CPM_CLK_I2C0_APB>;
+		clock-names = "ref", "pclk";
+		resets = <&cpm MALIBU_CPM_RST_I2C0>;
+		power-domains = <&cpm MALIBU_CPM_PD_LSIOE_CLI>;
+		clock-frequency = <400000>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&i2c0_default>;
+		pinctrl-1 = <&i2c0_sleep>;
+		i2c-sda-hold-time-ns = <5>;
+		status = "disabled";
+	};
+
+	modem_uart: modem-uart {
+		compatible = "google,modem-uart";
+		memory-region = <&gdmc_metrics_dma_buffer>;
+		google,buffer-offset = <0x2000>;
+		google,buffer-size = <0x2000>;
+		status = "disabled";
+	};
+
+	trusty: trusty {
+		compatible = "android,trusty-smc-v1";
+		status = "disabled";
+
+		irq {
+			compatible = "android,trusty-irq-v1";
+			ipi-range = <8 15 8>;
+		};
+
+		log {
+			compatible = "android,trusty-log-v1";
+		};
+
+		virtio {
+			compatible = "android,trusty-virtio-v1";
+		};
+	};
+
+	pkvm_smmu_v3_prot_reg: pkvm-smmu-v3-prot-reg@100000000 {
+		compatible = "pkvm,smmu-v3-block-region";
+		reg = <0x1 0x0 0x1 0x0>;
+		status = "disabled";
+	};
+
+	aoc: aoc@a800000 {
+		compatible = "google,malibu-aoc", "google,aoc";
+		reg = <0x0 0x0a800000 0x0 0x500000>,
+		      <0x0 0x0d120000 0x0 0x20000>;
+		reg-names = "blk_aoc", "lpcm";
+		memory-region = <&aoc_reserve>;
+		status = "disabled";
+	};
+
+	lwis_top: lwis-top {
+		compatible = "google,lwis-top-device";
+		status = "disabled";
+	};
+
+	lwis_dpm: lwis-dpm {
+		compatible = "google,lwis-dpm-device";
+		status = "disabled";
+	};
+
+	lwis_ispfe_top: lwis-ispfe@3e000000 {
+		compatible = "google,lwis-ioreg-device";
+		reg = <0x0 0x3e000000 0x0 0x1000000>;
+		reg-names = "ispfe";
+		status = "disabled";
+	};
+
+	lwis_ispbe_top: lwis-ispbe@3d400000 {
+		compatible = "google,lwis-ioreg-device";
+		reg = <0x0 0x3d400000 0x0 0x39f07c>;
+		reg-names = "ispbe";
+		status = "disabled";
+	};
+
+	lwis_gcv_top: lwis-gcv@3d800000 {
+		compatible = "google,lwis-ioreg-device";
+		reg = <0x0 0x3d800000 0x0 0x19f07c>;
+		reg-names = "gcv";
+		status = "disabled";
+	};
+
+	thermal-zones {
+		big-thermal {
+			polling-delay-passive = <100>;
+			polling-delay = <1000>;
+			thermal-sensors = <&tmu_thermal 0>;
+
+			trips {
+				big_passive: big-passive {
+					temperature = <95000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				big_hot: big-hot {
+					temperature = <120000>;
+					hysteresis = <3000>;
+					type = "hot";
+				};
+
+				big_crit: big-crit {
+					temperature = <125000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+		};
+
+		mid-thermal {
+			polling-delay-passive = <100>;
+			polling-delay = <1000>;
+			thermal-sensors = <&tmu_thermal 2>;
+
+			trips {
+				mid_passive: mid-passive {
+					temperature = <95000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				mid_hot: mid-hot {
+					temperature = <120000>;
+					hysteresis = <3000>;
+					type = "hot";
+				};
+
+				mid_crit: mid-crit {
+					temperature = <125000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+		};
+
+		midll-thermal {
+			polling-delay-passive = <100>;
+			polling-delay = <1000>;
+			thermal-sensors = <&tmu_thermal 10>;
+
+			trips {
+				midll_passive: midll-passive {
+					temperature = <95000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				midll_hot: midll-hot {
+					temperature = <120000>;
+					hysteresis = <3000>;
+					type = "hot";
+				};
+
+				midll_crit: midll-crit {
+					temperature = <125000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+		};
+
+		cme-thermal {
+			polling-delay-passive = <100>;
+			polling-delay = <1000>;
+			thermal-sensors = <&tmu_thermal 11>;
+
+			trips {
+				cme_passive: cme-passive {
+					temperature = <90000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				cme_hot: cme-hot {
+					temperature = <120000>;
+					hysteresis = <3000>;
+					type = "hot";
+				};
+
+				cme_crit: cme-crit {
+					temperature = <125000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+		};
+
+		dsu-thermal {
+			polling-delay-passive = <100>;
+			polling-delay = <1000>;
+			thermal-sensors = <&tmu_thermal 12>;
+
+			trips {
+				dsu_passive: dsu-passive {
+					temperature = <90000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				dsu_hot: dsu-hot {
+					temperature = <120000>;
+					hysteresis = <3000>;
+					type = "hot";
+				};
+
+				dsu_crit: dsu-crit {
+					temperature = <125000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+		};
+
+		gpu-thermal {
+			polling-delay-passive = <100>;
+			polling-delay = <1000>;
+			thermal-sensors = <&tmu_thermal 4>;
+
+			trips {
+				gpu_passive: gpu-passive {
+					temperature = <90000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				gpu_hot: gpu-hot {
+					temperature = <120000>;
+					hysteresis = <3000>;
+					type = "hot";
+				};
+
+				gpu_crit: gpu-crit {
+					temperature = <125000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+		};
+
+		tpu-thermal {
+			polling-delay-passive = <100>;
+			polling-delay = <1000>;
+			thermal-sensors = <&tmu_thermal 5>;
+
+			trips {
+				tpu_passive: tpu-passive {
+					temperature = <90000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				tpu_hot: tpu-hot {
+					temperature = <120000>;
+					hysteresis = <3000>;
+					type = "hot";
+				};
+
+				tpu_crit: tpu-crit {
+					temperature = <125000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+		};
+
+		aur-thermal {
+			polling-delay-passive = <100>;
+			polling-delay = <1000>;
+			thermal-sensors = <&tmu_thermal 6>;
+
+			trips {
+				aur_passive: aur-passive {
+					temperature = <90000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				aur_hot: aur-hot {
+					temperature = <120000>;
+					hysteresis = <3000>;
+					type = "hot";
+				};
+
+				aur_crit: aur-crit {
+					temperature = <125000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+		};
+
+		ispfe-thermal {
+			polling-delay-passive = <100>;
+			polling-delay = <1000>;
+			thermal-sensors = <&tmu_thermal 13>;
+
+			trips {
+				ispfe_passive: ispfe-passive {
+					temperature = <90000>;
+					hysteresis = <4000>;
+					type = "passive";
+				};
+
+				ispfe_hot: ispfe-hot {
+					temperature = <120000>;
+					hysteresis = <3000>;
+					type = "hot";
+				};
+
+				ispfe_crit: ispfe-crit {
+					temperature = <125000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+		};
+
+		ispbe-thermal {
+			polling-delay-passive = <100>;
+			polling-delay = <1000>;
+			thermal-sensors = <&tmu_thermal 14>;
+
+			trips {
+				ispbe_passive: ispbe-passive {
+					temperature = <90000>;
+					hysteresis = <4000>;
+					type = "passive";
+				};
+
+				ispbe_hot: ispbe-hot {
+					temperature = <120000>;
+					hysteresis = <3000>;
+					type = "hot";
+				};
+
+				ispbe_crit: ispbe-crit {
+					temperature = <125000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+		};
+
+		aoss-thermal {
+			polling-delay-passive = <100>;
+			polling-delay = <1000>;
+			thermal-sensors = <&tmu_thermal 16>;
+
+			trips {
+				aoss_passive: aoss-passive {
+					temperature = <90000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				aoss_hot: aoss-hot {
+					temperature = <115000>;
+					hysteresis = <3000>;
+					type = "hot";
+				};
+
+				aoss_crit: aoss-crit {
+					temperature = <120000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+		};
+
+		rfpa-thermal {
+			polling-delay-passive = <250>;
+			polling-delay = <1000>;
+			thermal-sensors = <&ntc_thermal 0>;
+
+			trips {
+				rfpa_passive: rfpa-passive {
+					temperature = <65000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				rfpa_hot: rfpa-hot {
+					temperature = <75000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				rfpa_crit: rfpa-crit {
+					temperature = <85000>;
+					hysteresis = <1000>;
+					type = "critical";
+				};
+			};
+		};
+
+		quiet-thermal {
+			polling-delay-passive = <250>;
+			polling-delay = <1000>;
+			thermal-sensors = <&ntc_thermal 1>;
+
+			trips {
+				quiet_passive: quiet-passive {
+					temperature = <55000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+
+				quiet_hot: quiet-hot {
+					temperature = <65000>;
+					hysteresis = <1000>;
+					type = "hot";
+				};
+
+				quiet_crit: quiet-crit {
+					temperature = <70000>;
+					hysteresis = <1000>;
+					type = "critical";
+				};
+			};
+		};
+
+		charging-thermal {
+			polling-delay-passive = <250>;
+			polling-delay = <1000>;
+			thermal-sensors = <&ntc_thermal 2>;
+
+			trips {
+				charging_passive: charging-passive {
+					temperature = <60000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				charging_hot: charging-hot {
+					temperature = <70000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				charging_crit: charging-crit {
+					temperature = <80000>;
+					hysteresis = <1000>;
+					type = "critical";
+				};
+			};
+		};
+
+		usbpwr-thermal {
+			polling-delay-passive = <250>;
+			polling-delay = <1000>;
+			thermal-sensors = <&ntc_thermal 3>;
+
+			trips {
+				usbpwr_passive: usbpwr-passive {
+					temperature = <65000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				usbpwr_hot: usbpwr-hot {
+					temperature = <75000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				usbpwr_crit: usbpwr-crit {
+					temperature = <85000>;
+					hysteresis = <1000>;
+					type = "critical";
+				};
+			};
+		};
+
+		flash-thermal {
+			polling-delay-passive = <250>;
+			polling-delay = <1000>;
+			thermal-sensors = <&ntc_thermal 4>;
+
+			trips {
+				flash_passive: flash-passive {
+					temperature = <65000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				flash_hot: flash-hot {
+					temperature = <75000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				flash_crit: flash-crit {
+					temperature = <85000>;
+					hysteresis = <1000>;
+					type = "critical";
+				};
+			};
+		};
+
+		disp0-thermal {
+			polling-delay-passive = <250>;
+			polling-delay = <1000>;
+			thermal-sensors = <&ntc_thermal 5>;
+
+			trips {
+				disp0_passive: disp0-passive {
+					temperature = <60000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				disp0_hot: disp0-hot {
+					temperature = <70000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				disp0_crit: disp0-crit {
+					temperature = <80000>;
+					hysteresis = <1000>;
+					type = "critical";
+				};
+			};
+		};
+
+		north-thermal {
+			polling-delay-passive = <250>;
+			polling-delay = <1000>;
+			thermal-sensors = <&ntc_thermal 6>;
+
+			trips {
+				north_passive: north-passive {
+					temperature = <60000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				north_hot: north-hot {
+					temperature = <70000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				north_crit: north-crit {
+					temperature = <80000>;
+					hysteresis = <1000>;
+					type = "critical";
+				};
+			};
+		};
+
+		soc-thermal {
+			polling-delay-passive = <250>;
+			polling-delay = <1000>;
+			thermal-sensors = <&ntc_thermal 7>;
+
+			trips {
+				soc_passive: soc-passive {
+					temperature = <65000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				soc_hot: soc-hot {
+					temperature = <75000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				soc_crit: soc-crit {
+					temperature = <85000>;
+					hysteresis = <1000>;
+					type = "critical";
+				};
+			};
+		};
+	};
+};
+
+#include "malibu-display.dtsi"
+#include "malibu-usb2.dtsi"
+#include "malibu-ufs.dtsi"

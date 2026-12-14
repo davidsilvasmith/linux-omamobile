@@ -1,0 +1,1468 @@
+// SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/i3c/i3c.h>
+#include <dt-bindings/input/linux-event-codes.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/leds/common.h>
+
+#include "malibu.dtsi"
+
+/ {
+	model = "Google Pixel 11 Pro XL";
+	compatible = "google,malibu-kodiak", "google,malibu";
+
+	aliases {
+		serial0 = &{/uart@3bdd6000};
+		ufs0 = &ufs;
+	};
+
+	chosen {
+		bootargs = "rdinit=/init panic=5 oops=panic arm_si_l1_workaround_4311569";
+	};
+
+	/* Bootstrap range from the factory DT, before bootloader fixups. */
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x0 0x10000000>;
+	};
+
+	/* B0 is the selector observed on the development phone. */
+	soc_compatible {
+		B0 {
+			product_id = <0x06>;
+			major = <1>;
+			minor = <0>;
+			pkg_mode = <0>;
+		};
+	};
+
+	/* Keep the case-sensitive path used by the bootloader console fixup. */
+	lsios_pinctrl: pinctrl@3BCE0000 {
+		compatible = "google,malibu-lsios-pinctrl";
+		reg = <0x0 0x3bce0000 0x0 0x44000>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		gpio-reserved-ranges = <0x33 1>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		status = "disabled";
+
+		disp0_2_ap_te: disp0-2-ap-te-pins {
+			te-cfg {
+				pins = "PAD0";
+				function = "func1";
+				bias-pull-down;
+				input-enable;
+				output-disable;
+			};
+		};
+	};
+
+	/* Allow the bootloader to set the console UART status via serial0. */
+	uart@3bdd6000 {
+		reg = <0x0 0x3bdd6000 0x0 0x100>;
+		status = "disabled";
+	};
+
+	wlan_reg_on: regulator-wlan-reg-on {
+		compatible = "regulator-fixed";
+		regulator-name = "wlan-reg-on";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&hsios_ufs_gpio 10 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <20000>;
+		status = "disabled";
+	};
+
+	gpio_keys: gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&gpio_keys_default>;
+		status = "disabled";
+
+		button-power {
+			label = "Power";
+			linux,code = <KEY_POWER>;
+			gpios = <&aoss_alert_gpio 0x72 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+
+		button-voldn {
+			label = "Volume Down";
+			linux,code = <KEY_VOLUMEDOWN>;
+			gpios = <&aoss_alert_gpio 0x75 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+
+		button-volup {
+			label = "Volume Up";
+			linux,code = <KEY_VOLUMEUP>;
+			gpios = <&aoss_alert_gpio 0x76 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+	};
+
+	aoc_pcm_drv: aoc-pcm-drv {
+		compatible = "google-aoc-snd-pcm";
+	};
+
+	aoc_voice_drv: aoc-voice-drv {
+		compatible = "google-aoc-snd-voice";
+	};
+
+	aoc_compr_drv: aoc-compr-drv {
+		compatible = "google-aoc-snd-compr";
+	};
+
+	aoc_path: aoc-path {
+		#sound-dai-cells = <1>;
+		compatible = "google-aoc-path";
+	};
+
+	aoc_nohost: aoc-nohost {
+		compatible = "google-aoc-snd-nohost";
+	};
+
+	aoc_voip_drv: aoc-voip-drv {
+		compatible = "google-aoc-snd-voip";
+	};
+
+	aoc_incall_drv: aoc-incall-drv {
+		compatible = "google-aoc-snd-incall";
+	};
+
+	sound_aoc: sound-aoc {
+		compatible = "google-aoc-snd-card";
+		aoc-card-name = "google,aoc-snd-card";
+		status = "disabled";
+
+		codec_cfg {
+			cfg_tas_top {
+				of_node = <&amp_tas2572_top>;
+				prefix = "Top";
+			};
+
+			cfg_tas_bottom {
+				of_node = <&amp_tas2572_bottom>;
+				prefix = "Bottom";
+			};
+
+			cfg_aw_ear {
+				of_node = <&amp_aw88083>;
+				prefix = "Ear";
+			};
+		};
+
+		clks {
+			sys {
+				sys_tas_top {
+					comp = <&amp_tas2572_top>;
+					src = "BCLK";
+					id = <0>;
+					srcid = <0>;
+					in_mul = <1>;
+					out_mul = <1>;
+				};
+
+				sys_tas_bottom {
+					comp = <&amp_tas2572_bottom>;
+					src = "BCLK";
+					id = <0>;
+					srcid = <0>;
+					in_mul = <1>;
+					out_mul = <1>;
+				};
+			};
+		};
+
+		dai_link {
+			fe_ep1_rx {
+				dai-name = "audio_playback0";
+				stream-name = "EP1 playback";
+				id = <0x00>;
+				dynamic;
+				playback;
+
+				cpu {
+					sound-dai = <&aoc_path 0x00>;
+				};
+
+				platform {
+					rx1 {
+						of_drv = <&aoc_pcm_drv>;
+					};
+				};
+			};
+
+			fe_ep2_rx {
+				dai-name = "audio_playback1";
+				stream-name = "EP2 playback";
+				id = <0x01>;
+				dynamic;
+				playback;
+
+				cpu {
+					sound-dai = <&aoc_path 0x01>;
+				};
+
+				platform {
+					rx1 {
+						of_drv = <&aoc_pcm_drv>;
+					};
+				};
+			};
+
+			fe_ep3_rx {
+				dai-name = "audio_playback2";
+				stream-name = "EP3 playback";
+				id = <0x02>;
+				dynamic;
+				playback;
+
+				cpu {
+					sound-dai = <&aoc_path 0x02>;
+				};
+
+				platform {
+					rx1 {
+						of_drv = <&aoc_pcm_drv>;
+					};
+				};
+			};
+
+			fe_ep4_rx {
+				dai-name = "audio_playback3";
+				stream-name = "EP4 playback";
+				id = <0x03>;
+				dynamic;
+				playback;
+
+				cpu {
+					sound-dai = <&aoc_path 0x03>;
+				};
+
+				platform {
+					rx1 {
+						of_drv = <&aoc_pcm_drv>;
+					};
+				};
+			};
+
+			fe_ep5_rx {
+				dai-name = "audio_playback4";
+				stream-name = "EP5 playback";
+				id = <0x04>;
+				dynamic;
+				playback;
+
+				cpu {
+					sound-dai = <&aoc_path 0x04>;
+				};
+
+				platform {
+					vorx {
+						of_drv = <&aoc_voice_drv>;
+					};
+				};
+			};
+
+			fe_ep6_rx {
+				dai-name = "audio_playback5";
+				stream-name = "EP6 playback";
+				id = <0x05>;
+				dynamic;
+				playback;
+
+				cpu {
+					sound-dai = <&aoc_path 0x05>;
+				};
+
+				platform {
+					rx1 {
+						of_drv = <&aoc_pcm_drv>;
+					};
+				};
+			};
+
+			fe_ep7_rx {
+				dai-name = "audio_playback6";
+				stream-name = "EP7 playback";
+				id = <0x06>;
+				dynamic;
+				playback;
+
+				cpu {
+					sound-dai = <&aoc_path 0x06>;
+				};
+
+				platform {
+					rx1 {
+						of_drv = <&aoc_compr_drv>;
+					};
+				};
+			};
+
+			fe_ep8_rx {
+				dai-name = "audio_haptics";
+				stream-name = "EP8 playback";
+				id = <0x07>;
+				dynamic;
+				playback;
+
+				cpu {
+					sound-dai = <&aoc_path 0x07>;
+				};
+
+				platform {
+					rx1 {
+						of_drv = <&aoc_pcm_drv>;
+					};
+				};
+			};
+
+			fe_ep1_tx {
+				dai-name = "audio_capture0";
+				stream-name = "EP1 capture";
+				id = <0x40000000>;
+				dynamic;
+				capture;
+
+				cpu {
+					sound-dai = <&aoc_path 0x40000000>;
+				};
+
+				platform {
+					tx1 {
+						of_drv = <&aoc_pcm_drv>;
+					};
+				};
+			};
+
+			fe_ep2_tx {
+				dai-name = "audio_capture1";
+				stream-name = "EP2 capture";
+				id = <0x40000001>;
+				dynamic;
+				capture;
+
+				cpu {
+					sound-dai = <&aoc_path 0x40000001>;
+				};
+
+				platform {
+					tx1 {
+						of_drv = <&aoc_pcm_drv>;
+					};
+				};
+			};
+
+			fe_ep3_tx {
+				dai-name = "audio_capture2";
+				stream-name = "EP3 capture";
+				id = <0x40000002>;
+				dynamic;
+				capture;
+
+				cpu {
+					sound-dai = <&aoc_path 0x40000002>;
+				};
+
+				platform {
+					tx1 {
+						of_drv = <&aoc_pcm_drv>;
+					};
+				};
+			};
+
+			fe_ep4_tx {
+				dai-name = "audio_capture3";
+				stream-name = "EP4 capture";
+				id = <0x40000003>;
+				dynamic;
+				capture;
+
+				cpu {
+					sound-dai = <&aoc_path 0x40000003>;
+				};
+
+				platform {
+					votx {
+						of_drv = <&aoc_voice_drv>;
+					};
+				};
+			};
+
+			fe_ep5_tx {
+				dai-name = "ultrasonic_capture";
+				stream-name = "EP5 capture";
+				id = <0x40000004>;
+				dynamic;
+				capture;
+
+				cpu {
+					sound-dai = <&aoc_path 0x40000004>;
+				};
+
+				platform {
+					tx1 {
+						of_drv = <&aoc_pcm_drv>;
+					};
+				};
+			};
+
+			fe_ep6_tx {
+				dai-name = "audio_capture5";
+				stream-name = "EP6 capture";
+				id = <0x40000005>;
+				dynamic;
+				capture;
+
+				cpu {
+					sound-dai = <&aoc_path 0x40000005>;
+				};
+
+				platform {
+					tx1 {
+						of_drv = <&aoc_pcm_drv>;
+					};
+				};
+			};
+
+			fe_nohost1_rx {
+				dai-name = "nohost1 playback";
+				stream-name = "nohost1 playback";
+				id = <0x20000008>;
+				dynamic;
+				playback;
+
+				cpu {
+					sound-dai = <&aoc_path 0x20000008>;
+				};
+
+				platform {
+					rx1 {
+						of_drv = <&aoc_nohost>;
+					};
+				};
+			};
+
+			fe_nohost1_tx {
+				dai-name = "nohost1 capture";
+				stream-name = "nohost1 capture";
+				id = <0x60000008>;
+				dynamic;
+				capture;
+
+				cpu {
+					sound-dai = <&aoc_path 0x60000008>;
+				};
+
+				platform {
+					tx1 {
+						of_drv = <&aoc_nohost>;
+					};
+				};
+			};
+
+			fe_voip_rx {
+				dai-name = "audio_voip_rx";
+				stream-name = "audio_voip_rx";
+				id = <0x0a>;
+				dynamic;
+				playback;
+
+				cpu {
+					sound-dai = <&aoc_path 0x0a>;
+				};
+
+				platform {
+					rx1 {
+						of_drv = <&aoc_voip_drv>;
+					};
+				};
+			};
+
+			fe_voip_tx {
+				dai-name = "audio_voip_tx";
+				stream-name = "audio_voip_tx";
+				id = <0x4000000a>;
+				dynamic;
+				capture;
+
+				cpu {
+					sound-dai = <&aoc_path 0x4000000a>;
+				};
+
+				platform {
+					tx1 {
+						of_drv = <&aoc_voip_drv>;
+					};
+				};
+			};
+
+			fe_incall_pb0_rx {
+				dai-name = "audio_incall_pb_0";
+				stream-name = "audio_incall_pb_0";
+				id = <0x0b>;
+				playback;
+
+				cpu {
+					sound-dai = <&aoc_path 0x0b>;
+				};
+
+				platform {
+					rx1 {
+						of_drv = <&aoc_incall_drv>;
+					};
+				};
+			};
+
+			fe_incall_pb1_rx {
+				dai-name = "audio_incall_pb_1";
+				stream-name = "audio_incall_pb_1";
+				id = <0x0c>;
+				playback;
+
+				cpu {
+					sound-dai = <&aoc_path 0x0c>;
+				};
+
+				platform {
+					rx1 {
+						of_drv = <&aoc_incall_drv>;
+					};
+				};
+			};
+
+			fe_incall_cap0_tx {
+				dai-name = "audio_incall_cap_0";
+				stream-name = "audio_incall_cap_0";
+				id = <0x4000000d>;
+				capture;
+
+				cpu {
+					sound-dai = <&aoc_path 0x4000000d>;
+				};
+
+				platform {
+					tx1 {
+						of_drv = <&aoc_incall_drv>;
+					};
+				};
+			};
+
+			fe_incall_cap1_tx {
+				dai-name = "audio_incall_cap_1";
+				stream-name = "audio_incall_cap_1";
+				id = <0x4000000e>;
+				capture;
+
+				cpu {
+					sound-dai = <&aoc_path 0x4000000e>;
+				};
+
+				platform {
+					tx1 {
+						of_drv = <&aoc_incall_drv>;
+					};
+				};
+			};
+
+			fe_incall_cap2_tx {
+				dai-name = "audio_incall_cap_2";
+				stream-name = "audio_incall_cap_2";
+				id = <0x4000000f>;
+				capture;
+
+				cpu {
+					sound-dai = <&aoc_path 0x4000000f>;
+				};
+
+				platform {
+					tx1 {
+						of_drv = <&aoc_incall_drv>;
+					};
+				};
+			};
+
+			fe_raw_rx {
+				dai-name = "audio_raw";
+				stream-name = "audio_raw";
+				id = <0x09>;
+				dynamic;
+				playback;
+
+				cpu {
+					sound-dai = <&aoc_path 0x09>;
+				};
+
+				platform {
+					rx1 {
+						of_drv = <&aoc_pcm_drv>;
+					};
+				};
+			};
+
+			fe_haptic_nohost_rx {
+				dai-name = "haptic nohost playback";
+				stream-name = "haptic nohost playback";
+				id = <0x20000011>;
+				dynamic;
+				playback;
+
+				cpu {
+					sound-dai = <&aoc_path 0x20000011>;
+				};
+
+				platform {
+					rx1 {
+						of_drv = <&aoc_nohost>;
+					};
+				};
+			};
+
+			fe_hifi_rx {
+				dai-name = "audio_hifiout";
+				stream-name = "audio_hifiout";
+				id = <0x10>;
+				dynamic;
+				playback;
+
+				cpu {
+					sound-dai = <&aoc_path 0x10>;
+				};
+
+				platform {
+					rx1 {
+						of_drv = <&aoc_incall_drv>;
+					};
+				};
+			};
+
+			fe_hifi_tx {
+				dai-name = "audio_hifiin";
+				stream-name = "audio_hifiin";
+				id = <0x40000010>;
+				dynamic;
+				capture;
+
+				cpu {
+					sound-dai = <&aoc_path 0x40000010>;
+				};
+
+				platform {
+					tx1 {
+						of_drv = <&aoc_incall_drv>;
+					};
+				};
+			};
+
+			fe_android_aec_tx {
+				dai-name = "audio_android_aec";
+				stream-name = "audio_android_aec";
+				id = <0x40000012>;
+				capture;
+
+				cpu {
+					sound-dai = <&aoc_path 0x40000012>;
+				};
+
+				platform {
+					tx1 {
+						of_drv = <&aoc_incall_drv>;
+					};
+				};
+			};
+
+			fe_us_rx {
+				dai-name = "audio_ultrasonic";
+				stream-name = "audio_ultrasonic";
+				id = <0x13>;
+				dynamic;
+				playback;
+
+				cpu {
+					sound-dai = <&aoc_path 0x13>;
+				};
+
+				platform {
+					rx1 {
+						of_drv = <&aoc_pcm_drv>;
+					};
+				};
+			};
+
+			fe_incall_pb2_rx {
+				dai-name = "audio_incall_pb_2";
+				stream-name = "audio_incall_pb_2";
+				id = <0x14>;
+				playback;
+
+				cpu {
+					sound-dai = <&aoc_path 0x14>;
+				};
+
+				platform {
+					rx1 {
+						of_drv = <&aoc_incall_drv>;
+					};
+				};
+			};
+
+			fe_ims_rx {
+				dai-name = "audio_immersive";
+				stream-name = "audio_immersive";
+				id = <0x15>;
+				dynamic;
+				playback;
+
+				cpu {
+					sound-dai = <&aoc_path 0x15>;
+				};
+
+				platform {
+					rx1 {
+						of_drv = <&aoc_pcm_drv>;
+					};
+				};
+			};
+
+			fe_capture_inject_rx {
+				dai-name = "audio_capture_inject";
+				stream-name = "audio_capture_inject";
+				id = <0x16>;
+				playback;
+
+				cpu {
+					sound-dai = <&aoc_path 0x16>;
+				};
+
+				platform {
+					rx1 {
+						of_drv = <&aoc_incall_drv>;
+					};
+				};
+			};
+
+			fe_hotword_tap_tx {
+				dai-name = "audio_hotword_tap";
+				stream-name = "audio_hotword_tap";
+				id = <0x40000017>;
+				capture;
+
+				cpu {
+					sound-dai = <&aoc_path 0x40000017>;
+				};
+
+				platform {
+					tx1 {
+						of_drv = <&aoc_incall_drv>;
+					};
+				};
+			};
+
+			fe_incall_cap3_tx {
+				dai-name = "audio_incall_cap_3";
+				stream-name = "audio_incall_cap_3";
+				id = <0x40000019>;
+				capture;
+
+				cpu {
+					sound-dai = <&aoc_path 0x40000019>;
+				};
+
+				platform {
+					tx1 {
+						of_drv = <&aoc_incall_drv>;
+					};
+				};
+			};
+
+			be_i2s0_rx {
+				dai-name = "I2S_0_RX Playback";
+				stream-name = "I2S_0_RX Playback";
+				id = <0x80000000>;
+				playback;
+				no-pcm;
+				useops;
+				usefixup;
+
+				cpu {
+					sound-dai = <&aoc_path 0x80000000>;
+				};
+
+				daifmt {
+					dai-format = "i2s";
+				};
+			};
+
+			be_i2s0_tx {
+				dai-name = "I2S_0_TX Capture";
+				stream-name = "I2S_0_TX Capture";
+				id = <0xc0000001>;
+				capture;
+				no-pcm;
+				useops;
+				usefixup;
+
+				cpu {
+					sound-dai = <&aoc_path 0xc0000001>;
+				};
+
+				daifmt {
+					dai-format = "i2s";
+				};
+			};
+
+			be_i2s1_rx {
+				dai-name = "I2S_1_RX Playback";
+				stream-name = "I2S_1_RX Playback";
+				id = <0x80000002>;
+				playback;
+				no-pcm;
+				useops;
+				usefixup;
+
+				cpu {
+					sound-dai = <&aoc_path 0x80000002>;
+				};
+
+				daifmt {
+					dai-format = "i2s";
+				};
+			};
+
+			be_i2s1_tx {
+				dai-name = "I2S_1_TX Capture";
+				stream-name = "I2S_1_TX Capture";
+				id = <0xc0000003>;
+				capture;
+				no-pcm;
+				useops;
+				usefixup;
+
+				cpu {
+					sound-dai = <&aoc_path 0xc0000003>;
+				};
+
+				daifmt {
+					dai-format = "i2s";
+				};
+			};
+
+			be_i2s2_rx {
+				dai-name = "I2S_2_RX Playback";
+				stream-name = "I2S_2_RX Playback";
+				id = <0x80000004>;
+				playback;
+				no-pcm;
+				useops;
+				usefixup;
+
+				cpu {
+					sound-dai = <&aoc_path 0x80000004>;
+				};
+
+				daifmt {
+					dai-format = "i2s";
+					bitclock-inversion;
+				};
+			};
+
+			be_i2s2_tx {
+				dai-name = "I2S_2_TX Capture";
+				stream-name = "I2S_2_TX Capture";
+				id = <0xc0000005>;
+				capture;
+				no-pcm;
+				useops;
+				usefixup;
+
+				cpu {
+					sound-dai = <&aoc_path 0xc0000005>;
+				};
+
+				daifmt {
+					dai-format = "i2s";
+				};
+			};
+
+			be_tdm0_rx {
+				dai-name = "TDM_0_RX Playback";
+				stream-name = "TDM_0_RX Playback";
+				id = <0x80000006>;
+				playback;
+				no-pcm;
+				useops;
+				usefixup;
+
+				cpu {
+					sound-dai = <&aoc_path 0x80000006>;
+				};
+
+				codec {
+					sound-dai = <&amp_tas2572_top>,
+						    <&amp_tas2572_bottom>,
+						    <&amp_aw88083>;
+				};
+
+				daifmt {
+					dai-format = "dsp_a";
+				};
+			};
+
+			be_tdm0_tx {
+				dai-name = "TDM_0_TX Capture";
+				stream-name = "TDM_0_TX Capture";
+				id = <0xc0000007>;
+				capture;
+				no-pcm;
+				useops;
+				usefixup;
+
+				cpu {
+					sound-dai = <&aoc_path 0xc0000007>;
+				};
+
+				codec {
+					sound-dai = <&amp_tas2572_top>,
+						    <&amp_tas2572_bottom>,
+						    <&amp_aw88083>;
+				};
+
+				daifmt {
+					dai-format = "dsp_a";
+				};
+			};
+
+			be_tdm1_rx {
+				dai-name = "TDM_1_RX Playback";
+				stream-name = "TDM_1_RX Playback";
+				id = <0x80000008>;
+				playback;
+				no-pcm;
+				useops;
+				usefixup;
+
+				cpu {
+					sound-dai = <&aoc_path 0x80000008>;
+				};
+
+				daifmt {
+					dai-format = "i2s";
+				};
+			};
+
+			be_tdm1_tx {
+				dai-name = "TDM_1_TX Capture";
+				stream-name = "TDM_1_TX Capture";
+				id = <0xc0000009>;
+				capture;
+				no-pcm;
+				useops;
+				usefixup;
+
+				cpu {
+					sound-dai = <&aoc_path 0xc0000009>;
+				};
+
+				daifmt {
+					dai-format = "i2s";
+				};
+			};
+
+			be_internal_mic_tx {
+				dai-name = "INTERNAL_MIC_TX Capture";
+				stream-name = "INTERNAL_MIC_TX Capture";
+				id = <0xc000000a>;
+				capture;
+				no-pcm;
+				useops;
+				usefixup;
+
+				cpu {
+					sound-dai = <&aoc_path 0xc000000a>;
+				};
+			};
+
+			be_internal_mic_us_tx {
+				dai-name = "INTERNAL_MIC_US_TX Capture";
+				stream-name = "INTERNAL_MIC_US_TX Capture";
+				id = <0xc0000013>;
+				capture;
+				no-pcm;
+				useops;
+				usefixup;
+
+				cpu {
+					sound-dai = <&aoc_path 0xc0000013>;
+				};
+			};
+
+			be_bt_rx {
+				dai-name = "BT_RX Playback";
+				stream-name = "BT_RX Playback";
+				id = <0x8000000b>;
+				playback;
+				no-pcm;
+				useops;
+				usefixup;
+
+				cpu {
+					sound-dai = <&aoc_path 0x8000000b>;
+				};
+			};
+
+			be_bt_tx {
+				dai-name = "BT_TX Capture";
+				stream-name = "BT_TX Capture";
+				id = <0xc000000c>;
+				capture;
+				no-pcm;
+				useops;
+				usefixup;
+
+				cpu {
+					sound-dai = <&aoc_path 0xc000000c>;
+				};
+			};
+
+			be_usb_rx {
+				dai-name = "USB_RX Playback";
+				stream-name = "USB_RX Playback";
+				id = <0x8000000d>;
+				playback;
+				no-pcm;
+				useops;
+				usefixup;
+
+				cpu {
+					sound-dai = <&aoc_path 0x8000000d>;
+				};
+			};
+
+			be_usb_tx {
+				dai-name = "USB_TX Capture";
+				stream-name = "USB_TX Capture";
+				id = <0xc000000e>;
+				capture;
+				no-pcm;
+				useops;
+				usefixup;
+
+				cpu {
+					sound-dai = <&aoc_path 0xc000000e>;
+				};
+			};
+
+			be_incall_rx {
+				dai-name = "INCALL_RX Playback";
+				stream-name = "INCALL_RX Playback";
+				id = <0x8000000f>;
+				playback;
+				no-pcm;
+				useops;
+				usefixup;
+
+				cpu {
+					sound-dai = <&aoc_path 0x8000000f>;
+				};
+			};
+
+			be_incall_tx {
+				dai-name = "INCALL_TX Capture";
+				stream-name = "INCALL_TX Capture";
+				id = <0xc0000010>;
+				capture;
+				no-pcm;
+				useops;
+				usefixup;
+
+				cpu {
+					sound-dai = <&aoc_path 0xc0000010>;
+				};
+			};
+
+			be_haptic_rx {
+				dai-name = "HAPTIC_RX Playback";
+				stream-name = "HAPTIC_RX Playback";
+				id = <0x80000011>;
+				playback;
+				no-pcm;
+				useops;
+				usefixup;
+
+				cpu {
+					sound-dai = <&aoc_path 0x80000011>;
+				};
+
+				daifmt {
+					dai-format = "dsp_a";
+				};
+			};
+
+			be_eraser_tx {
+				dai-name = "ERASER_TX Capture";
+				stream-name = "ERASER_TX Capture";
+				id = <0xc0000012>;
+				capture;
+				no-pcm;
+				useops;
+				usefixup;
+
+				cpu {
+					sound-dai = <&aoc_path 0xc0000012>;
+				};
+			};
+		};
+	};
+};
+
+&{/reserved-memory} {
+	/* D1 expands the older final page to a 16 KiB carveout. */
+	/delete-node/ cpu-stats@8b20f000;
+
+	cpu_stats_carveout@8b20c000 {
+		reg = <0x0 0x8b20c000 0x0 0x4000>;
+		no-map;
+	};
+};
+
+&cpm {
+	usb2_rails: regulators {
+		status = "disabled";
+
+		ldo_19m: ldo-19m {
+			regulator-name = "ldo_19m";
+			regulator-min-microvolt = <3300000>;
+			regulator-max-microvolt = <3300000>;
+		};
+
+		buck_12s: buck-12s {
+			regulator-name = "buck_12s";
+			regulator-min-microvolt = <1850000>;
+			regulator-max-microvolt = <1850000>;
+			regulator-always-on;
+		};
+
+		ldo_12s: ldo-12s {
+			regulator-name = "ldo_12s";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-always-on;
+		};
+
+		ldo_18s: ldo-18s {
+			regulator-name = "ldo_18s";
+			regulator-min-microvolt = <3100000>;
+			regulator-max-microvolt = <3100000>;
+		};
+	};
+
+	touch_rails: touch-regulators {
+		status = "disabled";
+
+		ts_avdd: ldo-26s {
+			regulator-name = "ldo_26s";
+			regulator-min-microvolt = <3300000>;
+			regulator-max-microvolt = <3300000>;
+		};
+
+		ts_vdd: ldo-27s {
+			regulator-name = "ldo_27s";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+	};
+};
+
+&lsioe_i2c3 {
+	eusb2_repeater: repeater@3e {
+		compatible = "ti,tusb2e11";
+		reg = <0x3e>;
+		vdd3v3-supply = <&ldo_19m>;
+		#phy-cells = <0>;
+		status = "disabled";
+	};
+
+	nfc@8 {
+		compatible = "st,st21nfc", "st,st54j-i2c", "st,st21nfcc-i2c";
+		reg = <0x08>;
+		interrupts-extended = <&gdmc_pinctrl 1 IRQ_TYPE_EDGE_RISING>;
+		reset-gpios = <&lsioe_pinctrl 0x13 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&aoss2nfc_clk_19p2mhz_1v2
+			     &nfc2aoss_clk_req_1v2
+			     &nfc2ap_host_irq_1v2>;
+		status = "disabled";
+	};
+
+	haptic-driver@43 {
+		compatible = "cirrus,cs40l27b", "cirrus,cs40l26a";
+		reg = <0x43>;
+		interrupts-extended = <&aoss_alert_gpio 0x3f IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&lsioe_pinctrl 0x24 GPIO_ACTIVE_LOW>;
+		cirrus,boost-peak-microamp = <2500000>;
+		cirrus,boost-ctl-microvolt = <11000000>;
+		cirrus,vpbr-threshold-microvolt = <3008000>;
+		cirrus,lra-f0-hz = <130>;
+		cirrus,lra-redc-micro-ohms = <13000000>;
+		status = "disabled";
+	};
+};
+
+&lsioe_i2c0 {
+	led-controller@63 {
+		compatible = "ti,lm3644";
+		reg = <0x63>;
+		enable-gpios = <&lsios_pinctrl 0x18 GPIO_ACTIVE_HIGH>;
+		status = "disabled";
+
+		led {
+			function = LED_FUNCTION_TORCH;
+			color = <LED_COLOR_ID_WHITE>;
+			led-sources = <1 2>;
+			led-max-microamp = <50000>;
+		};
+	};
+};
+
+&aoss_pg_i3c0 {
+	amp_aw88083: amplifier@34 {
+		compatible = "awinic,aw88083";
+		reg = <0x34 0x0 (I2C_FM | I2C_NO_FILTER_LOW_FREQUENCY)>;
+		reset-gpios = <&da9188_gpio 0x0e GPIO_ACTIVE_HIGH>;
+		#sound-dai-cells = <0>;
+		awinic,audio-channel = <0>;
+		status = "disabled";
+	};
+
+	amp_tas2572_top: amplifier@48 {
+		compatible = "ti,tas2572", "ti,tas2781";
+		reg = <0x48 0x0 (I2C_FM | I2C_NO_FILTER_LOW_FREQUENCY)>;
+		interrupts-extended = <&aoss_alert_gpio 0x41 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&lsios_pinctrl 0x2d GPIO_ACTIVE_HIGH>;
+		#sound-dai-cells = <0>;
+		status = "disabled";
+	};
+
+	amp_tas2572_bottom: amplifier@49 {
+		compatible = "ti,tas2572", "ti,tas2781";
+		reg = <0x49 0x0 (I2C_FM | I2C_NO_FILTER_LOW_FREQUENCY)>;
+		#sound-dai-cells = <0>;
+		status = "disabled";
+	};
+};
+
+&aoss_pg_spi0 {
+	uwb@0 {
+		compatible = "samsung,u100";
+		reg = <0>;
+		spi-max-frequency = <20000000>;
+		interrupts-extended = <&aoss_alert_gpio 0x2c IRQ_TYPE_LEVEL_HIGH>;
+		reset-gpios = <&lsios_pinctrl 0x2b GPIO_ACTIVE_LOW>;
+		enable-gpios = <&aoss_alert_gpio 0x2b GPIO_ACTIVE_HIGH>;
+		samsung,power-switch-gpios = <&lsios_pinctrl 0x32 GPIO_ACTIVE_HIGH>;
+		samsung,sync-gpios = <&aoss_alert_gpio 0x2d GPIO_ACTIVE_HIGH>;
+		status = "disabled";
+	};
+};
+
+&aoss_pg_spi2 {
+	touchscreen@0 {
+		compatible = "synaptics,tcm-spi", "syna,s3908";
+		reg = <0>;
+		spi-max-frequency = <19200000>;
+		rx-sample-delay-ns = <25>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&ts0_int_default>;
+		pinctrl-1 = <&ts0_int_sleep>;
+		interrupts-extended = <&aoss_alert_gpio 0x36 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&da9188_gpio 0x11 GPIO_ACTIVE_LOW>;
+		avdd-supply = <&ts_avdd>;
+		vdd-supply = <&ts_vdd>;
+		touchscreen-x-mm = <70>;
+		touchscreen-y-mm = <155>;
+		status = "disabled";
+	};
+};
+
+&aoss_pg_uart0 {
+	bluetooth {
+		compatible = "brcm,bcm4390-bt", "brcm,bcm4389-bt";
+		max-speed = <3000000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&bt_hci_default>;
+		vbat-supply = <&wlan_reg_on>;
+		shutdown-gpios = <&da9188_vgpio 0x13 GPIO_ACTIVE_HIGH>;
+		brcm,ble-dbo-gpios = <&da9188_vgpio 0x14 GPIO_ACTIVE_HIGH>;
+		brcm,regon-ff-gpios = <&aoss_alert_gpio 0x1b GPIO_ACTIVE_HIGH>;
+		device-wakeup-gpios = <&aoss_alert_gpio 0x29 GPIO_ACTIVE_HIGH>;
+		interrupts-extended = <&aoss_alert_gpio 0x2a IRQ_TYPE_EDGE_RISING>;
+		interrupt-names = "host-wakeup";
+		status = "disabled";
+	};
+};
+
+&pcie0 {
+	pcie@0,0 {
+		compatible = "pci1ae0,c001", "pciclass,0604";
+		device_type = "pci";
+		reg = <0x0 0x0 0x0 0x0 0x0>;
+		bus-range = <0x01 0xff>;
+		#address-cells = <3>;
+		#size-cells = <2>;
+		ranges;
+		status = "disabled";
+
+		modem@0,0 {
+			compatible = "pci14c3,0900", "pciclass,0d40";
+			reg = <0x10000 0x0 0x0 0x0 0x0>;
+			pmic-en-gpios = <&hsios_ufs_gpio 0x06 GPIO_ACTIVE_HIGH>;
+			pmic-reset-gpios = <&hsios_ufs_gpio 0x02 GPIO_ACTIVE_LOW>;
+			reboot-int-b-gpios = <&aoss_alert_gpio 0x55 GPIO_ACTIVE_HIGH>;
+			pmic-faultb-gpios = <&aoss_alert_gpio 0x56 GPIO_ACTIVE_HIGH>;
+			mddump-gpios = <&hsios_ufs_gpio 0x03 GPIO_ACTIVE_HIGH>;
+			pe-wake-gpios = <&aoss_alert_gpio 0x54 GPIO_ACTIVE_HIGH>;
+			aee-reboot-h-gpios = <&hsios_ufs_gpio 0x05 GPIO_ACTIVE_HIGH>;
+			ap2cp-apawake-gpios = <&lsios_pinctrl 0x29 GPIO_ACTIVE_HIGH>;
+			status = "disabled";
+		};
+	};
+};
+
+&pcie1 {
+	pcie@0,0 {
+		compatible = "pci1ae0,c001", "pciclass,0604";
+		device_type = "pci";
+		reg = <0x0 0x0 0x0 0x0 0x0>;
+		bus-range = <0x01 0xff>;
+		#address-cells = <3>;
+		#size-cells = <2>;
+		ranges;
+		vpcie3v3-supply = <&wlan_reg_on>;
+		status = "disabled";
+
+		wifi@0,0 {
+			compatible = "pci14e4,4390", "pci14e4,4383", "pci14e4,4438";
+			reg = <0x10000 0x0 0x0 0x0 0x0>;
+			brcm,board-type = "google,malibu-kodiak";
+			interrupts-extended = <&aoss_alert_gpio 0x5a IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "host-wake";
+			status = "disabled";
+		};
+	};
+};
+
+&lsioe_i2c4 {
+	disp_vddd: regulator@60 {
+		compatible = "samsung,s2dos07x02";
+		reg = <0x60>;
+		regulator-name = "s2dos07x02-pmic";
+		regulator-min-microvolt = <862500>;
+		regulator-max-microvolt = <887500>;
+		status = "disabled";
+	};
+};
+
+&spmi_cpm {
+	max77779_reboot_mode: reboot-mode@1 {
+		compatible = "maxim,max77779sp-reboot-mode";
+		reg = <1 0>;
+		mode-normal = <0x00>;
+		mode-bootloader = <0xfc>;
+		mode-fastboot = <0xfa>;
+		mode-recovery = <0xff>;
+		mode-rescue = <0xf9>;
+		mode-reboot-ab-update = <0x51>;
+		status = "disabled";
+	};
+
+	max77779_charger: charger@3 {
+		compatible = "maxim,max77779-charger-spmi";
+		reg = <0x3 0>;
+		interrupt-parent = <&max77779_pmic>;
+		interrupts = <2 IRQ_TYPE_LEVEL_LOW>;
+		status = "disabled";
+	};
+
+	/* The bootloader updates this connector by its full DT path. */
+	tcpc: max77759tcpc-spmi@4 {
+		compatible = "maxim,max77779-tcpc-spmi";
+		reg = <4 0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ifpmic_alert_default>;
+		interrupts-extended = <&aoss_alert_gpio 0x61 IRQ_TYPE_LEVEL_LOW>;
+		maxim,usb2-role-switch = <&usb>;
+		status = "disabled";
+
+		connector {
+			compatible = "usb-c-connector";
+			power-role = "sink";
+			data-role = "device";
+			typec-power-opmode = "default";
+			pd-disable;
+		};
+	};
+
+	max77779_fg: fuel-gauge@6 {
+		compatible = "maxim,max77779-fg-spmi";
+		reg = <0x6 0>;
+		interrupt-parent = <&max77779_pmic>;
+		interrupts = <1 IRQ_TYPE_LEVEL_LOW>;
+		shunt-resistor-micro-ohms = <2000>;
+		power-supplies = <&max77779_charger>;
+		status = "disabled";
+	};
+
+	max77779_pmic: pmic@f {
+		compatible = "maxim,max77779-pmic-spmi";
+		reg = <0xf 0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ifpmic_int_default>;
+		interrupts-extended = <&aoss_alert_gpio 0x60 IRQ_TYPE_LEVEL_LOW>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		status = "disabled";
+
+		max77779_sgpio: gpio {
+			compatible = "maxim,max77779-sgpio";
+			gpio-controller;
+			#gpio-cells = <2>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+	};
+};
+
+&usb {
+	usb-role-switch;
+	phys = <&eusb2_repeater>;
+	phy-names = "repeater";
+};
+
+&dc9x00 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&disp0_2_ap_te>;
+};
+
+&dsi2h0 {
+	panel@0 {
+		compatible = "google,gs-pkkda";
+		reg = <0>;
+		vci-supply = <&ldo_18s>;
+		vddi-supply = <&buck_12s>;
+		vddd-supply = <&disp_vddd>;
+		reset-gpios = <&da9188_gpio 11 GPIO_ACTIVE_LOW>;
+		status = "disabled";
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&dsi2h0_out>;
+			};
+		};
+	};
+};
