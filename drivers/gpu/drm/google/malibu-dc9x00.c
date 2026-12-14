@@ -1180,7 +1180,8 @@ static int dc9x00_plane_atomic_check(struct drm_plane *plane,
 	}
 
 	for (i = 0; i < fb->format->num_planes; i++) {
-		u32 min_pitch = drm_format_info_min_pitch(fb->format, i, fb->width);
+		u32 pw = drm_format_info_plane_width(fb->format, fb->width, i);
+		u32 min_pitch = drm_format_info_min_pitch(fb->format, i, pw);
 
 		if (fb->pitches[i] < min_pitch)
 			return -EINVAL;
