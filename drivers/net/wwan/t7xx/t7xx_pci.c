@@ -618,6 +618,8 @@ static int t7xx_pci_pm_reinit(struct t7xx_pci_dev *t7xx_dev)
 	 * so just roll back PM setting to the init setting.
 	 */
 	atomic_set(&t7xx_dev->md_pm_state, MTK_PM_INIT);
+	cancel_delayed_work_sync(&t7xx_dev->ds_unlock_work);
+	reinit_completion(&t7xx_dev->init_done);
 
 	if (atomic_cmpxchg(&t7xx_dev->rpm_probe_ref, 0, 1) == 0)
 		pm_runtime_get_noresume(&t7xx_dev->pdev->dev);
@@ -967,8 +969,11 @@ static int __t7xx_pci_pm_resume(struct pci_dev *pdev, bool state_check)
 		 * initial value of the dummy register might be overwritten.
 		 * Identify new boots if the ATR source address register is not initialized.
 		 */
+		u32 atr_off = t7xx_dev->chip ?
+			      ATR_TABLE_OFFSET * t7xx_dev->chip->reg_atr_table : 0;
 		u32 atr_reg_val = ioread32(IREG_BASE(t7xx_dev) +
-					   ATR_PCIE_WIN0_T0_ATR_PARAM_SRC_ADDR);
+					   ATR_PCIE_WIN0_T0_ATR_PARAM_SRC_ADDR +
+					   atr_off);
 		if (prev_state == PM_RESUME_REG_STATE_L3 ||
 		    (prev_state == PM_RESUME_REG_STATE_INIT &&
 		     atr_reg_val == ATR_SRC_ADDR_INVALID)) {
