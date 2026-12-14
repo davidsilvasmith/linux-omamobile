@@ -49,6 +49,7 @@
 #define Q_IDX_ADB			3
 #define Q_IDX_MD_RFS			4
 #define Q_IDX_AT_CMD			5
+#define Q_IDX_GCCI0			6
 #define Q_IDX_AP_RFS			7
 
 #define INVALID_SEQ_NUM			GENMASK(15, 0)
@@ -65,6 +66,9 @@
 #define T7XX_SAPRFS_TLV_TYPE_NESTED	0x0010U
 #define T7XX_SAPRFS_MAX_FRAME_LEN	(2048U * 1024U)
 #define T7XX_SAPRFS_TX_CHUNK_MAX	3456U
+#define T7XX_MDRFS_OP_MIN		0x00001000U
+#define T7XX_MDRFS_OP_MAX		0x000010ffU
+#define T7XX_MDRFS_MAX_IOVS		64U
 #define T7XX_RFS_RX_QUEUE_MAXLEN	256
 
 static bool t7xx_saprfs_expected_len(const u8 *data, unsigned int len, u32 *out_len)
@@ -114,6 +118,53 @@ static bool t7xx_saprfs_is_outer_frame_hdr(const u8 *data, unsigned int len)
 	       get_unaligned_le32(data + 4) == 1 &&
 	       get_unaligned_le32(data + 8) == 1 &&
 	       get_unaligned_le16(data + 14) == T7XX_SAPRFS_TLV_TYPE_NESTED;
+}
+
+/*
+ * MDRFS RX frame layout from Stock D1 md_rfs:
+ *   <II op (0x1000..0x10ff), iov_cnt>, followed by iov_cnt * (<I len> + align4(len)).
+ * Continuation fragments over >3456B data repeat the 4-byte op prefix.
+ */
+static bool t7xx_mdrfs_expected_len(const u8 *data, unsigned int len, u32 *out_len)
+{
+	u32 op, iov_cnt, off, i;
+
+	if (len < 8)
+		return false;
+
+	op = get_unaligned_le32(data);
+	iov_cnt = get_unaligned_le32(data + 4);
+	if (op < T7XX_MDRFS_OP_MIN || op > T7XX_MDRFS_OP_MAX ||
+	    iov_cnt > T7XX_MDRFS_MAX_IOVS)
+		return false;
+
+	if (!iov_cnt) {
+		*out_len = 8;
+		return len == 8;
+	}
+
+	off = 8;
+	for (i = 0; i < iov_cnt; i++) {
+		u32 item_len, padded_len;
+
+		if (off + 4 > len)
+			return false;
+
+		item_len = get_unaligned_le32(data + off);
+		if (item_len > T7XX_SAPRFS_MAX_FRAME_LEN - 3)
+			return false;
+		padded_len = ALIGN(item_len, 4);
+		if (off + 4 > T7XX_SAPRFS_MAX_FRAME_LEN ||
+		    padded_len > T7XX_SAPRFS_MAX_FRAME_LEN - off - 4)
+			return false;
+
+		off += 4 + padded_len;
+		if (i + 1 < iov_cnt && off >= len)
+			return false;
+	}
+
+	*out_len = off;
+	return true;
 }
 
 static int t7xx_rfs_copy_skb_to_user(char __user *buf, const struct sk_buff *skb)
@@ -215,6 +266,8 @@ static ssize_t t7xx_port_rfs_write(struct file *file, const char __user *buf,
 	const struct t7xx_port_conf *port_conf;
 	struct t7xx_pci_dev *t7xx_dev;
 	unsigned int mtu, max_payload, chunk_max, idx;
+	bool is_saprfs, is_mdrfs;
+	__le32 md_op = 0;
 	size_t offset = 0;
 	int ret;
 
@@ -229,30 +282,58 @@ static ssize_t t7xx_port_rfs_write(struct file *file, const char __user *buf,
 	if (!count || !max_payload || count > T7XX_SAPRFS_MAX_FRAME_LEN)
 		return -EMSGSIZE;
 
+	is_saprfs = port_conf->tx_ch == PORT_CH_AP_RFS_TX;
+	is_mdrfs = port_conf->tx_ch == PORT_CH_MD_RFS_TX;
 	chunk_max = max_payload;
-	if (port_conf->tx_ch == PORT_CH_AP_RFS_TX &&
-	    chunk_max > T7XX_SAPRFS_TX_CHUNK_MAX)
+	if ((is_saprfs || is_mdrfs) && chunk_max > T7XX_SAPRFS_TX_CHUNK_MAX)
 		chunk_max = T7XX_SAPRFS_TX_CHUNK_MAX;
+	if (is_mdrfs && count > sizeof(md_op) && max_payload <= sizeof(md_op))
+		return -EMSGSIZE;
 
 	idx = port_conf->path_id == CLDMA_ID_MD ? 0 : 1;
 
 	while (offset < count) {
-		size_t chunk = min_t(size_t, count - offset, chunk_max);
+		size_t data_chunk, prefix_len = 0;
+		unsigned int pkt_header = 0;
 		struct sk_buff *skb;
 		u32 word0 = 0;
 
-		skb = t7xx_port_alloc_skb(chunk);
+		if (is_mdrfs && count > sizeof(md_op)) {
+			if (!offset) {
+				size_t first_cap = min_t(size_t, max_payload,
+							 sizeof(md_op) + chunk_max);
+
+				data_chunk = min_t(size_t, count, first_cap);
+			} else {
+				prefix_len = sizeof(md_op);
+				data_chunk = min_t(size_t, count - offset,
+						   min_t(size_t,
+							 max_payload - sizeof(md_op),
+							 chunk_max));
+			}
+			if (offset + data_chunk < count)
+				pkt_header = BIT(31);
+		} else {
+			data_chunk = min_t(size_t, count - offset, chunk_max);
+		}
+
+		skb = t7xx_port_alloc_skb(prefix_len + data_chunk);
 		if (!skb)
 			return offset ? (ssize_t)offset : -ENOMEM;
 
-		if (copy_from_user(skb_put(skb, chunk), buf + offset, chunk)) {
+		if (prefix_len)
+			memcpy(skb_put(skb, prefix_len), &md_op, prefix_len);
+
+		if (copy_from_user(skb_put(skb, data_chunk), buf + offset, data_chunk)) {
 			dev_kfree_skb(skb);
 			return offset ? (ssize_t)offset : -EFAULT;
 		}
 
 		if (!offset) {
-			if (skb->len >= sizeof(u32))
-				word0 = le32_to_cpu(*(__le32 *)skb->data);
+			if (skb->len >= sizeof(md_op)) {
+				memcpy(&md_op, skb->data, sizeof(md_op));
+				word0 = le32_to_cpu(md_op);
+			}
 
 			atomic_inc(&t7xx_dev->rfs_tx_cnt[idx]);
 			t7xx_dev->rfs_last_tx_op[idx] = word0;
@@ -265,7 +346,7 @@ static ssize_t t7xx_port_rfs_write(struct file *file, const char __user *buf,
 					 min_t(int, skb->len, 48), skb->data);
 		}
 
-		ret = t7xx_port_send_skb(port, skb, 0, 0);
+		ret = t7xx_port_send_skb(port, skb, pkt_header, 0);
 		if (ret) {
 			dev_err_ratelimited(port->dev,
 					    "a900a_hs_trace rfs_tx err port=%s len=%zu off=%zu ret=%d\n",
@@ -274,7 +355,7 @@ static ssize_t t7xx_port_rfs_write(struct file *file, const char __user *buf,
 			return offset ? (ssize_t)offset : ret;
 		}
 
-		offset += chunk;
+		offset += data_chunk;
 	}
 
 	return count;
@@ -371,27 +452,45 @@ static struct sk_buff *t7xx_port_rfs_reasm_rx(struct t7xx_port *port,
 {
 	const struct t7xx_port_conf *port_conf = port->port_conf;
 	struct sk_buff *head, *stale = NULL;
+	bool is_saprfs = port_conf->rx_ch == PORT_CH_AP_RFS_RX;
+	bool is_mdrfs = port_conf->rx_ch == PORT_CH_MD_RFS_RX;
 	unsigned long flags;
 	u32 expected = 0;
 	bool has_hdr;
 
-	if (port_conf->rx_ch != PORT_CH_AP_RFS_RX)
+	if (!is_saprfs && !is_mdrfs)
 		return skb;
 
-	has_hdr = t7xx_saprfs_expected_len(skb->data, skb->len, &expected);
+	has_hdr = is_saprfs ?
+		  t7xx_saprfs_expected_len(skb->data, skb->len, &expected) :
+		  t7xx_mdrfs_expected_len(skb->data, skb->len, &expected);
 
 	spin_lock_irqsave(&port->port_update_lock, flags);
 	head = port->rfs.rx_reasm_head;
-	if (head && has_hdr &&
-	    t7xx_saprfs_is_outer_frame_hdr(skb->data, skb->len)) {
-		dev_warn_ratelimited(port->dev,
-				     "saprfs truncated frame %u/%u, starting new frame\n",
-				     head->len, port->rfs.rx_reasm_expected);
-		stale = head;
-		head = NULL;
-		port->rfs.rx_reasm_head = NULL;
-		port->rfs.rx_reasm_tail = NULL;
-		port->rfs.rx_reasm_expected = 0;
+	if (head && has_hdr) {
+		bool new_frame = false;
+
+		if (is_saprfs) {
+			new_frame = t7xx_saprfs_is_outer_frame_hdr(skb->data, skb->len);
+		} else if (skb_headlen(head) >= sizeof(u32) &&
+			   skb_headlen(skb) >= sizeof(u32)) {
+			u32 head_op = get_unaligned_le32(head->data);
+			u32 cur_op = get_unaligned_le32(skb->data);
+
+			new_frame = cur_op != head_op;
+		}
+
+		if (new_frame) {
+			dev_warn_ratelimited(port->dev,
+					     "%s truncated frame %u/%u, starting new frame\n",
+					     port_conf->name, head->len,
+					     port->rfs.rx_reasm_expected);
+			stale = head;
+			head = NULL;
+			port->rfs.rx_reasm_head = NULL;
+			port->rfs.rx_reasm_tail = NULL;
+			port->rfs.rx_reasm_expected = 0;
+		}
 	}
 
 	if (!head) {
@@ -423,6 +522,16 @@ static struct sk_buff *t7xx_port_rfs_reasm_rx(struct t7xx_port *port,
 		if (stale)
 			dev_kfree_skb_any(stale);
 		return NULL;
+	}
+
+	/* Stock D1 md_rfs repeats the 4-byte op header on continuation fragments. */
+	if (is_mdrfs && skb_headlen(head) >= sizeof(u32) &&
+	    skb_headlen(skb) > sizeof(u32)) {
+		u32 head_op = get_unaligned_le32(head->data);
+		u32 cur_op = get_unaligned_le32(skb->data);
+
+		if (cur_op == head_op)
+			skb_pull(skb, sizeof(u32));
 	}
 
 	skb->next = NULL;
@@ -630,6 +739,14 @@ static const struct t7xx_port_conf t7xx_port_conf[] = {
 		.path_id = CLDMA_ID_AP,
 		.ops = &t7xx_rfs_port_ops,
 		.name = "saprfs",
+	}, {
+		.tx_ch = PORT_CH_AP_GCCI0_TX,
+		.rx_ch = PORT_CH_AP_GCCI0_RX,
+		.txq_index = Q_IDX_GCCI0,
+		.rxq_index = Q_IDX_GCCI0,
+		.path_id = CLDMA_ID_AP,
+		.ops = &t7xx_sink_port_ops,
+		.name = "gcci0",
 	}
 };
 
