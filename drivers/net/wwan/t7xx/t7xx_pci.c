@@ -54,7 +54,7 @@
 #define T7XX_PCI_EREG_BASE		2
 
 #define T7XX_INIT_TIMEOUT		20
-#define PM_SLEEP_DIS_TIMEOUT_MS		20
+#define PM_SLEEP_DIS_TIMEOUT_MS		100
 #define PM_ACK_TIMEOUT_MS		1500
 #define PM_AUTOSUSPEND_MS		5000
 #define PM_RESOURCE_POLL_TIMEOUT_US	10000
@@ -614,12 +614,18 @@ void t7xx_pci_pm_init_late(struct t7xx_pci_dev *t7xx_dev)
 
 static int t7xx_pci_pm_reinit(struct t7xx_pci_dev *t7xx_dev)
 {
+	unsigned long flags;
+
 	/* The device is kept in FSM re-init flow
 	 * so just roll back PM setting to the init setting.
 	 */
 	atomic_set(&t7xx_dev->md_pm_state, MTK_PM_INIT);
 	cancel_delayed_work_sync(&t7xx_dev->ds_unlock_work);
 	reinit_completion(&t7xx_dev->init_done);
+	spin_lock_irqsave(&t7xx_dev->md_pm_lock, flags);
+	t7xx_dev->sleep_disable_count = 0;
+	spin_unlock_irqrestore(&t7xx_dev->md_pm_lock, flags);
+	complete_all(&t7xx_dev->sleep_lock_acquire);
 
 	if (atomic_cmpxchg(&t7xx_dev->rpm_probe_ref, 0, 1) == 0)
 		pm_runtime_get_noresume(&t7xx_dev->pdev->dev);
@@ -736,6 +742,8 @@ void t7xx_pci_enable_sleep(struct t7xx_pci_dev *t7xx_dev)
 	unsigned long flags;
 
 	spin_lock_irqsave(&t7xx_dev->md_pm_lock, flags);
+	if (WARN_ON_ONCE(!t7xx_dev->sleep_disable_count))
+		goto unlock;
 	t7xx_dev->sleep_disable_count--;
 	if (atomic_read(&t7xx_dev->md_pm_state) < MTK_PM_RESUMED)
 		goto unlock;
