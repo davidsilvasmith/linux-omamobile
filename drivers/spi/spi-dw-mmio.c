@@ -8,6 +8,7 @@
 #include <linux/clk.h>
 #include <linux/err.h>
 #include <linux/platform_device.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/pm_runtime.h>
 #include <linux/slab.h>
 #include <linux/spi/spi.h>
@@ -486,7 +487,7 @@ static int dw_spi_mmio_suspend(struct device *dev)
 	/*
 	 * Ensure genpd (e.g. Malibu AOSS_PG) stays active across system
 	 * suspend/resume ordering so dw_spi_mmio_resume() does not re-init
-	 * registers while the power domain is collapsed.
+	 * registers or pinctrl while the power domain is collapsed.
 	 */
 	ret = pm_runtime_resume_and_get(dev);
 	if (ret < 0)
@@ -505,6 +506,7 @@ static int dw_spi_mmio_suspend(struct device *dev)
 
 	clk_disable_unprepare(dwsmmio->pclk);
 	clk_disable_unprepare(dwsmmio->clk);
+	pinctrl_pm_select_sleep_state(dev);
 
 	return 0;
 }
@@ -513,6 +515,10 @@ static int dw_spi_mmio_resume(struct device *dev)
 {
 	struct dw_spi_mmio *dwsmmio = dev_get_drvdata(dev);
 	int ret;
+
+	ret = pinctrl_pm_select_default_state(dev);
+	if (ret)
+		goto out_put;
 
 	clk_prepare_enable(dwsmmio->clk);
 	clk_prepare_enable(dwsmmio->pclk);
