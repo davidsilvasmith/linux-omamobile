@@ -24,6 +24,7 @@
 #include <linux/property.h>
 #include <linux/reset.h>
 #include <linux/slab.h>
+#include <linux/workqueue.h>
 
 #include <asm/byteorder.h>
 
@@ -74,11 +75,14 @@ struct dw8250_data {
 	struct clk		*clk;
 	struct clk		*pclk;
 	struct reset_control	*rst;
+	struct notifier_block	clk_nb;
+	struct work_struct	clk_work;
 
 	unsigned int		skip_autocfg:1;
 	unsigned int		uart_16550_compatible:1;
 	unsigned int		in_idle:1;
 	unsigned int		sys_suspended:1;
+	unsigned int		clk_nb_registered:1;
 
 	u8			no_int_count;
 };
@@ -463,18 +467,6 @@ static int dw8250_handle_irq(struct uart_port *p)
 	return 1;
 }
 
-static void
-dw8250_do_pm(struct uart_port *port, unsigned int state, unsigned int old)
-{
-	if (!state)
-		pm_runtime_get_sync(port->dev);
-
-	serial8250_do_pm(port, state, old);
-
-	if (state)
-		pm_runtime_put_sync_suspend(port->dev);
-}
-
 static void dw8250_sync_uartclk(struct uart_port *p, struct dw8250_data *d)
 {
 	unsigned long cur;
@@ -485,6 +477,63 @@ static void dw8250_sync_uartclk(struct uart_port *p, struct dw8250_data *d)
 	cur = clk_get_rate(d->clk);
 	if (cur)
 		p->uartclk = cur;
+}
+
+static void dw8250_clk_work(struct work_struct *work)
+{
+	struct dw8250_data *d = container_of(work, struct dw8250_data, clk_work);
+	struct uart_8250_port *up;
+	unsigned long rate;
+
+	if (d->data.line < 0 || !d->clk)
+		return;
+
+	rate = clk_get_rate(d->clk);
+	if (!rate || rate > UINT_MAX)
+		return;
+
+	up = serial8250_get_port(d->data.line);
+	if (up)
+		serial8250_update_uartclk(&up->port, rate);
+}
+
+static int dw8250_clk_notifier_cb(struct notifier_block *nb,
+				  unsigned long event, void *data)
+{
+	struct dw8250_data *d = container_of(nb, struct dw8250_data, clk_nb);
+
+	if (event == POST_RATE_CHANGE) {
+		/*
+		 * Defer outside clk_prepare_lock because dw8250_sync_uartclk()
+		 * queries clk_get_rate() and serial8250_update_uartclk() takes
+		 * tty_port mutexes.
+		 */
+		schedule_work(&d->clk_work);
+		return NOTIFY_OK;
+	}
+
+	return NOTIFY_DONE;
+}
+
+static void
+dw8250_do_pm(struct uart_port *port, unsigned int state, unsigned int old)
+{
+	struct dw8250_data *d = to_dw8250_data(port->private_data);
+
+	if (!state) {
+		pm_runtime_get_sync(port->dev);
+		/*
+		 * Refresh uncached baudclk even when already RPM_ACTIVE (e.g.
+		 * first open after probe or power/control=on), since
+		 * dw8250_runtime_resume() is skipped in that case.
+		 */
+		dw8250_sync_uartclk(port, d);
+	}
+
+	serial8250_do_pm(port, state, old);
+
+	if (state)
+		pm_runtime_put_sync_suspend(port->dev);
 }
 
 static void dw8250_set_termios(struct uart_port *p, struct ktermios *termios,
@@ -505,10 +554,10 @@ static void dw8250_set_termios(struct uart_port *p, struct ktermios *termios,
 	if (!old || tty_termios_baud_rate(termios) != tty_termios_baud_rate(old)) {
 		rate = clk_round_rate(d->clk, newrate);
 		if (rate > 0 && rate != p->uartclk) {
+			int set_ret;
+
 			clk_disable_unprepare(d->clk);
-			ret = clk_set_rate(d->clk, newrate);
-			if (!ret)
-				p->uartclk = rate;
+			set_ret = clk_set_rate(d->clk, newrate);
 			ret = clk_prepare_enable(d->clk);
 			if (ret) {
 				dev_err_ratelimited(p->dev,
@@ -516,6 +565,8 @@ static void dw8250_set_termios(struct uart_port *p, struct ktermios *termios,
 						    ret);
 				return;
 			}
+			if (!set_ret)
+				p->uartclk = rate;
 			dw8250_sync_uartclk(p, d);
 		}
 	}
@@ -808,6 +859,17 @@ static int dw8250_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, data);
 
+	INIT_WORK(&data->clk_work, dw8250_clk_work);
+	if (data->clk) {
+		data->clk_nb.notifier_call = dw8250_clk_notifier_cb;
+		err = clk_notifier_register(data->clk, &data->clk_nb);
+		if (err)
+			dev_warn(dev, "failed to register baudclk notifier: %d\n",
+				 err);
+		else
+			data->clk_nb_registered = 1;
+	}
+
 	pm_runtime_enable(dev);
 
 	return 0;
@@ -817,6 +879,10 @@ static void dw8250_remove(struct platform_device *pdev)
 {
 	struct dw8250_data *data = platform_get_drvdata(pdev);
 	struct device *dev = &pdev->dev;
+
+	if (data->clk_nb_registered)
+		clk_notifier_unregister(data->clk, &data->clk_nb);
+	cancel_work_sync(&data->clk_work);
 
 	pm_runtime_get_sync(dev);
 
