@@ -76,6 +76,18 @@ struct ctrl_msg_header {
 #define CTL_ID_MD_EX_ACK	0x6
 #define CTL_ID_MD_EX_PASS	0x8
 #define CTL_ID_PORT_ENUM	0x9
+#define CTL_ID_GNSS_CTRL	0xb
+
+enum t7xx_gnss_ctrl_cmd {
+	T7XX_GNSS_CMD_PWR_ON = 0,
+	T7XX_GNSS_CMD_PWR_OFF = 1,
+	T7XX_GNSS_CMD_ENUM_PORTS = 2,
+};
+
+struct t7xx_gnss_ctrl_msg {
+	__le32 cmd;
+	__le32 status;
+} __packed;
 
 /* Modem exception check identification code - "EXCP" */
 #define MD_EX_CHK_ID		0x45584350
@@ -112,5 +124,10 @@ int t7xx_port_proxy_recv_skb(struct cldma_queue *queue, struct sk_buff *skb);
 int t7xx_port_proxy_recv_skb_from_dedicated_queue(struct cldma_queue *queue, struct sk_buff *skb);
 void t7xx_port_log_erec_summary(struct device *dev, const char *tag,
 				const u8 *buf, size_t len);
+int t7xx_fsm_gnss_enable_act(struct t7xx_modem *md);
+void t7xx_fsm_gnss_disable_act(struct t7xx_modem *md);
+int t7xx_fsm_gnss_port_enum_act(struct t7xx_modem *md, bool enable);
+int t7xx_fsm_gnss_ctrl_msg_handler(struct t7xx_modem *md, void *msg, size_t msg_len);
+int t7xx_port_gnss_ctrl_send(struct t7xx_modem *md, u32 cmd);
 
 #endif /* __T7XX_PORT_PROXY_H__ */

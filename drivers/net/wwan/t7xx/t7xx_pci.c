@@ -34,6 +34,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/pci.h>
+#include <linux/platform_device.h>
 #include <linux/pm.h>
 #include <linux/pm_runtime.h>
 #include <linux/spinlock.h>
@@ -47,6 +48,7 @@
 #include "t7xx_reg.h"
 #include "t7xx_state_monitor.h"
 #include "t7xx_port_proxy.h"
+#include "t7xx_timesync.h"
 
 #define DRIVER_NAME "mtk_t7xx"
 
@@ -304,12 +306,15 @@ static void t7xx_a900a_format_cldma(struct t7xx_pci_dev *t7xx_dev,
 	struct cldma_ctrl *ctrl = t7xx_dev->md ? t7xx_dev->md->md_ctrl[hif_id] : NULL;
 	u32 l2risar0 = 0, l2rimr0 = 0, l2tisar0 = 0, l2timr0 = 0;
 	u32 ul_sts = 0, dl_sts = 0;
-	u32 base_addr = (hif_id == CLDMA_ID_MD) ? CLDMA1_M9XX_BASE : CLDMA0_M9XX_BASE;
+	u32 base_addr = hif_id == CLDMA_ID_MD ? CLDMA1_M9XX_BASE :
+			(hif_id == CLDMA_ID_GNSS ? CLDMA2_M9XX_BASE : CLDMA0_M9XX_BASE);
+	unsigned int idx = hif_id == CLDMA_ID_MD ? 1 :
+			   (hif_id == CLDMA_ID_GNSS ? 4 : 0);
 	bool acc;
 	struct cldma_queue *txq, *rxq;
 
 	if (!ctrl) {
-		snprintf(buf, sz, "cldma%d=null", hif_id == CLDMA_ID_MD ? 1 : 0);
+		snprintf(buf, sz, "cldma%u=null", idx);
 		return;
 	}
 
@@ -321,8 +326,8 @@ static void t7xx_a900a_format_cldma(struct t7xx_pci_dev *t7xx_dev,
 	txq = &ctrl->txq[0];
 	rxq = &ctrl->rxq[0];
 	snprintf(buf, sz,
-		 "cldma%d base=0x%08x acc=%d late=%d irq_id=%u irq=%d tx_act=0x%x rx_act=0x%x tx_st=0x%x ul_sts=0x%08x dl_sts=0x%08x l2tisar=0x%08x l2timr=0x%08x l2risar=0x%08x l2rimr=0x%08x q0(txp=%d txc=%d rxp=%d rxc=%d db=%d cmp=%d) q2(txp=%d txc=%d rxp=%d rxc=%d db=%d cmp=%d) q4(txp=%d txc=%d rxp=%d rxc=%d)",
-		 hif_id == CLDMA_ID_MD ? 1 : 0, base_addr, acc,
+		 "cldma%u base=0x%08x acc=%d late=%d irq_id=%u irq=%d tx_act=0x%x rx_act=0x%x tx_st=0x%x ul_sts=0x%08x dl_sts=0x%08x l2tisar=0x%08x l2timr=0x%08x l2risar=0x%08x l2rimr=0x%08x q0(txp=%d txc=%d rxp=%d rxc=%d db=%d cmp=%d) q2(txp=%d txc=%d rxp=%d rxc=%d db=%d cmp=%d) q4(txp=%d txc=%d rxp=%d rxc=%d)",
+		 idx, base_addr, acc,
 		 ctrl->is_late_init, ctrl->hw_info.phy_interrupt_id,
 		 atomic_read(&t7xx_dev->irq_counts[ctrl->hw_info.phy_interrupt_id]),
 		 ctrl->txq_active, ctrl->rxq_active, ctrl->txq_started,
@@ -458,12 +463,74 @@ static DEVICE_ATTR_RO(a900a_hs_diag);
 
 static DEVICE_ATTR_RW(a900a_stage4);
 
+static ssize_t a900a_gnss_ctrl_show(struct device *dev,
+				    struct device_attribute *attr,
+				    char *buf)
+{
+	struct pci_dev *pdev = to_pci_dev(dev);
+	struct t7xx_pci_dev *t7xx_dev = pci_get_drvdata(pdev);
+	char c4[384];
+
+	if (!t7xx_dev || !t7xx_dev->md)
+		return -ENODEV;
+
+	if (!t7xx_dev->chip || !t7xx_dev->chip->is_a900a)
+		return sysfs_emit(buf, "unsupported\n");
+
+	t7xx_a900a_format_cldma(t7xx_dev, CLDMA_ID_GNSS, c4, sizeof(c4));
+	return sysfs_emit(buf, "gnss_enabled=%d eint=%u %s\n",
+			READ_ONCE(t7xx_dev->md->gnss_enabled),
+			t7xx_timesync_get_eint_count(),
+			c4);
+}
+
+static ssize_t a900a_gnss_ctrl_store(struct device *dev,
+				     struct device_attribute *attr,
+				     const char *buf, size_t count)
+{
+	struct pci_dev *pdev = to_pci_dev(dev);
+	struct t7xx_pci_dev *t7xx_dev = pci_get_drvdata(pdev);
+	int ret;
+
+	if (!t7xx_dev || !t7xx_dev->md)
+		return -ENODEV;
+
+	if (!t7xx_dev->chip || !t7xx_dev->chip->is_a900a)
+		return -EOPNOTSUPP;
+
+	if (sysfs_streq(buf, "on") || sysfs_streq(buf, "1")) {
+		ret = t7xx_fsm_gnss_enable_act(t7xx_dev->md);
+		return ret ? ret : count;
+	}
+
+	if (sysfs_streq(buf, "off") || sysfs_streq(buf, "0")) {
+		t7xx_fsm_gnss_disable_act(t7xx_dev->md);
+		return count;
+	}
+
+	if (sysfs_streq(buf, "enum")) {
+		ret = t7xx_port_gnss_ctrl_send(t7xx_dev->md,
+					       T7XX_GNSS_CMD_ENUM_PORTS);
+		return ret ? ret : count;
+	}
+
+	if (sysfs_streq(buf, "eint")) {
+		t7xx_timesync_record_eint();
+		return count;
+	}
+
+	return -EINVAL;
+}
+
+static DEVICE_ATTR_RW(a900a_gnss_ctrl);
+
 static struct attribute *t7xx_attr[] = {
 	&dev_attr_t7xx_mode.attr,
 	&dev_attr_t7xx_debug_ports.attr,
 	&dev_attr_a900a_stage3.attr,
 	&dev_attr_a900a_stage4.attr,
 	&dev_attr_a900a_hs_diag.attr,
+	&dev_attr_a900a_gnss_ctrl.attr,
 	NULL
 };
 
@@ -1800,7 +1867,31 @@ static struct pci_driver t7xx_pci_driver = {
 	.shutdown = t7xx_pci_shutdown,
 };
 
-module_pci_driver(t7xx_pci_driver);
+static int __init t7xx_module_init(void)
+{
+	int ret;
+
+	ret = platform_driver_register(&t7xx_timesync_driver);
+	if (ret)
+		return ret;
+
+	ret = pci_register_driver(&t7xx_pci_driver);
+	if (ret) {
+		platform_driver_unregister(&t7xx_timesync_driver);
+		return ret;
+	}
+
+	return 0;
+}
+
+static void __exit t7xx_module_exit(void)
+{
+	pci_unregister_driver(&t7xx_pci_driver);
+	platform_driver_unregister(&t7xx_timesync_driver);
+}
+
+module_init(t7xx_module_init);
+module_exit(t7xx_module_exit);
 
 MODULE_AUTHOR("MediaTek Inc");
 MODULE_DESCRIPTION("MediaTek PCIe 5G WWAN modem T7xx driver");

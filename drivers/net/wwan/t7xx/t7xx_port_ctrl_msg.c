@@ -274,6 +274,12 @@ static int control_msg_handler(struct t7xx_port *port, struct sk_buff *skb)
 
 		break;
 
+	case CTL_ID_GNSS_CTRL:
+		skb_pull(skb, sizeof(*ctrl_msg_h));
+		ret = t7xx_fsm_gnss_ctrl_msg_handler(ctl->md, skb->data, skb->len);
+		dev_kfree_skb_any(skb);
+		break;
+
 	default:
 		ret = -EINVAL;
 		dev_err(port->dev, "Unknown control message ID to FSM %x\n",
@@ -290,6 +296,83 @@ static int control_msg_handler(struct t7xx_port *port, struct sk_buff *skb)
 		dev_err(port->dev, "%s control message handle error: %d\n", port_conf->name, ret);
 
 	return ret;
+}
+
+int t7xx_fsm_gnss_port_enum_act(struct t7xx_modem *md, bool enable)
+{
+	int ret_ctrl, ret_nmea;
+
+	if (!md || !md->port_prox)
+		return -ENODEV;
+
+	ret_ctrl = t7xx_port_proxy_chl_enable_disable(md->port_prox,
+						      PORT_CH_GNSS_CTRL_RX,
+						      enable);
+	ret_nmea = t7xx_port_proxy_chl_enable_disable(md->port_prox,
+						      PORT_CH_GNSS_NMEA_RX,
+						      enable);
+	return ret_ctrl ? ret_ctrl : ret_nmea;
+}
+
+int t7xx_port_gnss_ctrl_send(struct t7xx_modem *md, u32 cmd)
+{
+	struct t7xx_gnss_ctrl_msg *msg;
+	struct t7xx_port *port;
+	struct sk_buff *skb;
+	int ret;
+
+	if (!md)
+		return -ENODEV;
+
+	port = md->core_ap.ctl_port ? md->core_ap.ctl_port : md->core_md.ctl_port;
+	if (!port)
+		return -ENODEV;
+
+	skb = t7xx_ctrl_alloc_skb(sizeof(*msg));
+	if (!skb)
+		return -ENOMEM;
+
+	msg = skb_put(skb, sizeof(*msg));
+	msg->cmd = cpu_to_le32(cmd);
+	msg->status = 0;
+
+	ret = t7xx_port_send_ctl_skb(port, skb, CTL_ID_GNSS_CTRL, cmd);
+	if (ret)
+		dev_kfree_skb_any(skb);
+
+	return ret;
+}
+
+int t7xx_fsm_gnss_ctrl_msg_handler(struct t7xx_modem *md, void *msg, size_t msg_len)
+{
+	const struct t7xx_gnss_ctrl_msg *ctrl_msg = msg;
+	struct device *dev;
+	u32 cmd;
+
+	if (!md || !md->t7xx_dev)
+		return -ENODEV;
+
+	if (!msg || msg_len < sizeof(*ctrl_msg))
+		return -EINVAL;
+
+	dev = &md->t7xx_dev->pdev->dev;
+	cmd = le32_to_cpu(ctrl_msg->cmd);
+
+	switch (cmd) {
+	case T7XX_GNSS_CMD_PWR_ON:
+		return t7xx_fsm_gnss_enable_act(md);
+
+	case T7XX_GNSS_CMD_PWR_OFF:
+		t7xx_fsm_gnss_disable_act(md);
+		return 0;
+
+	case T7XX_GNSS_CMD_ENUM_PORTS:
+		return t7xx_fsm_gnss_port_enum_act(md, READ_ONCE(md->gnss_enabled));
+
+	default:
+		dev_warn(dev, "Unknown GNSS control command: 0x%x\n", cmd);
+		return -EINVAL;
+	}
 }
 
 static int port_ctl_rx_thread(void *arg)

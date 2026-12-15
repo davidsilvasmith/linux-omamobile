@@ -47,6 +47,10 @@ enum port_ch {
 	PORT_CH_AP_ADB_TX = 0x100b,
 	PORT_CH_AP_GCCI0_RX = 0x1012,
 	PORT_CH_AP_GCCI0_TX = 0x1013,
+	PORT_CH_AP_GCCI1_RX = 0x1014,
+	PORT_CH_AP_GCCI1_TX = 0x1015,
+	PORT_CH_AP_GCCI2_RX = 0x1016,
+	PORT_CH_AP_GCCI2_TX = 0x1017,
 	PORT_CH_AP_RFS_RX = 0x101c,	/* sAP RFS */
 	PORT_CH_AP_RFS_TX = 0x101d,
 
@@ -86,6 +90,10 @@ enum port_ch {
 	PORT_CH_DSS7_TX = 0x20e1,
 	PORT_CH_MD_LOG_NTFY_RX = 0x20e2,
 	PORT_CH_MD_LOG_NTFY_TX = 0x20e3,
+	PORT_CH_GNSS_CTRL_RX = 0x20e4,	/* GNSSCTRL */
+	PORT_CH_GNSS_CTRL_TX = 0x20e5,
+	PORT_CH_GNSS_NMEA_RX = 0x20e6,	/* CLDMA4 GNSS NMEA */
+	PORT_CH_GNSS_NMEA_TX = 0x20e7,
 
 	PORT_CH_UNIMPORTANT = 0xffff,
 };
@@ -110,8 +118,10 @@ struct t7xx_port_conf {
 	enum cldma_id		path_id;
 	struct port_ops		*ops;
 	char			*name;
+	const char		*dev_name;
 	enum wwan_port_type	port_type;
 	bool			debug;
+	bool			sink_when_closed;
 };
 
 struct t7xx_port {

@@ -51,6 +51,8 @@
 #define Q_IDX_AT_CMD			5
 #define Q_IDX_GCCI0			6
 #define Q_IDX_AP_RFS			7
+#define Q_IDX_GNSS_CTRL			0
+#define Q_IDX_GNSS_NMEA			1
 
 #define INVALID_SEQ_NUM			GENMASK(15, 0)
 
@@ -400,7 +402,9 @@ static int t7xx_port_rfs_init(struct t7xx_port *port)
 
 	port->rx_length_th = T7XX_RFS_RX_QUEUE_MAXLEN;
 	port->rfs.miscdev.minor = MISC_DYNAMIC_MINOR;
-	port->rfs.miscdev.name = kasprintf(GFP_KERNEL, "t7xx_%s", port_conf->name);
+	port->rfs.miscdev.name = port_conf->dev_name ?
+				 kstrdup(port_conf->dev_name, GFP_KERNEL) :
+				 kasprintf(GFP_KERNEL, "t7xx_%s", port_conf->name);
 	if (!port->rfs.miscdev.name)
 		return -ENOMEM;
 
@@ -563,6 +567,11 @@ static int t7xx_port_rfs_recv_skb(struct t7xx_port *port, struct sk_buff *skb)
 	u32 word0 = 0;
 
 	if (!READ_ONCE(port->rfs.misc_registered)) {
+		dev_kfree_skb_any(skb);
+		return 0;
+	}
+
+	if (port_conf->sink_when_closed && !atomic_read(&port->usage_cnt)) {
 		dev_kfree_skb_any(skb);
 		return 0;
 	}
@@ -745,8 +754,57 @@ static const struct t7xx_port_conf t7xx_port_conf[] = {
 		.txq_index = Q_IDX_GCCI0,
 		.rxq_index = Q_IDX_GCCI0,
 		.path_id = CLDMA_ID_AP,
-		.ops = &t7xx_sink_port_ops,
+		.ops = &t7xx_rfs_port_ops,
 		.name = "gcci0",
+		.dev_name = "wwanD0GCCI0",
+		.sink_when_closed = true,
+	}, {
+		.tx_ch = PORT_CH_AP_GCCI1_TX,
+		.rx_ch = PORT_CH_AP_GCCI1_RX,
+		.txq_index = Q_IDX_GCCI0,
+		.rxq_index = Q_IDX_GCCI0,
+		.path_id = CLDMA_ID_AP,
+		.ops = &t7xx_rfs_port_ops,
+		.name = "gcci1",
+		.dev_name = "wwanD0GCCI1",
+		.sink_when_closed = true,
+	}, {
+		.tx_ch = PORT_CH_AP_GCCI2_TX,
+		.rx_ch = PORT_CH_AP_GCCI2_RX,
+		.txq_index = Q_IDX_GCCI0,
+		.rxq_index = Q_IDX_GCCI0,
+		.path_id = CLDMA_ID_AP,
+		.ops = &t7xx_rfs_port_ops,
+		.name = "gcci2",
+		.dev_name = "wwanD0GCCI2",
+		.sink_when_closed = true,
+	}, {
+		.tx_ch = PORT_CH_GNSS_CTRL_TX,
+		.rx_ch = PORT_CH_GNSS_CTRL_RX,
+		.txq_index = Q_IDX_GNSS_CTRL,
+		.rxq_index = Q_IDX_GNSS_CTRL,
+		.path_id = CLDMA_ID_GNSS,
+		.ops = &ctl_port_ops,
+		.name = "gnss_ctrl",
+	}, {
+		.tx_ch = PORT_CH_GNSS_NMEA_TX,
+		.rx_ch = PORT_CH_GNSS_NMEA_RX,
+		.txq_index = Q_IDX_GNSS_NMEA,
+		.rxq_index = Q_IDX_GNSS_NMEA,
+		.path_id = CLDMA_ID_GNSS,
+		.ops = &t7xx_rfs_port_ops,
+		.name = "gnss_cldma4",
+		.dev_name = "wwanD0GC4_0",
+		.sink_when_closed = true,
+	}, {
+		.tx_ch = PORT_CH_UNIMPORTANT,
+		.rx_ch = PORT_CH_UNIMPORTANT,
+		.txq_index = Q_IDX_GNSS_NMEA,
+		.rxq_index = Q_IDX_GNSS_NMEA,
+		.path_id = CLDMA_ID_GNSS,
+		.ops = &wwan_sub_port_ops,
+		.name = "gnss_nmea",
+		.port_type = WWAN_PORT_NMEA,
 	}
 };
 

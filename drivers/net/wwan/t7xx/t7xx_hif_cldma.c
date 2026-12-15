@@ -592,10 +592,18 @@ static u32 t7xx_cldma_dev_stage(struct cldma_ctrl *md_ctrl)
  */
 static bool t7xx_cldma_hw_accessible(struct cldma_ctrl *md_ctrl)
 {
-	if (!md_ctrl->hw_info.is_m9xx || md_ctrl->hif_id != CLDMA_ID_MD)
+	if (!md_ctrl->hw_info.is_m9xx)
+		return true;
+
+	if (md_ctrl->hif_id == CLDMA_ID_AP)
 		return true;
 
 	if (!pci_device_is_present(md_ctrl->t7xx_dev->pdev))
+		return false;
+
+	if (md_ctrl->hif_id == CLDMA_ID_GNSS &&
+	    (!md_ctrl->t7xx_dev->md ||
+	     !READ_ONCE(md_ctrl->t7xx_dev->md->gnss_enabled)))
 		return false;
 
 	return t7xx_cldma_dev_stage(md_ctrl) == T7XX_DEV_STAGE_LINUX;
@@ -827,7 +835,8 @@ void t7xx_cldma_reset(struct cldma_ctrl *md_ctrl)
 	md_ctrl->txq_active = 0;
 	md_ctrl->rxq_active = 0;
 	md_ctrl->txq_started = 0;
-	t7xx_cldma_disable_irq(md_ctrl);
+	if (t7xx_cldma_hw_accessible(md_ctrl))
+		t7xx_cldma_disable_irq(md_ctrl);
 	spin_unlock_irqrestore(&md_ctrl->cldma_lock, flags);
 
 	for (i = 0; i < CLDMA_TXQ_NUM; i++) {
@@ -1316,6 +1325,11 @@ static void t7xx_hw_info_init(struct cldma_ctrl *md_ctrl)
 			phy_pd_base = CLDMA1_M9XX_BASE;
 			hw_info->phy_interrupt_id = CLDMA1_INT;
 			hw_info->hw_id = 1;
+		} else if (md_ctrl->hif_id == CLDMA_ID_GNSS) {
+			phy_ao_base = CLDMA2_M9XX_BASE;
+			phy_pd_base = CLDMA2_M9XX_BASE;
+			hw_info->phy_interrupt_id = CLDMA3_INT;
+			hw_info->hw_id = 2;
 		} else {
 			phy_ao_base = CLDMA0_M9XX_BASE;
 			phy_pd_base = CLDMA0_M9XX_BASE;
@@ -1373,6 +1387,9 @@ static void t7xx_cldma_resume_early(struct t7xx_pci_dev *t7xx_dev, void *entity_
 	unsigned long flags;
 	int qno_t;
 
+	if (!md_ctrl->is_late_init || !t7xx_cldma_hw_accessible(md_ctrl))
+		return;
+
 	hw_info = &md_ctrl->hw_info;
 
 	spin_lock_irqsave(&md_ctrl->cldma_lock, flags);
@@ -1396,6 +1413,9 @@ static int t7xx_cldma_resume(struct t7xx_pci_dev *t7xx_dev, void *entity_param)
 	struct cldma_ctrl *md_ctrl = entity_param;
 	unsigned long flags;
 
+	if (!md_ctrl->is_late_init || !t7xx_cldma_hw_accessible(md_ctrl))
+		return 0;
+
 	spin_lock_irqsave(&md_ctrl->cldma_lock, flags);
 	md_ctrl->txq_active |= TXRX_STATUS_BITMASK;
 	t7xx_cldma_hw_irq_en_txrx(&md_ctrl->hw_info, CLDMA_ALL_Q, MTK_TX);
@@ -1413,6 +1433,9 @@ static void t7xx_cldma_suspend_late(struct t7xx_pci_dev *t7xx_dev, void *entity_
 	struct cldma_ctrl *md_ctrl = entity_param;
 	struct t7xx_cldma_hw *hw_info;
 	unsigned long flags;
+
+	if (!md_ctrl->is_late_init || !t7xx_cldma_hw_accessible(md_ctrl))
+		return;
 
 	hw_info = &md_ctrl->hw_info;
 
@@ -1434,6 +1457,9 @@ static int t7xx_cldma_suspend(struct t7xx_pci_dev *t7xx_dev, void *entity_param)
 
 	if (md_ctrl->hif_id == CLDMA_ID_MD)
 		t7xx_mhccif_mask_set(t7xx_dev, t7xx_mhccif_d2h_sw_int_mask(t7xx_dev));
+
+	if (!md_ctrl->is_late_init || !t7xx_cldma_hw_accessible(md_ctrl))
+		return 0;
 
 	hw_info = &md_ctrl->hw_info;
 
@@ -1458,6 +1484,8 @@ static int t7xx_cldma_pm_init(struct cldma_ctrl *md_ctrl)
 
 	if (md_ctrl->hif_id == CLDMA_ID_MD)
 		md_ctrl->pm_entity->id = PM_ENTITY_ID_CTRL1;
+	else if (md_ctrl->hif_id == CLDMA_ID_GNSS)
+		md_ctrl->pm_entity->id = PM_ENTITY_ID_CTRL_GNSS;
 	else
 		md_ctrl->pm_entity->id = PM_ENTITY_ID_CTRL2;
 

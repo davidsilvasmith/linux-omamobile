@@ -76,6 +76,8 @@ struct t7xx_modem {
 	struct port_proxy		*port_prox;
 	unsigned int			exp_id;
 	spinlock_t			exp_lock; /* Protects exception events */
+	struct mutex			gnss_lock; /* Protects CLDMA4 GNSS state */
+	bool				gnss_enabled;
 };
 
 enum reset_type {

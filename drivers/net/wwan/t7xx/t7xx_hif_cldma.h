@@ -38,13 +38,15 @@
 
 /**
  * enum cldma_id - Identifiers for CLDMA HW units.
- * @CLDMA_ID_MD: Modem control channel.
- * @CLDMA_ID_AP: Application Processor control channel.
- * @CLDMA_NUM:   Number of CLDMA HW units available.
+ * @CLDMA_ID_MD:   Modem control channel.
+ * @CLDMA_ID_AP:   Application Processor control channel.
+ * @CLDMA_ID_GNSS: GNSS CLDMA4 control/data channel (A900A/M9xx).
+ * @CLDMA_NUM:     Number of CLDMA HW units available.
  */
 enum cldma_id {
 	CLDMA_ID_MD,
 	CLDMA_ID_AP,
+	CLDMA_ID_GNSS,
 	CLDMA_NUM
 };
 

@@ -138,6 +138,7 @@ struct t7xx_pci_dev {
 enum t7xx_pm_id {
 	PM_ENTITY_ID_CTRL1,
 	PM_ENTITY_ID_CTRL2,
+	PM_ENTITY_ID_CTRL_GNSS,
 	PM_ENTITY_ID_DATA,
 	PM_ENTITY_ID_INVALID
 };
