@@ -58,6 +58,70 @@
 				output-disable;
 			};
 		};
+
+		lsios_i2c1_default: lsios-i2c1-default-pins {
+			i2c-cfg {
+				pins = "PAD11", "PAD12";
+				function = "func1";
+				bias-disable;
+				drive-strength = <2>;
+				input-enable;
+				output-enable;
+				output-high;
+			};
+		};
+
+		lsios_i2c1_sleep: lsios-i2c1-sleep-pins {
+			i2c-cfg {
+				pins = "PAD11", "PAD12";
+				function = "gpio";
+				bias-pull-up;
+				input-enable;
+				output-disable;
+			};
+		};
+
+		lsios_i3c2_default: lsios-i3c2-default-pins {
+			i3c-cfg {
+				pins = "PAD13", "PAD14";
+				function = "func2";
+				bias-disable;
+				drive-strength = <6>;
+				input-enable;
+				output-enable;
+			};
+		};
+
+		lsios_i3c2_sleep: lsios-i3c2-sleep-pins {
+			i3c-cfg {
+				pins = "PAD13", "PAD14";
+				function = "gpio";
+				bias-pull-up;
+				input-enable;
+				output-disable;
+			};
+		};
+
+		lsios_i3c3_default: lsios-i3c3-default-pins {
+			i3c-cfg {
+				pins = "PAD21", "PAD22";
+				function = "func2";
+				bias-disable;
+				drive-strength = <6>;
+				input-enable;
+				output-enable;
+			};
+		};
+
+		lsios_i3c3_sleep: lsios-i3c3-sleep-pins {
+			i3c-cfg {
+				pins = "PAD21", "PAD22";
+				function = "gpio";
+				bias-pull-up;
+				input-enable;
+				output-disable;
+			};
+		};
 	};
 
 	/* Allow the bootloader to set the console UART status via serial0. */
@@ -74,6 +138,17 @@
 		gpio = <&hsios_ufs_gpio 10 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
 		startup-delay-us = <20000>;
+		status = "disabled";
+	};
+
+	cam_pp1350: regulator-cam-pp1350 {
+		compatible = "regulator-fixed";
+		regulator-name = "PP1350_CAM";
+		regulator-min-microvolt = <1350000>;
+		regulator-max-microvolt = <1350000>;
+		startup-delay-us = <1250>;
+		gpio = <&da9188_gpio 15 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
 		status = "disabled";
 	};
 
@@ -1177,6 +1252,16 @@
 			regulator-max-microvolt = <1800000>;
 		};
 	};
+
+	cam_rails: camera-regulators {
+		status = "disabled";
+
+		cam_io_vdd: ldo-22s {
+			regulator-name = "ldo_22s";
+			regulator-min-microvolt = <1850000>;
+			regulator-max-microvolt = <1850000>;
+		};
+	};
 };
 
 &lsioe_i2c3 {
@@ -1212,9 +1297,93 @@
 		cirrus,lra-redc-micro-ohms = <13000000>;
 		status = "disabled";
 	};
+
+	cam_pmic_lsioe3: pmic@29 {
+		compatible = "sgmicro,sgm38122";
+		reg = <0x29>;
+		enable-supply = <&cam_bb>;
+		status = "disabled";
+
+		regulators {
+			dvdd {
+				regulator-name = "cam-lsioe3-dvdd";
+				regulator-min-microvolt = <1056000>;
+				regulator-max-microvolt = <1056000>;
+				in1-supply = <&cam_pp1350>;
+			};
+
+			avdd1 {
+				regulator-name = "cam-lsioe3-avdd1";
+				regulator-min-microvolt = <2856000>;
+				regulator-max-microvolt = <2856000>;
+				in2-supply = <&cam_bb>;
+			};
+
+			avdd2 {
+				regulator-name = "cam-lsioe3-avdd2";
+				regulator-min-microvolt = <2256000>;
+				regulator-max-microvolt = <2256000>;
+				in2-supply = <&cam_bb>;
+			};
+
+			avdd3 {
+				regulator-name = "cam-lsioe3-avdd3";
+				regulator-min-microvolt = <3200000>;
+				regulator-max-microvolt = <3200000>;
+			};
+		};
+	};
 };
 
 &lsioe_i2c0 {
+	cam_bb: regulator@77 {
+		compatible = "richtek,rt6160";
+		reg = <0x77>;
+		enable-gpios = <&da9188_gpio 9 GPIO_ACTIVE_HIGH>;
+		regulator-name = "rt6166-regulator";
+		regulator-min-microvolt = <3200000>;
+		regulator-max-microvolt = <3200000>;
+		regulator-enable-ramp-delay = <2000>;
+		status = "disabled";
+	};
+
+	cam_pmic_lsioe0: pmic@29 {
+		compatible = "sgmicro,sgm38122";
+		reg = <0x29>;
+		enable-supply = <&cam_bb>;
+		status = "disabled";
+
+		regulators {
+			dvdd {
+				regulator-name = "cam-lsioe0-dvdd";
+				regulator-min-microvolt = <1152000>;
+				regulator-max-microvolt = <1152000>;
+				in1-supply = <&cam_pp1350>;
+			};
+
+			avdd1 {
+				regulator-name = "cam-lsioe0-avdd1";
+				regulator-min-microvolt = <3008000>;
+				regulator-max-microvolt = <3008000>;
+				in2-supply = <&cam_bb>;
+			};
+
+			avdd2 {
+				regulator-name = "cam-lsioe0-avdd2";
+				regulator-min-microvolt = <2856000>;
+				regulator-max-microvolt = <2856000>;
+				in2-supply = <&cam_bb>;
+			};
+
+			avdd3 {
+				regulator-name = "cam-lsioe0-avdd3";
+				regulator-min-microvolt = <3000000>;
+				regulator-max-microvolt = <3000000>;
+				in3-supply = <&cam_bb>;
+			};
+		};
+	};
+
 	led-controller@63 {
 		compatible = "ti,lm3644";
 		reg = <0x63>;
@@ -1228,6 +1397,60 @@
 			led-max-microamp = <50000>;
 		};
 	};
+};
+
+&lsios_i2c1 {
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&lsios_i2c1_default>;
+	pinctrl-1 = <&lsios_i2c1_sleep>;
+
+	cam_pmic_lsios1: pmic@29 {
+		compatible = "sgmicro,sgm38122";
+		reg = <0x29>;
+		enable-supply = <&cam_bb>;
+		status = "disabled";
+
+		regulators {
+			dvdd {
+				regulator-name = "cam-lsios1-dvdd";
+				regulator-min-microvolt = <1152000>;
+				regulator-max-microvolt = <1152000>;
+				in1-supply = <&cam_pp1350>;
+			};
+
+			avdd1 {
+				regulator-name = "cam-lsios1-avdd1";
+				regulator-min-microvolt = <3000000>;
+				regulator-max-microvolt = <3000000>;
+				in2-supply = <&cam_bb>;
+			};
+
+			avdd2 {
+				regulator-name = "cam-lsios1-avdd2";
+				regulator-min-microvolt = <2856000>;
+				regulator-max-microvolt = <2856000>;
+				in2-supply = <&cam_bb>;
+			};
+
+			avdd3 {
+				regulator-name = "cam-lsios1-avdd3";
+				regulator-min-microvolt = <1504000>;
+				regulator-max-microvolt = <1504000>;
+			};
+		};
+	};
+};
+
+&lsios_i3c2 {
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&lsios_i3c2_default>;
+	pinctrl-1 = <&lsios_i3c2_sleep>;
+};
+
+&lsios_i3c3 {
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&lsios_i3c3_default>;
+	pinctrl-1 = <&lsios_i3c3_sleep>;
 };
 
 &aoss_pg_i3c0 {

@@ -460,6 +460,17 @@
 		status = "disabled";
 	};
 
+	lsios_sgia: interrupt-controller@3bcd2020 {
+		compatible = "google,malibu-level-sgia";
+		reg = <0x0 0x3bcd2020 0x0 0x20>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		#address-cells = <0>;
+		interrupts = <GIC_SPI 0x192 IRQ_TYPE_LEVEL_HIGH 0>;
+		power-domains = <&cpm MALIBU_CPM_PD_LSIOS>;
+		status = "disabled";
+	};
+
 	aoss_alert_gpio: gpio@e500000 {
 		compatible = "google,malibu-aoss-pinctrl";
 		reg = <0x0 0x0e500000 0x0 0x7b000>;
@@ -1100,6 +1111,88 @@
 		pinctrl-0 = <&i2c0_default>;
 		pinctrl-1 = <&i2c0_sleep>;
 		i2c-sda-hold-time-ns = <5>;
+		status = "disabled";
+	};
+
+	lsioe_i3c1: i3c@3a1c6000 {
+		compatible = "snps,dw-i3c-master-1.00a";
+		reg = <0x0 0x3a1c6000 0x0 0x2a0>;
+		#address-cells = <3>;
+		#size-cells = <0>;
+		interrupts-extended = <&lsioe_sgia 0x10>;
+		clocks = <&cpm MALIBU_CPM_CLK_LSIOE_I3C1>,
+			 <&cpm MALIBU_CPM_CLK_LSIOE_I3C1_APB>;
+		clock-names = "core", "apb";
+		resets = <&cpm MALIBU_CPM_RST_LSIOE_I3C1>;
+		power-domains = <&cpm MALIBU_CPM_PD_LSIOE_CLI>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&i3c1_default>;
+		pinctrl-1 = <&i3c1_sleep>;
+		i2c-scl-hz = <400000>;
+		status = "disabled";
+	};
+
+	lsioe_i3c2: i3c@3a1c7000 {
+		compatible = "snps,dw-i3c-master-1.00a";
+		reg = <0x0 0x3a1c7000 0x0 0x2a0>;
+		#address-cells = <3>;
+		#size-cells = <0>;
+		interrupts-extended = <&lsioe_sgia 0x11>;
+		clocks = <&cpm MALIBU_CPM_CLK_LSIOE_I3C2>,
+			 <&cpm MALIBU_CPM_CLK_LSIOE_I3C2_APB>;
+		clock-names = "core", "apb";
+		resets = <&cpm MALIBU_CPM_RST_LSIOE_I3C2>;
+		power-domains = <&cpm MALIBU_CPM_PD_LSIOE_CLI>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&i3c2_default>;
+		pinctrl-1 = <&i3c2_sleep>;
+		i2c-scl-hz = <400000>;
+		status = "disabled";
+	};
+
+	lsios_i2c1: i2c@3bdcb000 {
+		compatible = "google,i2c-mbu", "google,malibu-i2c", "snps,designware-i2c";
+		reg = <0x0 0x3bdcb000 0x0 0x100>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		interrupts-extended = <&lsios_sgia 0x1a>;
+		clocks = <&cpm MALIBU_CPM_CLK_LSIOS_I2C1>,
+			 <&cpm MALIBU_CPM_CLK_LSIOS_I2C1_APB>;
+		clock-names = "ref", "pclk";
+		resets = <&cpm MALIBU_CPM_RST_LSIOS_I2C1>;
+		power-domains = <&cpm MALIBU_CPM_PD_LSIOS_CLI>;
+		clock-frequency = <400000>;
+		i2c-sda-hold-time-ns = <5>;
+		status = "disabled";
+	};
+
+	lsios_i3c2: i3c@3bdc7000 {
+		compatible = "snps,dw-i3c-master-1.00a";
+		reg = <0x0 0x3bdc7000 0x0 0x2a0>;
+		#address-cells = <3>;
+		#size-cells = <0>;
+		interrupts-extended = <&lsios_sgia 0x16>;
+		clocks = <&cpm MALIBU_CPM_CLK_LSIOS_I3C2>,
+			 <&cpm MALIBU_CPM_CLK_LSIOS_I3C2_APB>;
+		clock-names = "core", "apb";
+		resets = <&cpm MALIBU_CPM_RST_LSIOS_I3C2>;
+		power-domains = <&cpm MALIBU_CPM_PD_LSIOS_CLI>;
+		i2c-scl-hz = <400000>;
+		status = "disabled";
+	};
+
+	lsios_i3c3: i3c@3bdc8000 {
+		compatible = "snps,dw-i3c-master-1.00a";
+		reg = <0x0 0x3bdc8000 0x0 0x2a0>;
+		#address-cells = <3>;
+		#size-cells = <0>;
+		interrupts-extended = <&lsios_sgia 0x17>;
+		clocks = <&cpm MALIBU_CPM_CLK_LSIOS_I3C3>,
+			 <&cpm MALIBU_CPM_CLK_LSIOS_I3C3_APB>;
+		clock-names = "core", "apb";
+		resets = <&cpm MALIBU_CPM_RST_LSIOS_I3C3>;
+		power-domains = <&cpm MALIBU_CPM_PD_LSIOS_CLI>;
+		i2c-scl-hz = <400000>;
 		status = "disabled";
 	};
 

@@ -117,6 +117,38 @@
 			bias-pull-up;
 		};
 
+		i3c1_default: i3c1-default-pins {
+			pins = "XLSIOE_I23C6_SCL", "XLSIOE_I23C6_SDA";
+			function = "lsioe_i3c";
+			input-enable;
+			output-enable;
+			bias-disable;
+		};
+
+		i3c1_sleep: i3c1-sleep-pins {
+			pins = "XLSIOE_I23C6_SCL", "XLSIOE_I23C6_SDA";
+			function = "lsioe_gpio";
+			input-enable;
+			output-disable;
+			bias-pull-up;
+		};
+
+		i3c2_default: i3c2-default-pins {
+			pins = "XLSIOE_I23C7_SCL", "XLSIOE_I23C7_SDA";
+			function = "lsioe_i3c";
+			input-enable;
+			output-enable;
+			bias-disable;
+		};
+
+		i3c2_sleep: i3c2-sleep-pins {
+			pins = "XLSIOE_I23C7_SCL", "XLSIOE_I23C7_SDA";
+			function = "lsioe_gpio";
+			input-enable;
+			output-disable;
+			bias-pull-up;
+		};
+
 		i2c3_default: i2c3-default-pins {
 			pins = "XLSIOE_I23C8_SCL", "XLSIOE_I23C8_SDA";
 			function = "lsioe_i2c";
