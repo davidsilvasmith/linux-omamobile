@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/misc/mediatek,timesync.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek A900A / T900 EAP Time Synchronization Controller
+
+maintainers:
+  - David Silva Smith <david@omamobile.org>
+
+description: |
+  Describes the virtual MediaTek modem time-synchronization device node used to
+  expose AP-to-modem time sync and GNSS EINT pulse counters to user space.
+
+properties:
+  compatible:
+    const: mediatek,timesync
+
+  status: true
+
+required:
+  - compatible
+
+additionalProperties: false
+
+examples:
+  - |
+    timesync-eap {
+      compatible = "mediatek,timesync";
+    };
+...
