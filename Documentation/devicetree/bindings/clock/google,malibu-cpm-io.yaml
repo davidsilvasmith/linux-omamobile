@@ -57,8 +57,10 @@ properties:
       (child of DPU FE0), domain 14 is DSI1 (child of the back end),
       domain 15 is the PCIe subsystem wrapper (pcie.v), domain 16 is
       PCIe controller 1 (child of domain 17), domain 17 is the PCIe
-      top/PHY domain (PcieTop.v, child of domain 15), and domain 18 is
-      the AoC/AURDSP subsystem power domain (aurdsp.v).
+      top/PHY domain (PcieTop.v, child of domain 15), domain 18 is
+      the AoC/AURDSP subsystem power domain (aurdsp.v), domain 19 is
+      PCIe controller 0 (child of domain 17), domain 20 is LSIOS, and
+      domain 21 is the LSIOS client domain (child of domain 20).
 
   regulators:
     type: object
@@ -192,6 +194,24 @@ properties:
     required:
       - ldo-26s
       - ldo-27s
+
+  camera-regulators:
+    type: object
+    description: DA9189 camera I/O rail exposed through CPM.
+    additionalProperties: false
+    properties:
+      ldo-22s:
+        $ref: '#/$defs/touch-rail'
+        description: 1.85 V camera I/O LDO supply.
+        properties:
+          regulator-name:
+            const: ldo_22s
+          regulator-min-microvolt:
+            const: 1850000
+          regulator-max-microvolt:
+            const: 1850000
+    required:
+      - ldo-22s
 
   rtc:
     type: object

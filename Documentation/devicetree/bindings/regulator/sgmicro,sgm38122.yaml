@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/regulator/sgmicro,sgm38122.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: SGMicro SGM38122 quad camera PMIC regulator
+
+maintainers:
+  - David Silva Smith <david@omamobile.org>
+
+description: |
+  Quad-output I2C camera PMIC providing one low-voltage DVDD LDO and three
+  analog AVDD LDOs for mobile image sensors.
+
+properties:
+  compatible:
+    const: sgmicro,sgm38122
+
+  reg:
+    maxItems: 1
+
+  enable-supply: true
+
+  regulators:
+    type: object
+    additionalProperties: false
+
+    patternProperties:
+      '^(dvdd|avdd[1-3])$':
+        type: object
+        $ref: regulator.yaml#
+        unevaluatedProperties: false
+        properties:
+          in1-supply: true
+          in2-supply: true
+          in3-supply: true
+
+required:
+  - compatible
+  - reg
+  - regulators
+
+additionalProperties: false
+
+examples:
+  - |
+    i2c {
+      #address-cells = <1>;
+      #size-cells = <0>;
+
+      pmic@29 {
+        compatible = "sgmicro,sgm38122";
+        reg = <0x29>;
+
+        regulators {
+          dvdd {
+            regulator-name = "dvdd";
+            regulator-min-microvolt = <1152000>;
+            regulator-max-microvolt = <1152000>;
+          };
+        };
+      };
+    };
+...
