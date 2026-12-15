@@ -43,6 +43,7 @@
 #include "t7xx_port_proxy.h"
 #include "t7xx_reg.h"
 #include "t7xx_state_monitor.h"
+#include "t7xx_timesync.h"
 
 #define RT_ID_MD_PORT_ENUM	0
 #define RT_ID_AP_PORT_ENUM	1
@@ -564,14 +565,9 @@ static int t7xx_prepare_device_rt_data(struct t7xx_sys_info *core, struct device
 			};
 
 			memcpy(cursor, &entry, sizeof(entry));
-			if (payload_len && i == RT_ID_MD_TIMESYNC) {
-				struct timespec64 ts;
-				__le64 tv_sec;
-
-				ktime_get_real_ts64(&ts);
-				tv_sec = cpu_to_le64((u64)ts.tv_sec);
-				memcpy(cursor + sizeof(entry), &tv_sec, sizeof(tv_sec));
-			}
+			if (payload_len && i == RT_ID_MD_TIMESYNC)
+				t7xx_timesync_fill_payload(cursor + sizeof(entry),
+							   payload_len);
 			cursor += sizeof(entry) + payload_len;
 			continue;
 		}
@@ -943,6 +939,7 @@ static struct t7xx_modem *t7xx_md_alloc(struct t7xx_pci_dev *t7xx_dev)
 	md->t7xx_dev = t7xx_dev;
 	t7xx_dev->md = md;
 	spin_lock_init(&md->exp_lock);
+	mutex_init(&md->gnss_lock);
 	md->handshake_wq = alloc_workqueue("%s", WQ_UNBOUND | WQ_MEM_RECLAIM | WQ_HIGHPRI,
 					   0, "md_hk_wq");
 	if (!md->handshake_wq)
@@ -974,11 +971,73 @@ int t7xx_md_reset(struct t7xx_pci_dev *t7xx_dev)
 	cancel_work_sync(&md->handshake_work);
 	cancel_work_sync(&md->ap_handshake_work);
 	md->exp_id = 0;
+	t7xx_fsm_gnss_disable_act(md);
 	t7xx_cldma_reset(md->md_ctrl[CLDMA_ID_MD]);
 	t7xx_cldma_reset(md->md_ctrl[CLDMA_ID_AP]);
 	t7xx_port_proxy_reset(md->port_prox);
 	md->md_init_finish = true;
 	return ret;
+}
+
+int t7xx_fsm_gnss_enable_act(struct t7xx_modem *md)
+{
+	struct cldma_ctrl *gnss_ctrl;
+	int ret;
+
+	if (!md || !md->t7xx_dev || !md->t7xx_dev->chip ||
+	    !md->t7xx_dev->chip->is_a900a)
+		return -EOPNOTSUPP;
+
+	gnss_ctrl = md->md_ctrl[CLDMA_ID_GNSS];
+	if (!gnss_ctrl)
+		return -ENODEV;
+
+	mutex_lock(&md->gnss_lock);
+	if (READ_ONCE(md->gnss_enabled)) {
+		mutex_unlock(&md->gnss_lock);
+		return 0;
+	}
+
+	WRITE_ONCE(md->gnss_enabled, true);
+	t7xx_cldma_hif_hw_init(gnss_ctrl);
+	ret = t7xx_cldma_switch_cfg(gnss_ctrl, CLDMA_SHARED_Q_CFG);
+	if (ret) {
+		WRITE_ONCE(md->gnss_enabled, false);
+		mutex_unlock(&md->gnss_lock);
+		return ret;
+	}
+
+	t7xx_cldma_start(gnss_ctrl);
+	t7xx_fsm_gnss_port_enum_act(md, true);
+	mutex_unlock(&md->gnss_lock);
+
+	dev_info(&md->t7xx_dev->pdev->dev,
+		 "a900a_gnss_cldma4 enabled CLDMA2_M9XX (phy_id=%u int=%u)\n",
+		 gnss_ctrl->hw_info.hw_id, gnss_ctrl->hw_info.phy_interrupt_id);
+	return 0;
+}
+
+void t7xx_fsm_gnss_disable_act(struct t7xx_modem *md)
+{
+	struct cldma_ctrl *gnss_ctrl;
+
+	if (!md)
+		return;
+
+	gnss_ctrl = md->md_ctrl[CLDMA_ID_GNSS];
+	mutex_lock(&md->gnss_lock);
+	if (!READ_ONCE(md->gnss_enabled)) {
+		mutex_unlock(&md->gnss_lock);
+		return;
+	}
+
+	t7xx_fsm_gnss_port_enum_act(md, false);
+	if (gnss_ctrl) {
+		t7xx_cldma_stop(gnss_ctrl);
+		t7xx_cldma_reset(gnss_ctrl);
+	}
+	WRITE_ONCE(md->gnss_enabled, false);
+	mutex_unlock(&md->gnss_lock);
 }
 
 /**
@@ -1009,6 +1068,12 @@ int t7xx_md_init(struct t7xx_pci_dev *t7xx_dev)
 	if (ret)
 		goto err_destroy_hswq;
 
+	if (t7xx_dev->chip && t7xx_dev->chip->is_a900a) {
+		ret = t7xx_cldma_alloc(CLDMA_ID_GNSS, t7xx_dev);
+		if (ret)
+			goto err_destroy_hswq;
+	}
+
 	ret = t7xx_fsm_init(md);
 	if (ret)
 		goto err_destroy_hswq;
@@ -1025,9 +1090,15 @@ int t7xx_md_init(struct t7xx_pci_dev *t7xx_dev)
 	if (ret)
 		goto err_uninit_md_cldma;
 
+	if (md->md_ctrl[CLDMA_ID_GNSS]) {
+		ret = t7xx_cldma_init(md->md_ctrl[CLDMA_ID_GNSS]);
+		if (ret)
+			goto err_uninit_ap_cldma;
+	}
+
 	ret = t7xx_port_proxy_init(md);
 	if (ret)
-		goto err_uninit_ap_cldma;
+		goto err_uninit_gnss_cldma;
 
 	/* FSM_CMD_START is queued later by t7xx_md_start(), once the MSI-X
 	 * interrupts are requested and enabled: the a900a start path polls
@@ -1036,6 +1107,10 @@ int t7xx_md_init(struct t7xx_pci_dev *t7xx_dev)
 	t7xx_md_sys_sw_init(t7xx_dev);
 	md->md_init_finish = true;
 	return 0;
+
+err_uninit_gnss_cldma:
+	if (md->md_ctrl[CLDMA_ID_GNSS])
+		t7xx_cldma_exit(md->md_ctrl[CLDMA_ID_GNSS]);
 
 err_uninit_ap_cldma:
 	t7xx_cldma_exit(md->md_ctrl[CLDMA_ID_AP]);
@@ -1093,6 +1168,10 @@ void t7xx_md_exit(struct t7xx_pci_dev *t7xx_dev)
 	t7xx_fsm_uninit(md);
 	destroy_workqueue(md->handshake_wq);
 	t7xx_port_proxy_uninit(md->port_prox);
+	if (md->md_ctrl[CLDMA_ID_GNSS]) {
+		t7xx_fsm_gnss_disable_act(md);
+		t7xx_cldma_exit(md->md_ctrl[CLDMA_ID_GNSS]);
+	}
 	t7xx_cldma_exit(md->md_ctrl[CLDMA_ID_AP]);
 	t7xx_cldma_exit(md->md_ctrl[CLDMA_ID_MD]);
 	t7xx_ccmni_exit(t7xx_dev);
