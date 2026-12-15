@@ -70,6 +70,7 @@ struct ctrl_msg_header {
 #define CTL_ID_HS1_MSG		0x0
 #define CTL_ID_HS2_MSG		0x1
 #define CTL_ID_HS3_MSG		0x2
+#define CTL_ID_HS3_ACK		0x3
 #define CTL_ID_MD_EX		0x4
 #define CTL_ID_DRV_VER_ERROR	0x5
 #define CTL_ID_MD_EX_ACK	0x6

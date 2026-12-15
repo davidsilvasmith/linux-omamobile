@@ -341,9 +341,11 @@ static void t7xx_cldma_txq_empty_hndl(struct cldma_queue *queue)
 					      queue->index * sizeof(u64));
 		if (req->gpd_addr != ul_curr_addr &&
 		    t7xx_cldma_hw_queue_status(hw_info, queue->index, MTK_TX)) {
+			t7xx_cldma_hw_irq_dis_eq(hw_info, queue->index, MTK_TX);
 			spin_unlock_irqrestore(&md_ctrl->cldma_lock, flags);
-			dev_err(md_ctrl->dev, "CLDMA%d queue %d is not empty\n",
-				md_ctrl->hif_id, queue->index);
+			dev_dbg_ratelimited(md_ctrl->dev,
+					    "CLDMA%d queue %d actively draining; suppressing EQ\n",
+					    md_ctrl->hif_id, queue->index);
 			return;
 		}
 
@@ -380,7 +382,8 @@ static void t7xx_cldma_tx_done(struct work_struct *work)
 	spin_lock_irqsave(&md_ctrl->cldma_lock, flags);
 	if (md_ctrl->txq_active & BIT(queue->index)) {
 		t7xx_cldma_clear_ip_busy(hw_info);
-		t7xx_cldma_hw_irq_en_eq(hw_info, queue->index, MTK_TX);
+		if (!t7xx_cldma_hw_queue_status(hw_info, queue->index, MTK_TX))
+			t7xx_cldma_hw_irq_en_eq(hw_info, queue->index, MTK_TX);
 		t7xx_cldma_hw_irq_en_txrx(hw_info, queue->index, MTK_TX);
 	}
 	spin_unlock_irqrestore(&md_ctrl->cldma_lock, flags);

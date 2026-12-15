@@ -274,6 +274,7 @@ static int fsm_stopped_handler(struct t7xx_fsm_ctl *ctl)
 	if (mode == T7XX_FASTBOOT_DOWNLOAD || mode == T7XX_FASTBOOT_DUMP)
 		return 0;
 
+	t7xx_mode_update(ctl->md->t7xx_dev, T7XX_RESET);
 	t7xx_fsm_broadcast_state(ctl, MD_STATE_STOPPED);
 	return t7xx_md_reset(ctl->md->t7xx_dev);
 }
