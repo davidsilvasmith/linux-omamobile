@@ -166,8 +166,11 @@ static void t7xx_port_wwan_create(struct t7xx_port *port)
 		caps.headroom_len = header_len;
 		port->wwan.wwan_port = wwan_create_port(port->dev, port_conf->port_type,
 							&wwan_ops, &caps, port);
-		if (IS_ERR(port->wwan.wwan_port))
-			dev_err(port->dev, "Unable to create WWAN port %s", port_conf->name);
+		if (IS_ERR(port->wwan.wwan_port)) {
+			dev_err(port->dev, "Unable to create WWAN port %s: %ld\n",
+				port_conf->name, PTR_ERR(port->wwan.wwan_port));
+			port->wwan.wwan_port = NULL;
+		}
 	}
 }
 
@@ -212,9 +215,17 @@ static int t7xx_port_wwan_recv_skb(struct t7xx_port *port, struct sk_buff *skb)
 
 static int t7xx_port_wwan_enable_chl(struct t7xx_port *port)
 {
+	const struct t7xx_port_conf *port_conf = port->port_conf;
+	struct t7xx_modem *md = port->t7xx_dev->md;
+
 	spin_lock(&port->port_update_lock);
 	WRITE_ONCE(port->chan_enable, true);
 	spin_unlock(&port->port_update_lock);
+
+	if (port->t7xx_dev->chip && port->t7xx_dev->chip->is_a900a &&
+	    port_conf->port_type == WWAN_PORT_NMEA &&
+	    t7xx_fsm_get_md_state(md->fsm_ctl) == MD_STATE_READY)
+		t7xx_port_wwan_create(port);
 
 	return 0;
 }
