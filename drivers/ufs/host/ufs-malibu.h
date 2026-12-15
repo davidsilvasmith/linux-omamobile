@@ -2,6 +2,7 @@
 #ifndef _UFS_MALIBU_H
 #define _UFS_MALIBU_H
 
+#include <linux/ktime.h>
 #include <linux/notifier.h>
 
 #include "ufs-malibu-phy.h"
@@ -42,6 +43,8 @@ struct ufs_malibu_device {
 	struct pinctrl_state *refclk_on;
 	struct pinctrl_state *refclk_off;
 	enum malibu_device_stage stage;
+	ktime_t power_off_time;
+	bool has_power_off_time;
 	bool lss_active;
 	bool gpios_prepared;
 	bool prepared;

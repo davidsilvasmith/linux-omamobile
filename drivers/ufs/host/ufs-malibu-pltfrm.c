@@ -2,6 +2,7 @@
 
 #include <dt-bindings/clock/google,malibu-cpm-io.h>
 #include <linux/clk.h>
+#include <linux/clk-provider.h>
 #include <linux/dma-map-ops.h>
 #include <linux/dma-mapping.h>
 #include <linux/gpio/consumer.h>
@@ -39,19 +40,14 @@
 #define MALIBU_UFS_HC_PSM_ADDR		0x3c00c210
 #define MALIBU_UFS_PHY_PSM_ADDR		0x3c00d108
 #define MALIBU_UFS_PSM_HIBERN8		MALIBU_UFS_PSM_OFF
+#define MALIBU_UFS_PSM_PREP_ON		0x12
 #define MALIBU_UFS_PSM_PREP_OFF		0x13
-#define MALIBU_UFS_PSM_HIBERN8_POLL_US	10
-#define MALIBU_UFS_PSM_HIBERN8_WAIT_US	10000
 #define MALIBU_UFS_PREP_SETTLE_POLL_US	50
 #define MALIBU_UFS_PREP_SETTLE_WAIT_US	25000
 #define MALIBU_UFS_POWERON_INTR_MASK	GENMASK(31, 29)
 
 /* Pixel SoCs integrate a single UFS host controller; tracks retained deep-h8 across rebinds. */
 static bool malibu_deep_h8_retained;
-
-static bool gate_deep_h8;
-module_param(gate_deep_h8, bool, 0444);
-MODULE_PARM_DESC(gate_deep_h8, "Unprepare deep-h8 clock when HC and PHY PSMs enter Hibern8");
 
 static bool read_only = IS_ENABLED(CONFIG_SCSI_UFS_MALIBU_READ_ONLY);
 module_param(read_only, bool, 0444);
@@ -307,7 +303,7 @@ static int ufs_malibu_enable_deep_h8(struct ufs_malibu *ufs)
 
 	if (ufs->deep_h8_active)
 		return 0;
-	if (malibu_deep_h8_retained) {
+	if (malibu_deep_h8_retained || __clk_is_enabled(ufs->deep_h8)) {
 		malibu_deep_h8_retained = false;
 		ufs->deep_h8_active = true;
 		return 0;
@@ -321,38 +317,34 @@ static int ufs_malibu_enable_deep_h8(struct ufs_malibu *ufs)
 /*
  * CPM LPCM8 deep-h8 unprepare requests PSM1 state 1 (0x11) and panics CPM
  * (0x8c23) if issued after HsioSUfsPrep.v collapses to 0x13 or before both
- * HC and PHY PSMs reach 0x11 in Hibern8. Keep retained by default unless
- * gate_deep_h8=1 is requested and both PSMs qualify while domains remain ON.
+ * HC and PHY PSMs reach 0x11 in Hibern8. Unconditionally retain deep-h8
+ * across suspend, shutdown, and error unwind; release on remove only when
+ * both PSMs are settled in Hibern8 while domains remain powered, and use
+ * __clk_is_enabled() on reload to avoid leaking a CCF reference.
  */
-static void ufs_malibu_gate_deep_h8_if_qualified(struct ufs_malibu *ufs)
+static void ufs_malibu_retain_deep_h8(struct ufs_malibu *ufs)
 {
-	u32 psm_hci, psm_phy;
-	bool ready;
-
 	if (!ufs->deep_h8_active)
 		return;
-	psm_hci = readl(ufs->psm_hci);
-	psm_phy = readl(ufs->phy.psm);
-	if (!gate_deep_h8 || !ufs->core_pd_active ||
-	    read_poll_timeout(ufs_malibu_psms_in_hibern8, ready, ready,
-			      MALIBU_UFS_PSM_HIBERN8_POLL_US,
-			      MALIBU_UFS_PSM_HIBERN8_WAIT_US, false, ufs)) {
-		dev_dbg(ufs->device.dev,
-			"retaining deep-h8 vote (gate=%d core_pd=%d psm_hci=0x%08x psm_phy=0x%08x)\n",
-			gate_deep_h8, ufs->core_pd_active, psm_hci, psm_phy);
-		malibu_deep_h8_retained = true;
-		ufs->deep_h8_active = false;
-		return;
-	}
-	clk_disable_unprepare(ufs->deep_h8);
+	dev_dbg(ufs->device.dev,
+		"retaining deep-h8 vote (core_pd=%d psm_hci=0x%08x psm_phy=0x%08x)\n",
+		ufs->core_pd_active, readl(ufs->psm_hci), readl(ufs->phy.psm));
+	malibu_deep_h8_retained = true;
 	ufs->deep_h8_active = false;
 }
 
-static void ufs_malibu_power_down(struct ufs_malibu *ufs)
+static void ufs_malibu_power_down(struct ufs_malibu *ufs, bool allow_release)
 {
 	ufs_malibu_device_off(&ufs->device);
 	ufs_malibu_phy_restore_refclk(&ufs->phy);
-	ufs_malibu_gate_deep_h8_if_qualified(ufs);
+	if (allow_release && ufs->deep_h8_active && ufs->core_pd_active &&
+	    ufs_malibu_psms_in_hibern8(ufs)) {
+		clk_disable_unprepare(ufs->deep_h8);
+		malibu_deep_h8_retained = false;
+		ufs->deep_h8_active = false;
+	} else {
+		ufs_malibu_retain_deep_h8(ufs);
+	}
 	if (ufs->core_pd_active) {
 		ufs_malibu_pd_power_off(ufs->core_pd);
 		ufs->core_pd_active = false;
@@ -446,13 +438,14 @@ static int ufs_malibu_get_prep_pd_settled(struct ufs_malibu *ufs,
 	struct device *dev = ufs->device.dev;
 	u32 psm_hc_pre, psm_phy_pre;
 	u32 psm_hc_first, psm_phy_first;
-	u32 psm_hc_settle;
+	u32 psm_hc_settle, psm_hc_on;
 	ktime_t start;
 	int ret;
 
 	psm_hc_pre = readl(ufs->psm_hci);
 	psm_phy_pre = readl(ufs->phy.psm);
 
+	start = ktime_get();
 	ret = pm_runtime_resume_and_get(ufs->prep_pd);
 	if (ret < 0)
 		return ret;
@@ -463,15 +456,39 @@ static int ufs_malibu_get_prep_pd_settled(struct ufs_malibu *ufs,
 	*psm_phy_prep = psm_phy_first;
 	if ((psm_hc_first & MALIBU_UFS_PSM_STATE) != MALIBU_UFS_PSM_ON ||
 	    (psm_phy_first & MALIBU_UFS_PSM_STATE) != MALIBU_UFS_PSM_OFF) {
-		dev_dbg(dev,
-			"prep_pd ready without bounce: pre_prep=(0x%08x,0x%08x) after_prep=(0x%08x,0x%08x)\n",
-			psm_hc_pre, psm_phy_pre, psm_hc_first, psm_phy_first);
+		if ((psm_phy_first & MALIBU_UFS_PSM_STATE) == MALIBU_UFS_PSM_OFF &&
+		    (psm_hc_first & MALIBU_UFS_PSM_STATE) != MALIBU_UFS_PSM_PREP_ON) {
+			ret = read_poll_timeout(readl, psm_hc_on,
+						(psm_hc_on & MALIBU_UFS_PSM_STATE) ==
+						MALIBU_UFS_PSM_PREP_ON,
+						MALIBU_UFS_PREP_SETTLE_POLL_US,
+						MALIBU_UFS_PREP_SETTLE_WAIT_US, false,
+						ufs->psm_hci);
+			*psm_hc_prep = psm_hc_on;
+			*psm_phy_prep = readl(ufs->phy.psm);
+			if (ret) {
+				dev_err(dev,
+					"prep_pd on-settle timeout after %lld us: pre_prep=(0x%08x,0x%08x) first_get=(0x%08x,0x%08x) post_settle=(0x%08x,0x%08x)\n",
+					ktime_us_delta(ktime_get(), start),
+					psm_hc_pre, psm_phy_pre,
+					psm_hc_first, psm_phy_first,
+					*psm_hc_prep, *psm_phy_prep);
+				pm_runtime_put_sync_suspend(ufs->prep_pd);
+				return ret;
+			}
+		}
+		dev_info(dev,
+			 "prep_pd ready without bounce in %lld us: pre_prep=(0x%08x,0x%08x) first_get=(0x%08x,0x%08x) post_settle=(0x%08x,0x%08x)\n",
+			 ktime_us_delta(ktime_get(), start),
+			 psm_hc_pre, psm_phy_pre, psm_hc_first, psm_phy_first,
+			 *psm_hc_prep, *psm_phy_prep);
 		return 0;
 	}
 
 	/*
 	 * If ABL handoff left HC PSM in 0x10 with PHY in 0x11, bounce prep_pd
-	 * through settled 0x13 before re-enabling so TOP/PHY setup sees 0x12.
+	 * through settled 0x13 before re-enabling and polling HC == 0x12 so
+	 * MBFS ack cannot outrun wrapper settle before TOP/PHY setup.
 	 */
 	start = ktime_get();
 	pm_runtime_put_sync_suspend(ufs->prep_pd);
@@ -494,13 +511,29 @@ static int ufs_malibu_get_prep_pd_settled(struct ufs_malibu *ufs,
 	if (ret < 0)
 		return ret;
 
-	*psm_hc_prep = readl(ufs->psm_hci);
+	ret = read_poll_timeout(readl, psm_hc_on,
+				(psm_hc_on & MALIBU_UFS_PSM_STATE) ==
+				MALIBU_UFS_PSM_PREP_ON,
+				MALIBU_UFS_PREP_SETTLE_POLL_US,
+				MALIBU_UFS_PREP_SETTLE_WAIT_US, false,
+				ufs->psm_hci);
+	*psm_hc_prep = psm_hc_on;
 	*psm_phy_prep = readl(ufs->phy.psm);
-	dev_dbg(dev,
-		"prep_pd settled to prep_on in %lld us: pre_prep=(0x%08x,0x%08x) first_get=(0x%08x,0x%08x) psm_hci=0x%08x psm_phy=0x%08x\n",
-		ktime_us_delta(ktime_get(), start),
-		psm_hc_pre, psm_phy_pre, psm_hc_first, psm_phy_first,
-		*psm_hc_prep, *psm_phy_prep);
+	if (ret) {
+		dev_err(dev,
+			"prep_pd on-settle timeout after %lld us: pre_prep=(0x%08x,0x%08x) first_get=(0x%08x,0x%08x) post_bounce=(0x%08x,0x%08x)\n",
+			ktime_us_delta(ktime_get(), start),
+			psm_hc_pre, psm_phy_pre, psm_hc_first, psm_phy_first,
+			*psm_hc_prep, *psm_phy_prep);
+		pm_runtime_put_sync_suspend(ufs->prep_pd);
+		return ret;
+	}
+
+	dev_info(dev,
+		 "prep_pd settled to prep_on in %lld us: pre_prep=(0x%08x,0x%08x) first_get=(0x%08x,0x%08x) post_bounce=(0x%08x,0x%08x)\n",
+		 ktime_us_delta(ktime_get(), start),
+		 psm_hc_pre, psm_phy_pre, psm_hc_first, psm_phy_first,
+		 *psm_hc_prep, *psm_phy_prep);
 	return 0;
 }
 
@@ -629,11 +662,11 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 	ret = ufs_malibu_phy_prepare(&ufs->phy);
 	if (ret)
 		goto put_prep;
-	dev_dbg(dev,
-		"probe checkpoints: vdd075_en=%d vdd12_en=%d pre_prep=(0x%08x,0x%08x) after_prep=(0x%08x,0x%08x) pre_core=(0x%08x,0x%08x)\n",
-		vdd075_en, vdd12_en, psm_hc_pre, psm_phy_pre,
-		psm_hc_prep, psm_phy_prep,
-		readl(ufs->psm_hci), readl(ufs->phy.psm));
+	dev_info(dev,
+		 "probe checkpoints: vdd075_en=%d vdd12_en=%d pre_prep=(0x%08x,0x%08x) after_prep=(0x%08x,0x%08x) pre_core=(0x%08x,0x%08x)\n",
+		 vdd075_en, vdd12_en, psm_hc_pre, psm_phy_pre,
+		 psm_hc_prep, psm_phy_prep,
+		 readl(ufs->psm_hci), readl(ufs->phy.psm));
 	ret = pm_runtime_resume_and_get(ufs->core_pd);
 	if (ret < 0)
 		goto put_prep;
@@ -699,10 +732,7 @@ put_prep:
 disable_core_clk:
 	clk_disable_unprepare(ufs->core_clk);
 retain_deep_h8:
-	if (ufs->deep_h8_active) {
-		malibu_deep_h8_retained = true;
-		ufs->deep_h8_active = false;
-	}
+	ufs_malibu_retain_deep_h8(ufs);
 put_cpm:
 	put_device(cpm);
 	return ret;
@@ -720,7 +750,7 @@ static void ufs_malibu_remove(struct platform_device *pdev)
 	ufshcd_remove(hba);
 	dev_pm_genpd_remove_notifier(ufs->core_pd);
 	dev_pm_genpd_remove_notifier(ufs->prep_pd);
-	ufs_malibu_power_down(ufs);
+	ufs_malibu_power_down(ufs, true);
 	put_device(ufs->cpm);
 	platform_set_drvdata(pdev, NULL);
 }
@@ -748,7 +778,7 @@ static void ufs_malibu_shutdown(struct platform_device *pdev)
 	}
 	dev_pm_genpd_remove_notifier(ufs->core_pd);
 	dev_pm_genpd_remove_notifier(ufs->prep_pd);
-	ufs_malibu_power_down(ufs);
+	ufs_malibu_power_down(ufs, false);
 }
 
 static int ufs_malibu_suspend(struct device *dev)
@@ -779,8 +809,8 @@ static int ufs_malibu_suspend(struct device *dev)
 	}
 
 	ufs_malibu_phy_restore_refclk(&ufs->phy);
-	/* Sample HC/PHY PSMs (and gate deep-h8 only if opted in) before noirq PD collapse. */
-	ufs_malibu_gate_deep_h8_if_qualified(ufs);
+	/* Unconditionally retain deep-h8 across suspend before noirq PD collapse. */
+	ufs_malibu_retain_deep_h8(ufs);
 
 	/*
 	 * Keep core_clk, deep_h8, and device.refclk until noirq
@@ -809,8 +839,7 @@ static int ufs_malibu_resume(struct device *dev)
 	if (ufs->clks_suspended) {
 		ret = clk_prepare_enable(ufs->core_clk);
 		if (ret) {
-			malibu_deep_h8_retained = true;
-			ufs->deep_h8_active = false;
+			ufs_malibu_retain_deep_h8(ufs);
 			return ret;
 		}
 		ufs->clks_suspended = false;
