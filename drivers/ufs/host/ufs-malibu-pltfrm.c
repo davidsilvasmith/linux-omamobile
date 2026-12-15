@@ -467,13 +467,13 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 	if (ret < 0)
 		goto put_prep;
 	ufs->core_pd_active = true;
-	ret = ufs_malibu_phy_wait_power(&ufs->phy);
+	ret = ufs_malibu_phy_wait_power(dev, &ufs->phy);
 	if (ret)
 		goto put_cpm;
 	ret = ufs_malibu_check_idle(hci);
 	if (ret)
 		goto put_core;
-	ret = ufs_malibu_phy_post_power_on(&ufs->phy, 0);
+	ret = ufs_malibu_phy_post_power_on(dev, &ufs->phy, 0);
 	if (ret)
 		goto put_core;
 	ret = ufs_malibu_device_prepare(&ufs->device);
@@ -672,7 +672,7 @@ static int ufs_malibu_resume(struct device *dev)
 		return ret;
 	}
 
-	ret = ufs_malibu_phy_post_power_on(&ufs->phy, 0);
+	ret = ufs_malibu_phy_post_power_on(dev, &ufs->phy, 0);
 	if (ret) {
 		dev_err(dev, "resume: phy_post_power_on failed: %d\n", ret);
 		return ret;
