@@ -9,6 +9,7 @@
 #include <linux/iommu-dma.h>
 #include <linux/iopoll.h>
 #include <linux/irq.h>
+#include <linux/ktime.h>
 #include <linux/malibu-cpm.h>
 #include <linux/mm.h>
 #include <linux/module.h>
@@ -43,6 +44,7 @@
 #define MALIBU_UFS_PSM_HIBERN8_WAIT_US	10000
 #define MALIBU_UFS_PREP_SETTLE_POLL_US	50
 #define MALIBU_UFS_PREP_SETTLE_WAIT_US	25000
+#define MALIBU_UFS_POWERON_INTR_MASK	GENMASK(31, 29)
 
 /* Pixel SoCs integrate a single UFS host controller; tracks retained deep-h8 across rebinds. */
 static bool malibu_deep_h8_retained;
@@ -335,9 +337,9 @@ static void ufs_malibu_gate_deep_h8_if_qualified(struct ufs_malibu *ufs)
 	    read_poll_timeout(ufs_malibu_psms_in_hibern8, ready, ready,
 			      MALIBU_UFS_PSM_HIBERN8_POLL_US,
 			      MALIBU_UFS_PSM_HIBERN8_WAIT_US, false, ufs)) {
-		dev_info(ufs->device.dev,
-			 "retaining deep-h8 vote (gate=%d core_pd=%d psm_hci=0x%08x psm_phy=0x%08x)\n",
-			 gate_deep_h8, ufs->core_pd_active, psm_hci, psm_phy);
+		dev_dbg(ufs->device.dev,
+			"retaining deep-h8 vote (gate=%d core_pd=%d psm_hci=0x%08x psm_phy=0x%08x)\n",
+			gate_deep_h8, ufs->core_pd_active, psm_hci, psm_phy);
 		malibu_deep_h8_retained = true;
 		ufs->deep_h8_active = false;
 		return;
@@ -415,27 +417,63 @@ static int ufs_malibu_prep_pd_notify(struct notifier_block *nb,
 	}
 }
 
+static void ufs_malibu_clear_poweron_intr(struct ufs_malibu *ufs)
+{
+	u32 status;
+
+	if (!ufs->hci)
+		return;
+	status = readl(ufs->hci + REG_INTERRUPT_STATUS) &
+		 MALIBU_UFS_POWERON_INTR_MASK;
+	if (status)
+		writel(status, ufs->hci + REG_INTERRUPT_STATUS);
+}
+
+static int ufs_malibu_core_pd_notify(struct notifier_block *nb,
+				     unsigned long action, void *data)
+{
+	struct ufs_malibu *ufs = container_of(nb, struct ufs_malibu, core_nb);
+
+	if (action == GENPD_NOTIFY_ON && ufs->suspended && !ufs->clks_suspended &&
+	    !ufs_malibu_phy_wait_power(ufs->device.dev, &ufs->phy))
+		ufs_malibu_clear_poweron_intr(ufs);
+	return NOTIFY_OK;
+}
+
 static int ufs_malibu_get_prep_pd_settled(struct ufs_malibu *ufs,
 					  u32 *psm_hc_prep, u32 *psm_phy_prep)
 {
 	struct device *dev = ufs->device.dev;
+	u32 psm_hc_pre, psm_phy_pre;
+	u32 psm_hc_first, psm_phy_first;
 	u32 psm_hc_settle;
+	ktime_t start;
 	int ret;
+
+	psm_hc_pre = readl(ufs->psm_hci);
+	psm_phy_pre = readl(ufs->phy.psm);
 
 	ret = pm_runtime_resume_and_get(ufs->prep_pd);
 	if (ret < 0)
 		return ret;
 
-	*psm_hc_prep = readl(ufs->psm_hci);
-	*psm_phy_prep = readl(ufs->phy.psm);
-	if ((*psm_hc_prep & MALIBU_UFS_PSM_STATE) != MALIBU_UFS_PSM_ON ||
-	    (*psm_phy_prep & MALIBU_UFS_PSM_STATE) != MALIBU_UFS_PSM_OFF)
+	psm_hc_first = readl(ufs->psm_hci);
+	psm_phy_first = readl(ufs->phy.psm);
+	*psm_hc_prep = psm_hc_first;
+	*psm_phy_prep = psm_phy_first;
+	if ((psm_hc_first & MALIBU_UFS_PSM_STATE) != MALIBU_UFS_PSM_ON ||
+	    (psm_phy_first & MALIBU_UFS_PSM_STATE) != MALIBU_UFS_PSM_OFF) {
+		dev_dbg(dev,
+			"prep_pd ready without bounce: pre_prep=(0x%08x,0x%08x) after_prep=(0x%08x,0x%08x)\n",
+			psm_hc_pre, psm_phy_pre, psm_hc_first, psm_phy_first);
 		return 0;
+	}
 
 	/*
 	 * If ABL handoff left HC PSM in 0x10 with PHY in 0x11, bounce prep_pd
 	 * through settled 0x13 before re-enabling so TOP/PHY setup sees 0x12.
 	 */
+	start = ktime_get();
 	pm_runtime_put_sync_suspend(ufs->prep_pd);
 	ret = read_poll_timeout(readl, psm_hc_settle,
 				(psm_hc_settle & MALIBU_UFS_PSM_STATE) ==
@@ -444,7 +482,10 @@ static int ufs_malibu_get_prep_pd_settled(struct ufs_malibu *ufs,
 				MALIBU_UFS_PREP_SETTLE_WAIT_US, false,
 				ufs->psm_hci);
 	if (ret) {
-		dev_err(dev, "prep_pd settle timeout: psm_hci=0x%08x psm_phy=0x%08x\n",
+		dev_err(dev,
+			"prep_pd settle timeout after %lld us: pre_prep=(0x%08x,0x%08x) first_get=(0x%08x,0x%08x) psm_hci=0x%08x psm_phy=0x%08x\n",
+			ktime_us_delta(ktime_get(), start),
+			psm_hc_pre, psm_phy_pre, psm_hc_first, psm_phy_first,
 			psm_hc_settle, readl(ufs->phy.psm));
 		return ret;
 	}
@@ -455,8 +496,11 @@ static int ufs_malibu_get_prep_pd_settled(struct ufs_malibu *ufs,
 
 	*psm_hc_prep = readl(ufs->psm_hci);
 	*psm_phy_prep = readl(ufs->phy.psm);
-	dev_info(dev, "prep_pd settled to prep_on: psm_hci=0x%08x psm_phy=0x%08x\n",
-		 *psm_hc_prep, *psm_phy_prep);
+	dev_dbg(dev,
+		"prep_pd settled to prep_on in %lld us: pre_prep=(0x%08x,0x%08x) first_get=(0x%08x,0x%08x) psm_hci=0x%08x psm_phy=0x%08x\n",
+		ktime_us_delta(ktime_get(), start),
+		psm_hc_pre, psm_phy_pre, psm_hc_first, psm_phy_first,
+		*psm_hc_prep, *psm_phy_prep);
 	return 0;
 }
 
@@ -503,6 +547,7 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 	hci = ufs_malibu_map(pdev, "hci", 0x3c2d0000, 0x3000);
 	if (IS_ERR(hci))
 		return PTR_ERR(hci);
+	ufs->hci = hci;
 	ufs->phy.top = ufs_malibu_map(pdev, "top", 0x3c2e0000, 0x718);
 	if (IS_ERR(ufs->phy.top))
 		return PTR_ERR(ufs->phy.top);
@@ -584,11 +629,11 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 	ret = ufs_malibu_phy_prepare(&ufs->phy);
 	if (ret)
 		goto put_prep;
-	dev_info(dev,
-		 "probe checkpoints: vdd075_en=%d vdd12_en=%d pre_prep=(0x%08x,0x%08x) after_prep=(0x%08x,0x%08x) pre_core=(0x%08x,0x%08x)\n",
-		 vdd075_en, vdd12_en, psm_hc_pre, psm_phy_pre,
-		 psm_hc_prep, psm_phy_prep,
-		 readl(ufs->psm_hci), readl(ufs->phy.psm));
+	dev_dbg(dev,
+		"probe checkpoints: vdd075_en=%d vdd12_en=%d pre_prep=(0x%08x,0x%08x) after_prep=(0x%08x,0x%08x) pre_core=(0x%08x,0x%08x)\n",
+		vdd075_en, vdd12_en, psm_hc_pre, psm_phy_pre,
+		psm_hc_prep, psm_phy_prep,
+		readl(ufs->psm_hci), readl(ufs->phy.psm));
 	ret = pm_runtime_resume_and_get(ufs->core_pd);
 	if (ret < 0)
 		goto put_prep;
@@ -605,6 +650,7 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 	ret = ufs_malibu_phy_post_power_on(dev, &ufs->phy, 0);
 	if (ret)
 		goto put_core;
+	ufs_malibu_clear_poweron_intr(ufs);
 	ret = ufs_malibu_device_prepare(&ufs->device);
 	if (ret)
 		goto put_core;
@@ -616,6 +662,10 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 	ret = dev_pm_genpd_add_notifier(ufs->prep_pd, &ufs->prep_nb);
 	if (ret)
 		goto device_off;
+	ufs->core_nb.notifier_call = ufs_malibu_core_pd_notify;
+	ret = dev_pm_genpd_add_notifier(ufs->core_pd, &ufs->core_nb);
+	if (ret)
+		goto remove_prep_notifier;
 
 	ret = ufshcd_init(hba, hci, irq);
 	if (ret)
@@ -629,6 +679,8 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 	return 0;
 
 remove_notifier:
+	dev_pm_genpd_remove_notifier(ufs->core_pd);
+remove_prep_notifier:
 	dev_pm_genpd_remove_notifier(ufs->prep_pd);
 device_off:
 	ufs_malibu_device_off(&ufs->device);
@@ -666,6 +718,7 @@ static void ufs_malibu_remove(struct platform_device *pdev)
 
 	ufs = ufshcd_get_variant(hba);
 	ufshcd_remove(hba);
+	dev_pm_genpd_remove_notifier(ufs->core_pd);
 	dev_pm_genpd_remove_notifier(ufs->prep_pd);
 	ufs_malibu_power_down(ufs);
 	put_device(ufs->cpm);
@@ -693,6 +746,7 @@ static void ufs_malibu_shutdown(struct platform_device *pdev)
 		ufshcd_disable_irq(hba);
 		hba->is_powered = false;
 	}
+	dev_pm_genpd_remove_notifier(ufs->core_pd);
 	dev_pm_genpd_remove_notifier(ufs->prep_pd);
 	ufs_malibu_power_down(ufs);
 }
@@ -813,6 +867,7 @@ static int ufs_malibu_resume(struct device *dev)
 		dev_err(dev, "resume: phy_post_power_on failed: %d\n", ret);
 		return ret;
 	}
+	ufs_malibu_clear_poweron_intr(ufs);
 
 	ret = ufs_malibu_device_init_gpios(&ufs->device);
 	if (ret) {

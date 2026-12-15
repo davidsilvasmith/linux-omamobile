@@ -52,6 +52,7 @@ struct ufs_malibu {
 	struct ufs_malibu_phy phy;
 	struct ufs_malibu_device device;
 	struct ufs_hba *hba;
+	void __iomem *hci;
 	struct device *cpm;
 	struct clk *deep_h8;
 	struct clk *core_clk;
@@ -59,6 +60,7 @@ struct ufs_malibu {
 	struct device *prep_pd;
 	struct device *core_pd;
 	struct notifier_block prep_nb;
+	struct notifier_block core_nb;
 	int prep_resume_err;
 	bool prep_prepared;
 	bool core_pd_active;
