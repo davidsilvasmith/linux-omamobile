@@ -1595,11 +1595,14 @@ static int malibu_mbfs_reset_inherited_ufs_prep(struct malibu_cpm_domain *domain
 	/*
 	 * ABL leaves HsioSUfsPrep.v inherited ON while HsioSUfs.v is OFF;
 	 * cycle prep OFF so the 0x13 -> 0x12 transition powers the PHY cleanly.
+	 * An acknowledged MBFS OFF precedes the physical wrapper/PHY PSM1
+	 * settle (observed up to ~10 ms in c6cf13436), so allow 10-12 ms
+	 * before re-enabling HsioSUfsPrep.v.
 	 */
 	ret = malibu_mbfs_set_domain(domain, false);
 	if (ret)
 		return ret;
-	usleep_range(150, 300);
+	usleep_range(10000, 12000);
 	return 0;
 }
 
