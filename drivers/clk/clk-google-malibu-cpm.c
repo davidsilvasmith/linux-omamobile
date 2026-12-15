@@ -8,6 +8,8 @@
 #include <linux/completion.h>
 #include <linux/delay.h>
 #include <linux/errno.h>
+#include <linux/io.h>
+#include <linux/iopoll.h>
 #include <linux/irq.h>
 #include <linux/irqdomain.h>
 #include <linux/jiffies.h>
@@ -103,6 +105,16 @@
 #define MALIBU_MBFS_DISPLAY_FE1_ID	0x202
 #define MALIBU_MBFS_DISPLAY_DSI0_ID	0x203
 #define MALIBU_MBFS_DISPLAY_DSI1_ID	0x204
+#define MALIBU_UFS_HSIOS_PSM_ADDR	0x3c00b108
+#define MALIBU_UFS_HC_PSM_ADDR		0x3c00c210
+#define MALIBU_UFS_PHY_PSM_ADDR		0x3c00d108
+#define MALIBU_UFS_PSM_STATE_MASK	GENMASK(4, 0)
+#define MALIBU_UFS_PSM_ON		0x10
+#define MALIBU_UFS_PSM_OFF		0x11
+#define MALIBU_UFS_PSM_PREP_ON		0x12
+#define MALIBU_UFS_PSM_PREP_OFF		0x13
+#define MALIBU_UFS_PSM_POLL_US		20
+#define MALIBU_UFS_PSM_TIMEOUT_US	25000
 
 struct malibu_cpm {
 	struct device *dev;
@@ -1578,32 +1590,133 @@ int malibu_cpm_check_be_csr(struct device *supplier)
 }
 EXPORT_SYMBOL_GPL(malibu_cpm_check_be_csr);
 
+struct malibu_ufs_psm_regs {
+	void __iomem *hsios;
+	void __iomem *hci;
+	void __iomem *phy;
+};
+
+static void malibu_ufs_unmap_psms(struct malibu_ufs_psm_regs *regs)
+{
+	if (regs->phy)
+		iounmap(regs->phy);
+	if (regs->hci)
+		iounmap(regs->hci);
+	if (regs->hsios)
+		iounmap(regs->hsios);
+}
+
+static int malibu_ufs_map_psms(struct device *dev, struct malibu_ufs_psm_regs *regs)
+{
+	regs->hsios = ioremap(MALIBU_UFS_HSIOS_PSM_ADDR, sizeof(u32));
+	regs->hci = ioremap(MALIBU_UFS_HC_PSM_ADDR, sizeof(u32));
+	regs->phy = ioremap(MALIBU_UFS_PHY_PSM_ADDR, sizeof(u32));
+	if (!regs->hsios || !regs->hci || !regs->phy) {
+		malibu_ufs_unmap_psms(regs);
+		dev_err(dev, "failed to map UFS PSM registers for prep settling\n");
+		return -ENOMEM;
+	}
+	return 0;
+}
+
+static int malibu_mbfs_poll_ufs_psm(void __iomem *reg, u32 expected, u32 *val_out)
+{
+	u32 val;
+	int ret;
+
+	ret = readl_poll_timeout(reg, val,
+				 (val & MALIBU_UFS_PSM_STATE_MASK) == expected,
+				 MALIBU_UFS_PSM_POLL_US,
+				 MALIBU_UFS_PSM_TIMEOUT_US);
+	if (val_out)
+		*val_out = val;
+	return ret;
+}
+
+static int malibu_mbfs_wait_ufs_prep_on(struct malibu_cpm *cpm)
+{
+	struct malibu_ufs_psm_regs regs = {};
+	u32 hsios = 0, hci = 0, phy = 0;
+	int ret;
+
+	ret = malibu_ufs_map_psms(cpm->dev, &regs);
+	if (ret)
+		return ret;
+
+	ret = malibu_mbfs_poll_ufs_psm(regs.hsios, MALIBU_UFS_PSM_ON, &hsios);
+	if (!ret)
+		ret = malibu_mbfs_poll_ufs_psm(regs.hci, MALIBU_UFS_PSM_PREP_ON, &hci);
+	phy = readl(regs.phy);
+	malibu_ufs_unmap_psms(&regs);
+	if (ret)
+		dev_err(cpm->dev,
+			"HsioSUfsPrep.v physical ON timeout: hsios=0x%08x psm_hci=0x%08x psm_phy=0x%08x ret=%d\n",
+			hsios, hci, phy, ret);
+	return ret;
+}
+
 static int malibu_mbfs_reset_inherited_ufs_prep(struct malibu_cpm_domain *domain)
 {
 	struct malibu_cpm *cpm = domain->cpm;
 	struct malibu_cpm_domain core = { .cpm = cpm };
+	struct malibu_ufs_psm_regs regs = {};
 	bool core_on = false;
+	u32 hci = 0, phy = 0;
 	int ret;
 
 	ret = malibu_mbfs_lookup(cpm, cpm->mbfs_root, "HsioSUfs.v", &core.handle);
 	if (ret)
 		return ret;
 	ret = malibu_mbfs_read_domain(&core, &core_on);
-	if (ret || core_on)
+	if (ret)
+		return ret;
+
+	ret = malibu_ufs_map_psms(cpm->dev, &regs);
+	if (ret)
 		return ret;
 
 	/*
+	 * If a previous bootloader or kexec stage left HsioSUfs.v powered on,
+	 * drop the child PHY domain to 0x11 before cycling HsioSUfsPrep.v OFF.
+	 */
+	phy = readl(regs.phy);
+	if (core_on || (phy & MALIBU_UFS_PSM_STATE_MASK) == MALIBU_UFS_PSM_ON) {
+		if (core_on) {
+			ret = malibu_mbfs_set_domain(&core, false);
+			if (ret)
+				goto unmap;
+		}
+		ret = malibu_mbfs_poll_ufs_psm(regs.phy, MALIBU_UFS_PSM_OFF, &phy);
+		if (ret) {
+			dev_err(cpm->dev,
+				"HsioSUfs.v physical OFF timeout before prep reset: psm_phy=0x%08x ret=%d\n",
+				phy, ret);
+			goto unmap;
+		}
+	}
+
+	/*
 	 * ABL leaves HsioSUfsPrep.v inherited ON while HsioSUfs.v is OFF;
-	 * cycle prep OFF so the 0x13 -> 0x12 transition powers the PHY cleanly.
-	 * An acknowledged MBFS OFF precedes the physical wrapper/PHY PSM1
-	 * settle (observed up to ~10 ms in c6cf13436), so allow 10-12 ms
-	 * before re-enabling HsioSUfsPrep.v.
+	 * cycle prep OFF and poll until physical LPCM8 PSM1 settles at 0x13
+	 * and PHY PSM2 remains 0x11 before re-enabling HsioSUfsPrep.v.
 	 */
 	ret = malibu_mbfs_set_domain(domain, false);
 	if (ret)
-		return ret;
-	usleep_range(10000, 12000);
-	return 0;
+		goto unmap;
+
+	ret = readl_poll_timeout(regs.hci, hci,
+				 (hci & MALIBU_UFS_PSM_STATE_MASK) == MALIBU_UFS_PSM_PREP_OFF &&
+				 ((phy = readl(regs.phy)) & MALIBU_UFS_PSM_STATE_MASK) ==
+				 MALIBU_UFS_PSM_OFF,
+				 MALIBU_UFS_PSM_POLL_US,
+				 MALIBU_UFS_PSM_TIMEOUT_US);
+	if (ret)
+		dev_err(cpm->dev,
+			"HsioSUfsPrep.v physical OFF timeout: psm_hci=0x%08x psm_phy=0x%08x ret=%d\n",
+			hci, phy, ret);
+unmap:
+	malibu_ufs_unmap_psms(&regs);
+	return ret;
 }
 
 static int malibu_mbfs_power_on(struct generic_pm_domain *genpd)
@@ -1643,7 +1756,9 @@ static int malibu_mbfs_power_on(struct generic_pm_domain *genpd)
 	ret = malibu_mbfs_set_domain(domain, true);
 	if (!ret) {
 		domain->powered_here = true;
-		if (trace_be_gate)
+		if (domain->id == 0x222)
+			ret = malibu_mbfs_wait_ufs_prep_on(domain->cpm);
+		if (!ret && trace_be_gate)
 			malibu_cpm_sample_be_gate(domain->cpm, "after-on");
 	}
 	return ret;
