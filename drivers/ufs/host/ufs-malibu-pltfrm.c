@@ -7,6 +7,7 @@
 #include <linux/gpio/consumer.h>
 #include <linux/iommu.h>
 #include <linux/iommu-dma.h>
+#include <linux/iopoll.h>
 #include <linux/irq.h>
 #include <linux/malibu-cpm.h>
 #include <linux/mm.h>
@@ -34,7 +35,23 @@
 #define MALIBU_UFS_MCQ_SPI_BASE		0x168
 #define MALIBU_UFS_MCQ_IRQS		16
 #define MALIBU_GIC_SPI			0
+#define MALIBU_UFS_HSIOS_PSM_ADDR	0x3c00b108
+#define MALIBU_UFS_HC_PSM_ADDR		0x3c00c210
 #define MALIBU_UFS_PHY_PSM_ADDR		0x3c00d108
+#define MALIBU_UFS_PSM_HIBERN8		MALIBU_UFS_PSM_OFF
+#define MALIBU_UFS_PSM_PREP_ON		0x12
+#define MALIBU_UFS_PSM_PREP_OFF		0x13
+#define MALIBU_UFS_PSM_HIBERN8_POLL_US	10
+#define MALIBU_UFS_PSM_HIBERN8_WAIT_US	10000
+#define MALIBU_UFS_PREP_SETTLE_POLL_US	50
+#define MALIBU_UFS_PREP_SETTLE_WAIT_US	25000
+
+/* Single SoC controller instance: preserve retained deep-h8 vote across rebinds. */
+static bool malibu_deep_h8_retained;
+
+static bool gate_deep_h8;
+module_param(gate_deep_h8, bool, 0444);
+MODULE_PARM_DESC(gate_deep_h8, "Unprepare deep-h8 clock when HC and PHY PSMs enter Hibern8");
 
 static bool read_only = IS_ENABLED(CONFIG_SCSI_UFS_MALIBU_READ_ONLY);
 module_param(read_only, bool, 0444);
@@ -278,10 +295,121 @@ static void ufs_malibu_pd_power_off(struct device *pd_dev)
 		pm_runtime_force_suspend(pd_dev);
 }
 
+static bool ufs_malibu_psms_in_hibern8(struct ufs_malibu *ufs)
+{
+	return (readl(ufs->psm_hci) & MALIBU_UFS_PSM_STATE) == MALIBU_UFS_PSM_HIBERN8 &&
+	       (readl(ufs->phy.psm) & MALIBU_UFS_PSM_STATE) == MALIBU_UFS_PSM_HIBERN8;
+}
+
+static int ufs_malibu_enable_deep_h8(struct ufs_malibu *ufs)
+{
+	int ret;
+
+	if (ufs->deep_h8_active)
+		return 0;
+	if (malibu_deep_h8_retained) {
+		malibu_deep_h8_retained = false;
+		ufs->deep_h8_active = true;
+		return 0;
+	}
+	ret = clk_prepare_enable(ufs->deep_h8);
+	if (!ret)
+		ufs->deep_h8_active = true;
+	return ret;
+}
+
+/*
+ * CPM LPCM8 deep-h8 unprepare requests PSM1 state 1 (0x11) and panics CPM
+ * (0x8c23) if issued after HsioSUfsPrep.v collapses to 0x13 or before both
+ * HC and PHY PSMs reach 0x11. Retain by default unless gate_deep_h8=1 and
+ * both PSMs qualify while domains remain active.
+ */
+static void ufs_malibu_gate_deep_h8_if_qualified(struct ufs_malibu *ufs)
+{
+	u32 psm_hci, psm_phy;
+	bool ready;
+
+	if (!ufs->deep_h8_active)
+		return;
+	psm_hci = readl(ufs->psm_hci);
+	psm_phy = readl(ufs->phy.psm);
+	if (!gate_deep_h8 || !ufs->core_pd_active ||
+	    read_poll_timeout(ufs_malibu_psms_in_hibern8, ready, ready,
+			      MALIBU_UFS_PSM_HIBERN8_POLL_US,
+			      MALIBU_UFS_PSM_HIBERN8_WAIT_US, false, ufs)) {
+		dev_info(ufs->device.dev,
+			 "retaining deep-h8 vote (gate=%d core_pd=%d psm_hci=0x%08x psm_phy=0x%08x)\n",
+			 gate_deep_h8, ufs->core_pd_active, psm_hci, psm_phy);
+		malibu_deep_h8_retained = true;
+		ufs->deep_h8_active = false;
+		return;
+	}
+	clk_disable_unprepare(ufs->deep_h8);
+	ufs->deep_h8_active = false;
+}
+
+static int ufs_malibu_get_prep_pd_settled(struct ufs_malibu *ufs)
+{
+	struct device *dev = ufs->device.dev;
+	u32 hsios, hci, phy;
+	int ret;
+
+	hci = readl(ufs->psm_hci);
+	phy = readl(ufs->phy.psm);
+	if ((hci & MALIBU_UFS_PSM_STATE) == MALIBU_UFS_PSM_ON &&
+	    (phy & MALIBU_UFS_PSM_STATE) == MALIBU_UFS_PSM_OFF) {
+		ret = pm_runtime_resume_and_get(ufs->prep_pd);
+		if (ret < 0)
+			return ret;
+		hci = readl(ufs->psm_hci);
+		if ((hci & MALIBU_UFS_PSM_STATE) != MALIBU_UFS_PSM_PREP_ON) {
+			/* Older built-in CPM without physical settling: bounce once. */
+			ufs_malibu_pd_power_off(ufs->prep_pd);
+			ret = readl_poll_timeout(ufs->psm_hci, hci,
+						 (hci & MALIBU_UFS_PSM_STATE) ==
+						 MALIBU_UFS_PSM_PREP_OFF,
+						 MALIBU_UFS_PREP_SETTLE_POLL_US,
+						 MALIBU_UFS_PREP_SETTLE_WAIT_US);
+			if (ret) {
+				dev_err(dev,
+					"prep_pd OFF settle timeout: psm_hci=0x%08x psm_phy=0x%08x ret=%d\n",
+					hci, readl(ufs->phy.psm), ret);
+				return ret;
+			}
+			ret = pm_runtime_resume_and_get(ufs->prep_pd);
+			if (ret < 0)
+				return ret;
+		}
+	} else {
+		ret = pm_runtime_resume_and_get(ufs->prep_pd);
+		if (ret < 0)
+			return ret;
+	}
+
+	ret = readl_poll_timeout(ufs->psm_hsios, hsios,
+				 (hsios & MALIBU_UFS_PSM_STATE) == MALIBU_UFS_PSM_ON,
+				 MALIBU_UFS_PREP_SETTLE_POLL_US,
+				 MALIBU_UFS_PREP_SETTLE_WAIT_US);
+	if (!ret)
+		ret = readl_poll_timeout(ufs->psm_hci, hci,
+					 (hci & MALIBU_UFS_PSM_STATE) == MALIBU_UFS_PSM_PREP_ON ||
+					 (hci & MALIBU_UFS_PSM_STATE) == MALIBU_UFS_PSM_ON,
+					 MALIBU_UFS_PREP_SETTLE_POLL_US,
+					 MALIBU_UFS_PREP_SETTLE_WAIT_US);
+	if (ret) {
+		dev_err(dev,
+			"prep_pd ON readiness timeout: psm_hsios=0x%08x psm_hci=0x%08x ret=%d\n",
+			hsios, hci, ret);
+		pm_runtime_put_sync_suspend(ufs->prep_pd);
+	}
+	return ret;
+}
+
 static void ufs_malibu_power_down(struct ufs_malibu *ufs)
 {
 	ufs_malibu_device_off(&ufs->device);
 	ufs_malibu_phy_restore_refclk(&ufs->phy);
+	ufs_malibu_gate_deep_h8_if_qualified(ufs);
 	if (ufs->core_pd_active) {
 		ufs_malibu_pd_power_off(ufs->core_pd);
 		ufs->core_pd_active = false;
@@ -289,8 +417,6 @@ static void ufs_malibu_power_down(struct ufs_malibu *ufs)
 	ufs_malibu_pd_power_off(ufs->prep_pd);
 	if (!ufs->clks_suspended) {
 		clk_disable_unprepare(ufs->core_clk);
-		/* Keep Deep H8 prepared until the host controller has stopped. */
-		clk_disable_unprepare(ufs->deep_h8);
 		ufs->clks_suspended = true;
 	}
 	if (ufs->device.refclk_enabled) {
@@ -310,7 +436,6 @@ static int ufs_malibu_prep_pd_notify(struct notifier_block *nb,
 		if (!ufs->suspended || ufs->clks_suspended)
 			return NOTIFY_OK;
 		clk_disable_unprepare(ufs->core_clk);
-		clk_disable_unprepare(ufs->deep_h8);
 		if (ufs->device.refclk_enabled) {
 			clk_disable_unprepare(ufs->device.refclk);
 			ufs->device.refclk_enabled = false;
@@ -320,14 +445,15 @@ static int ufs_malibu_prep_pd_notify(struct notifier_block *nb,
 	case GENPD_NOTIFY_PRE_ON:
 		if (!ufs->clks_suspended)
 			return NOTIFY_OK;
-		ret = clk_prepare_enable(ufs->deep_h8);
+		ret = ufs_malibu_enable_deep_h8(ufs);
 		if (ret) {
 			ufs->prep_resume_err = ret;
 			return notifier_from_errno(ret);
 		}
 		ret = clk_prepare_enable(ufs->core_clk);
 		if (ret) {
-			clk_disable_unprepare(ufs->deep_h8);
+			malibu_deep_h8_retained = true;
+			ufs->deep_h8_active = false;
 			ufs->prep_resume_err = ret;
 			return notifier_from_errno(ret);
 		}
@@ -337,10 +463,15 @@ static int ufs_malibu_prep_pd_notify(struct notifier_block *nb,
 		if (!ufs->suspended)
 			return NOTIFY_OK;
 		/*
-		 * Program TOP_CTRL, REXT, and LSS_MODE while HsioSUfsPrep.v is
-		 * ON and child HsioSUfs.v is still OFF (MALIBU_UFS_PSM_OFF).
+		 * Decouple LPB and program TOP_CTRL, REXT, and LSS_MODE while
+		 * HsioSUfsPrep.v is ON and child HsioSUfs.v is still OFF.
 		 */
 		ufs->prep_prepared = true;
+		ret = malibu_cpm_ufs_decouple_enable(ufs->cpm);
+		if (ret) {
+			ufs->prep_resume_err = ret;
+			return NOTIFY_OK;
+		}
 		ufs->prep_resume_err = ufs_malibu_phy_prepare(&ufs->phy);
 		return NOTIFY_OK;
 	default:
@@ -398,6 +529,12 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 	ufs->phy.psm = ufs_malibu_map(pdev, "psm-phy", MALIBU_UFS_PHY_PSM_ADDR, sizeof(u32));
 	if (IS_ERR(ufs->phy.psm))
 		return PTR_ERR(ufs->phy.psm);
+	ufs->psm_hsios = ufs_malibu_map(pdev, "psm-hsios", MALIBU_UFS_HSIOS_PSM_ADDR, sizeof(u32));
+	if (IS_ERR(ufs->psm_hsios))
+		return PTR_ERR(ufs->psm_hsios);
+	ufs->psm_hci = ufs_malibu_map(pdev, "psm-hci", MALIBU_UFS_HC_PSM_ADDR, sizeof(u32));
+	if (IS_ERR(ufs->psm_hci))
+		return PTR_ERR(ufs->psm_hci);
 	ufs->phy.reset = devm_reset_control_get_exclusive(dev, "phy");
 	if (IS_ERR(ufs->phy.reset))
 		return PTR_ERR(ufs->phy.reset);
@@ -448,16 +585,16 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 	if (ret)
 		goto put_cpm;
 
-	ret = clk_prepare_enable(ufs->deep_h8);
+	ret = ufs_malibu_enable_deep_h8(ufs);
 	if (ret)
 		goto put_cpm;
 	ret = clk_prepare_enable(ufs->core_clk);
 	if (ret)
-		goto disable_deep_h8;
+		goto retain_deep_h8;
 	ret = malibu_cpm_ufs_decouple_enable(cpm);
 	if (ret)
 		goto disable_core_clk;
-	ret = pm_runtime_resume_and_get(ufs->prep_pd);
+	ret = ufs_malibu_get_prep_pd_settled(ufs);
 	if (ret < 0)
 		goto disable_core_clk;
 	ret = ufs_malibu_phy_prepare(&ufs->phy);
@@ -468,12 +605,15 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 		goto put_prep;
 	ufs->core_pd_active = true;
 	ret = ufs_malibu_phy_wait_power(dev, &ufs->phy);
-	if (ret)
-		goto put_cpm;
+	if (ret) {
+		dev_err(dev, "wait_power failed: psm_hsios=0x%08x psm_hci=0x%08x psm_phy=0x%08x\n",
+			readl(ufs->psm_hsios), readl(ufs->psm_hci), readl(ufs->phy.psm));
+		goto put_core;
+	}
 	ret = ufs_malibu_check_idle(hci);
 	if (ret)
 		goto put_core;
-	ret = ufs_malibu_phy_post_power_on(dev, &ufs->phy, 0);
+	ret = ufs_malibu_phy_post_power_on(dev, &ufs->phy, hci, 0);
 	if (ret)
 		goto put_core;
 	ret = ufs_malibu_device_prepare(&ufs->device);
@@ -509,16 +649,19 @@ put_core:
 		pm_runtime_put_sync_suspend(ufs->core_pd);
 		ufs->core_pd_active = false;
 	}
+put_prep:
+	pm_runtime_put_sync_suspend(ufs->prep_pd);
 	if (ufs->device.refclk_enabled) {
 		clk_disable_unprepare(ufs->device.refclk);
 		ufs->device.refclk_enabled = false;
 	}
-put_prep:
-	pm_runtime_put_sync_suspend(ufs->prep_pd);
 disable_core_clk:
 	clk_disable_unprepare(ufs->core_clk);
-disable_deep_h8:
-	clk_disable_unprepare(ufs->deep_h8);
+retain_deep_h8:
+	if (ufs->deep_h8_active) {
+		malibu_deep_h8_retained = true;
+		ufs->deep_h8_active = false;
+	}
 put_cpm:
 	put_device(cpm);
 	return ret;
@@ -593,11 +736,12 @@ static int ufs_malibu_suspend(struct device *dev)
 	}
 
 	ufs_malibu_phy_restore_refclk(&ufs->phy);
+	ufs_malibu_gate_deep_h8_if_qualified(ufs);
 
 	/*
-	 * Keep core_clk, deep_h8, and device.refclk until noirq
-	 * GENPD_NOTIFY_OFF collapses HsioSUfsPrep.v; CPM LPCM rejects
-	 * gating gpio-ref while HsioSUfsPrep.v is still powered (-110).
+	 * Keep core_clk and device.refclk until noirq GENPD_NOTIFY_OFF collapses
+	 * HsioSUfsPrep.v; CPM LPCM rejects gating gpio-ref while HsioSUfsPrep.v
+	 * is still powered (-110) and panics if deep_h8 is gated when PSM1=3.
 	 */
 	ufs->prep_resume_err = 0;
 	ufs->prep_prepared = false;
@@ -614,13 +758,15 @@ static int ufs_malibu_resume(struct device *dev)
 	if (!ufs->suspended)
 		return ufshcd_system_resume(dev);
 
+	ret = ufs_malibu_enable_deep_h8(ufs);
+	if (ret)
+		return ret;
+
 	if (ufs->clks_suspended) {
-		ret = clk_prepare_enable(ufs->deep_h8);
-		if (ret)
-			return ret;
 		ret = clk_prepare_enable(ufs->core_clk);
 		if (ret) {
-			clk_disable_unprepare(ufs->deep_h8);
+			malibu_deep_h8_retained = true;
+			ufs->deep_h8_active = false;
 			return ret;
 		}
 		ufs->clks_suspended = false;
@@ -672,7 +818,7 @@ static int ufs_malibu_resume(struct device *dev)
 		return ret;
 	}
 
-	ret = ufs_malibu_phy_post_power_on(dev, &ufs->phy, 0);
+	ret = ufs_malibu_phy_post_power_on(dev, &ufs->phy, hba->mmio_base, 0);
 	if (ret) {
 		dev_err(dev, "resume: phy_post_power_on failed: %d\n", ret);
 		return ret;

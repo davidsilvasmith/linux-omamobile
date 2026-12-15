@@ -55,6 +55,8 @@ struct ufs_malibu {
 	struct device *cpm;
 	struct clk *deep_h8;
 	struct clk *core_clk;
+	void __iomem *psm_hsios;
+	void __iomem *psm_hci;
 	struct device *prep_pd;
 	struct device *core_pd;
 	struct notifier_block prep_nb;
@@ -63,6 +65,7 @@ struct ufs_malibu {
 	bool core_pd_active;
 	bool suspended;
 	bool clks_suspended;
+	bool deep_h8_active;
 };
 
 int ufs_malibu_device_init_gpios(struct ufs_malibu_device *device);

@@ -132,10 +132,15 @@ static void malibu_top_update(struct ufs_malibu_phy *phy, u32 reg, u32 mask, u32
 
 static int malibu_check_inherited_phy(struct ufs_malibu_phy *phy)
 {
+	u32 ctrl = readl(phy->top + MALIBU_UFS_TOP_CTRL);
 	u32 rext = readl(phy->top + MALIBU_UFS_TOP_REXT);
 	u32 mode = readl(phy->top + MALIBU_UFS_TOP_LSS_MODE);
 
 	if (!(readl(phy->top + MALIBU_UFS_TOP_STATUS) & MALIBU_UFS_TOP_POWER_READY) ||
+	    (ctrl & MALIBU_UFS_TOP_NO_PATCH_MASK) != MALIBU_UFS_TOP_NO_PATCH_MASK ||
+	    !(readl(phy->top + 0x208) & BIT(1)) ||
+	    !(readl(phy->top + 0x214) & BIT(0)) ||
+	    !(readl(phy->top + 0x210) & BIT(1)) ||
 	    (rext & (MALIBU_UFS_REXT_TRIM | MALIBU_UFS_REXT_OVERRIDE)) !=
 	    (MALIBU_UFS_REXT_OVERRIDE | phy->rext) || mode != phy->hs_lss)
 		return -EIO;
@@ -204,7 +209,7 @@ int ufs_malibu_phy_wait_power(struct device *dev, struct ufs_malibu_phy *phy)
 
 /* The caller holds the core power domain; zero selects the pre-discovery delay. */
 int ufs_malibu_phy_post_power_on(struct device *dev, struct ufs_malibu_phy *phy,
-				 u32 refclk_wait_us)
+				 void __iomem *hci, u32 refclk_wait_us)
 {
 	u32 status;
 	int ret;
@@ -224,6 +229,12 @@ int ufs_malibu_phy_post_power_on(struct device *dev, struct ufs_malibu_phy *phy,
 	writel(refclk_wait_us ?: MALIBU_UFS_REFCLK_WAIT_US,
 	       phy->subsystem + MALIBU_UFS_SS_REFCLK_DELAY);
 	readl(phy->subsystem + MALIBU_UFS_SS_REFCLK_DELAY);
+
+	if (hci) {
+		status = readl(hci + REG_INTERRUPT_STATUS) & GENMASK(31, 29);
+		if (status)
+			writel(status, hci + REG_INTERRUPT_STATUS);
+	}
 	phy->power_ready = true;
 
 	return 0;
