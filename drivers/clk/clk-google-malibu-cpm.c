@@ -54,6 +54,7 @@
 #define MALIBU_CPM_HSION_DOMAIN		7
 #define MALIBU_CPM_HSIOS_DOMAIN		8
 #define MALIBU_CPM_LSIOE_DOMAIN		5
+#define MALIBU_CPM_LSIOS_DOMAIN		6
 #define MALIBU_CPM_THERMAL_DESTINATION	0x0c
 #define MALIBU_CPM_THERMAL_TIMEOUT_MS	3000
 #define MALIBU_CPM_THERMAL_OP_TMU_GET_TEMP	0x01
@@ -95,7 +96,7 @@
 #define MALIBU_MBFS_READ			0x70000000
 #define MALIBU_MBFS_WRITE		0x80000000
 #define MALIBU_MBFS_NAME_SIZE		16
-#define MALIBU_MBFS_DOMAIN_COUNT	(MALIBU_CPM_PD_PCIE_CTRL0 + 1)
+#define MALIBU_MBFS_DOMAIN_COUNT	(MALIBU_CPM_PD_LSIOS_CLI + 1)
 #define MALIBU_MBFS_NO_PARENT		-1
 #define MALIBU_MBFS_DISPLAY_WRAPPER_ID	0x08
 #define MALIBU_MBFS_DISPLAY_BE_ID	0x200
@@ -174,6 +175,11 @@ static const struct {
 	[MALIBU_CPM_RST_AOSS_I3C0] = { MALIBU_CPM_AOSS_PG_AMB_DOMAIN, 0x25 },
 	[MALIBU_CPM_RST_AOSS_UART0] = { MALIBU_CPM_AOSS_PG_AMB_DOMAIN, 0x28 },
 	[MALIBU_CPM_RST_I2C0] = { MALIBU_CPM_LSIOE_DOMAIN, 0x1d },
+	[MALIBU_CPM_RST_LSIOS_I2C1] = { MALIBU_CPM_LSIOS_DOMAIN, 0x33 },
+	[MALIBU_CPM_RST_LSIOS_I3C2] = { MALIBU_CPM_LSIOS_DOMAIN, 0x36 },
+	[MALIBU_CPM_RST_LSIOS_I3C3] = { MALIBU_CPM_LSIOS_DOMAIN, 0x38 },
+	[MALIBU_CPM_RST_LSIOE_I3C1] = { MALIBU_CPM_LSIOE_DOMAIN, 0x20 },
+	[MALIBU_CPM_RST_LSIOE_I3C2] = { MALIBU_CPM_LSIOE_DOMAIN, 0x22 },
 };
 
 struct malibu_cpm_domain {
@@ -369,6 +375,7 @@ static int malibu_cpm_request(struct malibu_cpm *cpm, u8 destination, const u32 
 #define MALIBU_CPM_BUCK_13S		0x35
 #define MALIBU_CPM_LDO_1S		0x37
 #define MALIBU_CPM_LDO_18S		0x48
+#define MALIBU_CPM_LDO_22S		0x4c
 #define MALIBU_CPM_LDO_24S		0x4e
 #define MALIBU_CPM_LDO_26S		0x50
 #define MALIBU_CPM_LDO_27S		0x51
@@ -1141,6 +1148,27 @@ static int malibu_cpm_register_touch_rails(struct malibu_cpm *cpm)
 					      ARRAY_SIZE(malibu_cpm_touch_rails));
 }
 
+static const struct regulator_desc malibu_cpm_camera_rails[] = {
+	{
+		.name = "ldo_22s",
+		.of_match = "ldo-22s",
+		.regulators_node = "camera-regulators",
+		.id = MALIBU_CPM_LDO_22S,
+		.type = REGULATOR_VOLTAGE,
+		.owner = THIS_MODULE,
+		.ops = &malibu_cpm_touch_rail_ops,
+		.n_voltages = 1,
+		.fixed_uV = 1850000,
+	},
+};
+
+static int malibu_cpm_register_camera_rails(struct malibu_cpm *cpm)
+{
+	return malibu_cpm_register_rail_group(cpm, "camera-regulators",
+					      malibu_cpm_camera_rails,
+					      ARRAY_SIZE(malibu_cpm_camera_rails));
+}
+
 static int malibu_cpm_lpcm_request(struct malibu_cpm *cpm, u32 command, u32 arg,
 				   unsigned int timeout_ms, s32 *status)
 {
@@ -1760,6 +1788,12 @@ static int malibu_cpm_register_domains(struct malibu_cpm *cpm)
 		[MALIBU_CPM_PD_AURDSP] = {
 			"aurdsp.v", 0x03, MALIBU_MBFS_NO_PARENT, .lazy = true,
 		},
+		[MALIBU_CPM_PD_LSIOS] = {
+			"lsio_s.v", 0x1e, MALIBU_MBFS_NO_PARENT, .lazy = true,
+		},
+		[MALIBU_CPM_PD_LSIOS_CLI] = {
+			"LsioSCli.v", 0x240, MALIBU_CPM_PD_LSIOS, .lazy = true,
+		},
 	};
 	struct device *dev = cpm->dev;
 	struct malibu_cpm_domains *provider;
@@ -1947,6 +1981,36 @@ static int malibu_cpm_register_clocks(struct malibu_cpm *cpm)
 			MALIBU_CPM_DPU_CHNL_CLOCK,
 			&malibu_cpm_display_clock_ops,
 			dpu_rates, ARRAY_SIZE(dpu_rates),
+		},
+		[MALIBU_CPM_CLK_LSIOS_I2C1] = {
+			"malibu-lsios-i2c1", MALIBU_CPM_LSIOS_DOMAIN, 0x0b,
+		},
+		[MALIBU_CPM_CLK_LSIOS_I2C1_APB] = {
+			"malibu-lsios-i2c1-apb", MALIBU_CPM_LSIOS_DOMAIN, 0x1e,
+		},
+		[MALIBU_CPM_CLK_LSIOS_I3C2] = {
+			"malibu-lsios-i3c2", MALIBU_CPM_LSIOS_DOMAIN, 0x0e,
+		},
+		[MALIBU_CPM_CLK_LSIOS_I3C2_APB] = {
+			"malibu-lsios-i3c2-apb", MALIBU_CPM_LSIOS_DOMAIN, 0x21,
+		},
+		[MALIBU_CPM_CLK_LSIOS_I3C3] = {
+			"malibu-lsios-i3c3", MALIBU_CPM_LSIOS_DOMAIN, 0x10,
+		},
+		[MALIBU_CPM_CLK_LSIOS_I3C3_APB] = {
+			"malibu-lsios-i3c3-apb", MALIBU_CPM_LSIOS_DOMAIN, 0x23,
+		},
+		[MALIBU_CPM_CLK_LSIOE_I3C1] = {
+			"malibu-lsioe-i3c1", MALIBU_CPM_LSIOE_DOMAIN, 0x03,
+		},
+		[MALIBU_CPM_CLK_LSIOE_I3C1_APB] = {
+			"malibu-lsioe-i3c1-apb", MALIBU_CPM_LSIOE_DOMAIN, 0x11,
+		},
+		[MALIBU_CPM_CLK_LSIOE_I3C2] = {
+			"malibu-lsioe-i3c2", MALIBU_CPM_LSIOE_DOMAIN, 0x05,
+		},
+		[MALIBU_CPM_CLK_LSIOE_I3C2_APB] = {
+			"malibu-lsioe-i3c2-apb", MALIBU_CPM_LSIOE_DOMAIN, 0x13,
 		},
 	};
 	struct clk_hw_onecell_data *clocks;
@@ -2210,6 +2274,9 @@ static int malibu_cpm_probe(struct platform_device *pdev)
 	ret = malibu_cpm_register_touch_rails(cpm);
 	if (ret)
 		dev_warn(dev, "Touch regulator service unavailable: %pe\n", ERR_PTR(ret));
+	ret = malibu_cpm_register_camera_rails(cpm);
+	if (ret)
+		dev_warn(dev, "Camera regulator service unavailable: %pe\n", ERR_PTR(ret));
 	ret = malibu_cpm_register_irq(cpm);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to register CPM IRQ domain\n");

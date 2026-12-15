@@ -35,12 +35,20 @@
 #define MALIBU_LSIOE_MAX_GPIOS		37
 #define MALIBU_LSIOE_I2C0_SCL		0
 #define MALIBU_LSIOE_I2C0_SDA		1
+#define MALIBU_LSIOE_I3C1_SCL		2
+#define MALIBU_LSIOE_I3C1_SDA		3
+#define MALIBU_LSIOE_I3C2_SCL		8
+#define MALIBU_LSIOE_I3C2_SDA		9
 #define MALIBU_LSIOE_SCL		25
 #define MALIBU_LSIOE_SDA		26
 #define MALIBU_LSIOE_I2C4_SCL		28
 #define MALIBU_LSIOE_I2C4_SDA		29
 #define MALIBU_LSIOE_I2C0_SCL_NAME	"XLSIOE_I23C5_SCL"
 #define MALIBU_LSIOE_I2C0_SDA_NAME	"XLSIOE_I23C5_SDA"
+#define MALIBU_LSIOE_I3C1_SCL_NAME	"XLSIOE_I23C6_SCL"
+#define MALIBU_LSIOE_I3C1_SDA_NAME	"XLSIOE_I23C6_SDA"
+#define MALIBU_LSIOE_I3C2_SCL_NAME	"XLSIOE_I23C7_SCL"
+#define MALIBU_LSIOE_I3C2_SDA_NAME	"XLSIOE_I23C7_SDA"
 #define MALIBU_LSIOE_SCL_NAME		"XLSIOE_I23C8_SCL"
 #define MALIBU_LSIOE_SDA_NAME		"XLSIOE_I23C8_SDA"
 #define MALIBU_LSIOE_I2C4_SCL_NAME	"XLSIOE_I23C9_SCL"
@@ -50,6 +58,7 @@
 enum malibu_lsioe_function {
 	MALIBU_LSIOE_GPIO,
 	MALIBU_LSIOE_I2C,
+	MALIBU_LSIOE_I3C,
 };
 
 struct malibu_lsioe_pad_state {
@@ -72,6 +81,10 @@ struct malibu_lsioe {
 static const struct pinctrl_pin_desc malibu_lsioe_pins[] = {
 	PINCTRL_PIN(MALIBU_LSIOE_I2C0_SCL, MALIBU_LSIOE_I2C0_SCL_NAME),
 	PINCTRL_PIN(MALIBU_LSIOE_I2C0_SDA, MALIBU_LSIOE_I2C0_SDA_NAME),
+	PINCTRL_PIN(MALIBU_LSIOE_I3C1_SCL, MALIBU_LSIOE_I3C1_SCL_NAME),
+	PINCTRL_PIN(MALIBU_LSIOE_I3C1_SDA, MALIBU_LSIOE_I3C1_SDA_NAME),
+	PINCTRL_PIN(MALIBU_LSIOE_I3C2_SCL, MALIBU_LSIOE_I3C2_SCL_NAME),
+	PINCTRL_PIN(MALIBU_LSIOE_I3C2_SDA, MALIBU_LSIOE_I3C2_SDA_NAME),
 	PINCTRL_PIN(MALIBU_LSIOE_SCL, MALIBU_LSIOE_SCL_NAME),
 	PINCTRL_PIN(MALIBU_LSIOE_SDA, MALIBU_LSIOE_SDA_NAME),
 	PINCTRL_PIN(MALIBU_LSIOE_I2C4_SCL, MALIBU_LSIOE_I2C4_SCL_NAME),
@@ -81,6 +94,10 @@ static const struct pinctrl_pin_desc malibu_lsioe_pins[] = {
 static const unsigned int malibu_lsioe_pad_ids[] = {
 	MALIBU_LSIOE_I2C0_SCL,
 	MALIBU_LSIOE_I2C0_SDA,
+	MALIBU_LSIOE_I3C1_SCL,
+	MALIBU_LSIOE_I3C1_SDA,
+	MALIBU_LSIOE_I3C2_SCL,
+	MALIBU_LSIOE_I3C2_SDA,
 	MALIBU_LSIOE_SCL,
 	MALIBU_LSIOE_SDA,
 	MALIBU_LSIOE_I2C4_SCL,
@@ -90,6 +107,10 @@ static const unsigned int malibu_lsioe_pad_ids[] = {
 static const char * const malibu_lsioe_groups[] = {
 	MALIBU_LSIOE_I2C0_SCL_NAME,
 	MALIBU_LSIOE_I2C0_SDA_NAME,
+	MALIBU_LSIOE_I3C1_SCL_NAME,
+	MALIBU_LSIOE_I3C1_SDA_NAME,
+	MALIBU_LSIOE_I3C2_SCL_NAME,
+	MALIBU_LSIOE_I3C2_SDA_NAME,
 	MALIBU_LSIOE_SCL_NAME,
 	MALIBU_LSIOE_SDA_NAME,
 	MALIBU_LSIOE_I2C4_SCL_NAME,
@@ -99,7 +120,27 @@ static const char * const malibu_lsioe_groups[] = {
 static const char * const malibu_lsioe_functions[] = {
 	[MALIBU_LSIOE_GPIO] = "lsioe_gpio",
 	[MALIBU_LSIOE_I2C] = "lsioe_i2c",
+	[MALIBU_LSIOE_I3C] = "lsioe_i3c",
 };
+
+static bool malibu_lsioe_is_bus_pin(unsigned int pin)
+{
+	switch (pin) {
+	case MALIBU_LSIOE_I2C0_SCL:
+	case MALIBU_LSIOE_I2C0_SDA:
+	case MALIBU_LSIOE_I3C1_SCL:
+	case MALIBU_LSIOE_I3C1_SDA:
+	case MALIBU_LSIOE_I3C2_SCL:
+	case MALIBU_LSIOE_I3C2_SDA:
+	case MALIBU_LSIOE_SCL:
+	case MALIBU_LSIOE_SDA:
+	case MALIBU_LSIOE_I2C4_SCL:
+	case MALIBU_LSIOE_I2C4_SDA:
+		return true;
+	default:
+		return false;
+	}
+}
 
 static int malibu_lsioe_get_groups_count(struct pinctrl_dev *pctldev)
 {
@@ -176,11 +217,13 @@ static int malibu_lsioe_set_mux(struct pinctrl_dev *pctldev, unsigned int functi
 		writel((dmux & ~MALIBU_LSIOE_DMUX_FUNCTION) | select,
 		       pad + MALIBU_LSIOE_DMUX);
 	}
-	if (function == MALIBU_LSIOE_I2C) {
-		/* D1's I2C3 pad drive code has no verified conversion to mA. */
+	if (function == MALIBU_LSIOE_I2C || function == MALIBU_LSIOE_I3C) {
+		/* Apply pad drive code matching D1 I2C/I3C configuration. */
+		u32 drive = function == MALIBU_LSIOE_I3C ? 2 : 3;
+
 		param = readl(pad + MALIBU_LSIOE_PARAM);
 		param &= ~MALIBU_LSIOE_PARAM_DRIVE;
-		param |= FIELD_PREP(MALIBU_LSIOE_PARAM_DRIVE, 3);
+		param |= FIELD_PREP(MALIBU_LSIOE_PARAM_DRIVE, drive);
 		writel(param, pad + MALIBU_LSIOE_PARAM);
 	}
 	mutex_unlock(&lsioe->lock);
@@ -206,9 +249,7 @@ static int malibu_lsioe_pinconf_set(struct pinctrl_dev *pctldev, unsigned int pi
 	u32 tx;
 	int ret;
 
-	if (pin != MALIBU_LSIOE_I2C0_SCL && pin != MALIBU_LSIOE_I2C0_SDA &&
-	    pin != MALIBU_LSIOE_SCL && pin != MALIBU_LSIOE_SDA &&
-	    pin != MALIBU_LSIOE_I2C4_SCL && pin != MALIBU_LSIOE_I2C4_SDA)
+	if (!malibu_lsioe_is_bus_pin(pin))
 		return -EINVAL;
 	for (i = 0; i < num_configs; i++) {
 		u32 arg = pinconf_to_config_argument(configs[i]);
@@ -285,13 +326,6 @@ static const struct pinctrl_desc malibu_lsioe_desc = {
 	.confops = &malibu_lsioe_pinconf_ops,
 };
 
-static bool malibu_lsioe_is_i2c_pin(unsigned int offset)
-{
-	return offset == MALIBU_LSIOE_I2C0_SCL || offset == MALIBU_LSIOE_I2C0_SDA ||
-	       offset == MALIBU_LSIOE_SCL || offset == MALIBU_LSIOE_SDA ||
-	       offset == MALIBU_LSIOE_I2C4_SCL || offset == MALIBU_LSIOE_I2C4_SDA;
-}
-
 static int malibu_lsioe_gpio_request(struct gpio_chip *gc, unsigned int offset)
 {
 	struct malibu_lsioe *lsioe = gpiochip_get_data(gc);
@@ -301,7 +335,7 @@ static int malibu_lsioe_gpio_request(struct gpio_chip *gc, unsigned int offset)
 
 	if (offset >= lsioe->ngpios)
 		return -EINVAL;
-	if (malibu_lsioe_is_i2c_pin(offset))
+	if (malibu_lsioe_is_bus_pin(offset))
 		return -EBUSY;
 
 	pad = lsioe->base + offset * MALIBU_LSIOE_PAD_STRIDE;
