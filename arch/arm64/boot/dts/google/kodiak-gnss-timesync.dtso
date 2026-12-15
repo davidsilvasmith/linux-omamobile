@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+/dts-v1/;
+/plugin/;
+
+/*
+ * Clean-room Kodiak GNSS wake/sync AOSS pinctrl and mediatek,timesync
+ * readiness overlay matching Stock-D1 pin assignments without proprietary
+ * vendor drivers.
+ */
+
+&{/} {
+	timesync_eap: timesync-eap {
+		compatible = "mediatek,timesync";
+		status = "okay";
+	};
+};
+
+&aoss_alert_gpio {
+	aoss2gnss_uart_sda_1v2: aoss2gnss-uart-sda-pins {
+		uart-cfg {
+			pins = "PAD37";
+			function = "gpio";
+			bias-disable;
+			input-enable;
+			output-enable;
+		};
+	};
+
+	gnss2aoss_uart_sda_1v2: gnss2aoss-uart-sda-pins {
+		uart-cfg {
+			pins = "PAD38";
+			function = "gpio";
+			bias-pull-down;
+			input-enable;
+			output-disable;
+		};
+	};
+
+	cp2aoss_gnss_time_sync_1v2: cp2aoss-gnss-time-sync-pins {
+		sync-cfg {
+			pins = "PAD49";
+			function = "gpio";
+			bias-pull-down;
+			input-enable;
+			output-disable;
+		};
+	};
+
+	gnss2aoss_wake_1v2: gnss2aoss-wake-pins {
+		wake-cfg {
+			pins = "PAD51";
+			function = "gpio";
+			bias-pull-down;
+			input-enable;
+			output-disable;
+		};
+	};
+};
+
+&aoss_audio_pinctrl {
+	aoss2gnss_wake_1v2: aoss2gnss-wake-pins {
+		wake-cfg {
+			pins = "PAD16";
+			function = "gpio";
+			bias-disable;
+			drive-strength = <0>;
+			input-enable;
+			output-enable;
+		};
+	};
+};
