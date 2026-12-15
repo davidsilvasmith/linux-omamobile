@@ -250,6 +250,11 @@ static int control_msg_handler(struct t7xx_port *port, struct sk_buff *skb)
 		dev_kfree_skb_any(skb);
 		break;
 
+	case CTL_ID_HS3_MSG:
+	case CTL_ID_HS3_ACK:
+		dev_kfree_skb_any(skb);
+		break;
+
 	case CTL_ID_MD_EX:
 	case CTL_ID_MD_EX_ACK:
 	case CTL_ID_MD_EX_PASS:
