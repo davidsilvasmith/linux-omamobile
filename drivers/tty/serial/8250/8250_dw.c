@@ -539,10 +539,7 @@ dw8250_do_pm(struct uart_port *port, unsigned int state, unsigned int old)
 static void dw8250_set_termios(struct uart_port *p, struct ktermios *termios,
 			       const struct ktermios *old)
 {
-	unsigned long newrate = tty_termios_baud_rate(termios) * 16;
 	struct dw8250_data *d = to_dw8250_data(p->private_data);
-	long rate;
-	int ret;
 
 	/*
 	 * Refresh uncached baudclk (e.g., CPM AOSS UART0 switched by AoC or
@@ -551,7 +548,12 @@ static void dw8250_set_termios(struct uart_port *p, struct ktermios *termios,
 	 */
 	dw8250_sync_uartclk(p, d);
 
-	if (!old || tty_termios_baud_rate(termios) != tty_termios_baud_rate(old)) {
+	if (!(d->pdata && (d->pdata->quirks & DW_UART_QUIRK_SKIP_SET_RATE)) &&
+	    (!old || tty_termios_baud_rate(termios) != tty_termios_baud_rate(old))) {
+		unsigned long newrate = tty_termios_baud_rate(termios) * 16;
+		long rate;
+		int ret;
+
 		rate = clk_round_rate(d->clk, newrate);
 		if (rate > 0 && rate != p->uartclk) {
 			int set_ret;
@@ -676,8 +678,6 @@ static void dw8250_quirks(struct uart_port *p, struct dw8250_data *data)
 
 	if (quirks & DW_UART_QUIRK_ARMADA_38X)
 		p->serial_out = dw8250_serial_out38x;
-	if (quirks & DW_UART_QUIRK_SKIP_SET_RATE)
-		p->set_termios = dw8250_do_set_termios;
 	if (quirks & DW_UART_QUIRK_IS_DMA_FC) {
 		data->data.dma.txconf.device_fc = 1;
 		data->data.dma.rxconf.device_fc = 1;
@@ -1046,6 +1046,7 @@ static const struct dw8250_platform_data dw8250_ultrarisc_dp1000_data = {
 static const struct of_device_id dw8250_of_match[] = {
 	{ .compatible = "snps,dw-apb-uart", .data = &dw8250_dw_apb },
 	{ .compatible = "cavium,octeon-3860-uart", .data = &dw8250_octeon_3860_data },
+	{ .compatible = "google,malibu-uart", .data = &dw8250_skip_set_rate_data },
 	{ .compatible = "marvell,armada-38x-uart", .data = &dw8250_armada_38x_data },
 	{ .compatible = "renesas,rzn1-uart", .data = &dw8250_renesas_rzn1_data },
 	{ .compatible = "sophgo,sg2044-uart", .data = &dw8250_skip_set_rate_data },

@@ -1148,6 +1148,33 @@ static struct sk_buff *bcm_dequeue(struct hci_uart *hu)
 
 	skb = skb_dequeue(&bcm->txq);
 
+	if (skb && bdev && hu->serdev && bdev->device_wakeup &&
+	    bdev->set_device_wakeup) {
+		int tiocm = serdev_device_get_tiocm(hu->serdev);
+
+		/*
+		 * When serdev runtime PM is held active (power/control=on) or
+		 * within the 5 s autosuspend window after 0xfc27 sleep_mode=1
+		 * (idle_dev=600 ms), pm_runtime_get_sync() skips
+		 * bcm_resume_device(). Re-assert RTS and pulse DEV_WAKE if
+		 * the controller has deasserted CTS.
+		 */
+		if (tiocm >= 0 && !(tiocm & TIOCM_CTS)) {
+			int err;
+
+			serdev_device_set_rts(hu->serdev, true);
+			bdev->set_device_wakeup(bdev, false);
+			msleep(20);
+			bdev->set_device_wakeup(bdev, true);
+			msleep(20);
+			err = serdev_device_wait_for_cts(hu->serdev, true, 100);
+			if (err)
+				bt_dev_dbg(hu->hdev,
+					   "BCM: tx CTS wake wait timed out (%d)",
+					   err);
+		}
+	}
+
 	if (bdev) {
 		pm_runtime_mark_last_busy(bdev->dev);
 		pm_runtime_put_autosuspend(bdev->dev);
