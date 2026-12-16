@@ -425,6 +425,35 @@ static int malibu_dwc3_probe(struct platform_device *pdev)
 	return 0;
 }
 
+static void malibu_dwc3_shutdown(struct platform_device *pdev)
+{
+	struct malibu_dwc3 *malibu = platform_get_drvdata(pdev);
+
+	if (!malibu)
+		return;
+
+	if (malibu->role_switch) {
+		scoped_guard(mutex, &malibu_dwc3_role_lock)
+			malibu->suspended = true;
+	}
+
+	/*
+	 * Stop child DWC3 gadget transfers, clear DCTL.RUN_STOP, and exit
+	 * the USB2 PHY while the wrapper APB clock and reset remain active.
+	 */
+	devm_of_platform_depopulate(malibu->dev);
+
+	if (malibu->role_switch) {
+		scoped_guard(mutex, &malibu_dwc3_role_lock) {
+			if (malibu_dwc3_disconnect(malibu))
+				dev_warn(malibu->dev,
+					 "failed to disconnect USB2 on shutdown\n");
+		}
+	}
+
+	malibu_dwc3_power_off(malibu);
+}
+
 static const struct of_device_id malibu_dwc3_of_match[] = {
 	{ .compatible = "google,malibu-dwc3" },
 	{ }
@@ -433,6 +462,7 @@ MODULE_DEVICE_TABLE(of, malibu_dwc3_of_match);
 
 static struct platform_driver malibu_dwc3_driver = {
 	.probe = malibu_dwc3_probe,
+	.shutdown = malibu_dwc3_shutdown,
 	.driver = {
 		.name = "dwc3-google-malibu",
 		.of_match_table = malibu_dwc3_of_match,
