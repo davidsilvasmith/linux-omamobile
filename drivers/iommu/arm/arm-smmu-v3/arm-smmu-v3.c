@@ -4364,6 +4364,9 @@ static void arm_smmu_get_resv_regions(struct device *dev,
 
 static int arm_smmu_def_domain_type(struct device *dev)
 {
+	if (dev->of_node && of_property_read_bool(dev->of_node, "iommu-idmapped"))
+		return IOMMU_DOMAIN_IDENTITY;
+
 	if (dev_is_pci(dev)) {
 		struct pci_dev *pdev = to_pci_dev(dev);
 

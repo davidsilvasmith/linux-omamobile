@@ -674,6 +674,7 @@ static struct platform_driver mbu_gpu_pf_state_driver = {
 
 struct mbu_gpu_core_logic_pd {
 	struct generic_pm_domain genpd;
+	struct device *dev;
 	void __iomem *base;
 };
 
@@ -682,10 +683,19 @@ static int mbu_gpu_core_logic_power_on(struct generic_pm_domain *genpd)
 	struct mbu_gpu_core_logic_pd *pd =
 		container_of(genpd, struct mbu_gpu_core_logic_pd, genpd);
 	u32 ack;
+	int ret;
+
+	ret = pm_runtime_resume_and_get(pd->dev);
+	if (ret < 0)
+		return ret;
 
 	writel(MBU_GPU_CORE_CTRL_POWER_ON_VAL, pd->base);
-	return readl_poll_timeout(pd->base, ack,
-				  ack & MBU_GPU_CORE_CTRL_ACK_MASK, 0, 10000);
+	ret = readl_poll_timeout(pd->base, ack,
+				 ack & MBU_GPU_CORE_CTRL_ACK_MASK, 0, 10000);
+	if (ret)
+		pm_runtime_put(pd->dev);
+
+	return ret;
 }
 
 static int mbu_gpu_core_logic_power_off(struct generic_pm_domain *genpd)
@@ -693,10 +703,14 @@ static int mbu_gpu_core_logic_power_off(struct generic_pm_domain *genpd)
 	struct mbu_gpu_core_logic_pd *pd =
 		container_of(genpd, struct mbu_gpu_core_logic_pd, genpd);
 	u32 ack;
+	int ret;
 
 	writel(MBU_GPU_CORE_CTRL_POWER_OFF_VAL, pd->base);
-	return readl_poll_timeout(pd->base, ack,
-				  ack & MBU_GPU_CORE_CTRL_ACK_MASK, 0, 10000);
+	ret = readl_poll_timeout(pd->base, ack,
+				 ack & MBU_GPU_CORE_CTRL_ACK_MASK, 0, 10000);
+	pm_runtime_put(pd->dev);
+
+	return ret;
 }
 
 static void mbu_gpu_core_logic_del_provider(void *data)
@@ -719,10 +733,17 @@ static int mbu_gpu_core_logic_pd_probe(struct platform_device *pdev)
 	if (!pd)
 		return -ENOMEM;
 
+	pd->dev = dev;
 	pd->base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(pd->base))
 		return dev_err_probe(dev, PTR_ERR(pd->base),
 				     "failed to map gpu_control register\n");
+
+	pm_runtime_set_suspended(dev);
+	ret = devm_pm_runtime_enable(dev);
+	if (ret)
+		return dev_err_probe(dev, ret,
+				     "failed to enable runtime PM on gpu_core_logic_pd\n");
 
 	pd->genpd.name = "gpu_core_logic_pd";
 	pd->genpd.power_on = mbu_gpu_core_logic_power_on;

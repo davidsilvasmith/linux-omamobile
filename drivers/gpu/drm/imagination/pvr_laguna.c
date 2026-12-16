@@ -2906,15 +2906,13 @@ int pvr_laguna_fw_wait_boot(struct pvr_device *pvr_dev)
 	}
 
 	drm_warn(drm_dev,
-		 "Volcanic FW boot handshake timed out (stage=%u, fw_state=%u, os_state=%u, marker=%u, faults=%u, irq=%#x, ev=%#x, jones=%#x, slc=%#x, boot=%#x, rst=%#llx, mmu=%#llx/%#llx/%#llx, dm4=%#x, pfsm=%#x, s0=%#x)\n",
+		 "Volcanic FW boot handshake timed out (stage=%u, fw_state=%u, os_state=%u, marker=%u, faults=%u, irq=%#x, ev=%#x, jones=%#x, slc=%#x, mmu=%#llx/%#llx/%#llx, dm4=%#x, pfsm=%#x, s0=%#x)\n",
 		 stage, fw_state, os_state,
 		 READ_ONCE(laguna->fwif_sysinit->marker_val),
 		 faults, irq_stat,
 		 pvr_cr_read32(pvr_dev, VOLCANIC_CR_EVENT_STATUS),
 		 pvr_cr_read32(pvr_dev, VOLCANIC_CR_JONES_IDLE),
 		 pvr_cr_read32(pvr_dev, VOLCANIC_CR_SLC_IDLE),
-		 pvr_cr_read32(pvr_dev, VOLCANIC_CR_FWCORE_BOOT),
-		 pvr_cr_read64(pvr_dev, VOLCANIC_CR_SOFT_RESET),
 		 pvr_cr_read64(pvr_dev, VOLCANIC_CR_MMU_FAULT_STATUS1),
 		 pvr_cr_read64(pvr_dev, VOLCANIC_CR_MMU_FAULT_STATUS2),
 		 pvr_cr_read64(pvr_dev, VOLCANIC_CR_MMU_FAULT_STATUS_META),
@@ -3052,7 +3050,11 @@ int pvr_laguna_fw_init(struct pvr_device *pvr_dev)
 	if (err)
 		goto err_destroy_fwif;
 
-	pvr_laguna_fw_wait_boot(pvr_dev);
+	err = pvr_laguna_fw_wait_boot(pvr_dev);
+	if (err) {
+		pvr_laguna_fw_stop(pvr_dev);
+		goto err_destroy_fwif;
+	}
 
 	WRITE_ONCE(fw_dev->initialised, true);
 	return 0;
@@ -3284,7 +3286,8 @@ static int pvr_laguna_power_init(struct pvr_device *pvr_dev)
 	laguna->pvr_dev = pvr_dev;
 	spin_lock_init(&laguna->restart_lock);
 	INIT_WORK(&laguna->restart_work, pvr_laguna_restart_worker);
-	laguna->core_freq_hz = PVR_LAGUNA_GPU_SOFT_MIN_FREQ_HZ;
+	laguna->core_freq_hz = slc_luts_optional ?
+		PVR_LAGUNA_GPU_INIT_FREQ_HZ : PVR_LAGUNA_GPU_SOFT_MIN_FREQ_HZ;
 	laguna->pf_state_clk = pvr_dev->core_clk;
 
 	laguna->pfsm = pvr_laguna_ioremap_optional(pdev, "pfsm");
@@ -3372,6 +3375,7 @@ static int pvr_laguna_power_init(struct pvr_device *pvr_dev)
 
 static int pvr_laguna_power_on(struct pvr_device *pvr_dev)
 {
+	struct drm_device *drm_dev = from_pvr_device(pvr_dev);
 	struct pvr_laguna_data *laguna = pvr_dev->laguna;
 	int err;
 
@@ -3384,6 +3388,15 @@ static int pvr_laguna_power_on(struct pvr_device *pvr_dev)
 	err = clk_prepare_enable(laguna->pf_state_clk);
 	if (err)
 		return err;
+
+	if (laguna->pf_state_clk && laguna->core_freq_hz &&
+	    of_device_is_compatible(drm_dev->dev->of_node, "google,mbu-gpu")) {
+		err = clk_set_rate(laguna->pf_state_clk, laguna->core_freq_hz);
+		if (err)
+			drm_warn(drm_dev,
+				 "GPU PFSM init rate %lu Hz skipped (%d)\n",
+				 laguna->core_freq_hz, err);
+	}
 
 	err = pvr_laguna_core_logic_power_on(laguna);
 	if (err) {
