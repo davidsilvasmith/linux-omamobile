@@ -708,15 +708,17 @@ static int pvr_laguna_parse_fw_layout(const struct pvr_laguna_data *laguna,
 	/*
 	 * Place COREMEM_CODE right after CODE in FW_CODE_HEAP, COREMEM_DATA
 	 * right after DATA in FW_PRIV_DATA_HEAP, and stage image_body and
-	 * image_header page-aligned inside FwMain (>= 0x00200000) before
-	 * FW_SHARED_HEAP is zero-initialized, matching Trusty/GSA staging.
+	 * image_header page-aligned after COREMEM_CODE inside FW_CODE_HEAP
+	 * within the 2 MiB TZ carveout so Trusty validates both inside the
+	 * TZ region without overlapping any firmware section.
 	 */
 	coremem_code_off = PVR_LAGUNA_FW_CODE_HEAP_OFFSET + code_alloc;
 	coremem_data_off = laguna->fw_priv_data_heap_off + data_alloc;
-	body_off = PVR_LAGUNA_FW_SHARED_HEAP_OFFSET;
+	body_off = coremem_code_off + coremem_code_alloc;
 	hdr_off = body_off + PAGE_ALIGN((u64)body_size);
 	end_off = hdr_off + PAGE_ALIGN((u64)out->hdr_size);
-	if (end_off > PVR_LAGUNA_FW_SHARED_HEAP_OFFSET + PVR_LAGUNA_FW_SHARED_HEAP_SIZE)
+	if (end_off > PVR_LAGUNA_FW_CODE_HEAP_OFFSET + laguna->fw_code_heap_size ||
+	    end_off >= SZ_2M)
 		return -EFBIG;
 
 	out->code_alloc_size = (u32)code_alloc;
