@@ -11,11 +11,9 @@
 #include <linux/miscdevice.h>
 #include <linux/mod_devicetable.h>
 #include <linux/mutex.h>
-#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/poll.h>
-#include <linux/slab.h>
-#include <linux/spinlock.h>
+#include <linux/string.h>
 #include <linux/time64.h>
 #include <linux/uaccess.h>
 #include <linux/wait.h>
@@ -27,42 +25,34 @@ struct t7xx_timesync_state {
 	struct device *dev;
 	struct miscdevice miscdev;
 	wait_queue_head_t wq;
-	atomic_t seq;
 	atomic_t eint_cnt;
 	bool registered;
-	bool dt_bound;
 };
 
 static struct t7xx_timesync_state t7xx_ts_state = {
 	.lock = __MUTEX_INITIALIZER(t7xx_ts_state.lock),
 	.wq = __WAIT_QUEUE_HEAD_INITIALIZER(t7xx_ts_state.wq),
-	.seq = ATOMIC_INIT(0),
 	.eint_cnt = ATOMIC_INIT(0),
 };
 
 void t7xx_timesync_fill_payload(void *buf, size_t len)
 {
-	struct t7xx_timesync_payload payload = {};
 	struct timespec64 ts;
-	u32 flags = T7XX_TIMESYNC_FLAG_VALID;
-	u32 seq;
+	__le64 tv_sec;
 
-	if (!buf || len < sizeof(payload))
+	if (!buf || len < sizeof(tv_sec))
 		return;
 
+	/*
+	 * A900A RT_ID_MD_TIMESYNC takes an 8-byte little-endian tv_sec at
+	 * offset 0 with the remaining bytes zeroed; non-zero trailing fields
+	 * trigger EX Early Stage 0xb7c once RTC wall-clock time is synced.
+	 */
 	ktime_get_real_ts64(&ts);
-	seq = (u32)atomic_inc_return(&t7xx_ts_state.seq);
-	if (READ_ONCE(t7xx_ts_state.dt_bound))
-		flags |= T7XX_TIMESYNC_FLAG_DT_EAP;
-
-	payload.tv_sec = cpu_to_le64((u64)ts.tv_sec);
-	payload.tv_nsec = cpu_to_le64((u64)ts.tv_nsec);
-	payload.boottime_ns = cpu_to_le64(ktime_get_boottime_ns());
-	payload.seq = cpu_to_le32(seq);
-	payload.flags = cpu_to_le32(flags);
+	tv_sec = cpu_to_le64((u64)ts.tv_sec);
 
 	memset(buf, 0, len);
-	memcpy(buf, &payload, sizeof(payload));
+	memcpy(buf, &tv_sec, sizeof(tv_sec));
 }
 
 u32 t7xx_timesync_get_eint_count(void)
@@ -138,7 +128,6 @@ static int t7xx_timesync_probe(struct platform_device *pdev)
 	}
 
 	t7xx_ts_state.registered = true;
-	WRITE_ONCE(t7xx_ts_state.dt_bound, true);
 	dev_info(&pdev->dev, "timesync_eap registered /dev/%s\n",
 		 t7xx_ts_state.miscdev.name);
 	return 0;
@@ -150,7 +139,6 @@ static void t7xx_timesync_remove(struct platform_device *pdev)
 	if (!t7xx_ts_state.registered)
 		return;
 
-	WRITE_ONCE(t7xx_ts_state.dt_bound, false);
 	t7xx_ts_state.registered = false;
 	misc_deregister(&t7xx_ts_state.miscdev);
 	t7xx_ts_state.dev = NULL;

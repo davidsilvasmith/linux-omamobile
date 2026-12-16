@@ -6,17 +6,6 @@
 
 struct platform_driver;
 
-struct t7xx_timesync_payload {
-	__le64 tv_sec;
-	__le64 tv_nsec;
-	__le64 boottime_ns;
-	__le32 seq;
-	__le32 flags;
-} __packed;
-
-#define T7XX_TIMESYNC_FLAG_VALID	BIT(0)
-#define T7XX_TIMESYNC_FLAG_DT_EAP	BIT(1)
-
 extern struct platform_driver t7xx_timesync_driver;
 
 void t7xx_timesync_fill_payload(void *buf, size_t len);
