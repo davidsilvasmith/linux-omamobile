@@ -1554,13 +1554,11 @@ static void bcm_gpio_latch_ble_dbo(struct bcm_device *dev)
 {
 	bool slow_latch = !!dev->regon_ff;
 
-	/* Clock BT_REG_ON flip-flop before BLE_DBO so BLE latches the new state. */
-	if (dev->regon_ff)
-		bcm_gpio_pulse_latch(dev->regon_ff, true);
-	if (dev->ble_dbo) {
-		if (dev->regon_ff)
-			usleep_range(100, 200);
+	if (dev->ble_dbo)
 		bcm_gpio_pulse_latch(dev->ble_dbo, slow_latch);
+	if (dev->regon_ff) {
+		usleep_range(8600, 9500);
+		bcm_gpio_pulse_latch(dev->regon_ff, true);
 	}
 }
 
