@@ -56,6 +56,7 @@
 #include <linux/types.h>
 #include <linux/wait.h>
 #include <soc/google/lga_gpu_pf_state.h>
+#include <soc/google/mbu_gpu_pf_state.h>
 
 #if IS_ENABLED(CONFIG_TRUSTY_VIRTIO_IPC)
 #include <linux/trusty/trusty_ipc.h>
@@ -2342,10 +2343,14 @@ static void pvr_laguna_sysinit_init(void *cpu_ptr, void *priv)
 			VOLCANIC_RISCVFW_SHARED_CACHED_DATA0_BASE +
 			(u32)laguna->fw_coremem_data_carveout_off;
 	}
+	char bvnc_str[24];
+
 	sysinit->firmware_perf = FW_PERF_CONF_NONE;
 	sysinit->gpio_validation_mode = ROGUE_FWIF_GPIO_VAL_OFF;
-	strscpy((char *)sysinit->bvnc_km_feature_flags,
-		PVR_LAGUNA_BVNC_STRING, 24);
+	snprintf(bvnc_str, sizeof(bvnc_str), "%u.%u.%u.%u",
+		 pvr_dev->gpu_id.b, pvr_dev->gpu_id.v,
+		 pvr_dev->gpu_id.n, pvr_dev->gpu_id.c);
+	strscpy((char *)sysinit->bvnc_km_feature_flags, bvnc_str, 24);
 	{
 		u32 hwperf_flags = PVR_LAGUNA_HWPERF_BVNC_FEATURE_FLAGS;
 
@@ -3218,7 +3223,10 @@ static void pvr_laguna_devfreq_init(struct pvr_device *pvr_dev,
 	if (!IS_ENABLED(CONFIG_PM_DEVFREQ) || !laguna->pf_state_clk)
 		return;
 
-	err = lga_gpu_pf_state_populate_opps(dev);
+	if (of_device_is_compatible(dev->of_node, "google,mbu-gpu"))
+		err = mbu_gpu_pf_state_populate_opps(dev);
+	else
+		err = lga_gpu_pf_state_populate_opps(dev);
 	if (err) {
 		dev_warn(dev, "Laguna GPU OPP discovery skipped (%d)\n", err);
 		return;
@@ -3265,6 +3273,8 @@ static int pvr_laguna_power_init(struct pvr_device *pvr_dev)
 	static const char *const ra_lut_names[PVR_LAGUNA_RA_LUT_BANKS] = {
 		"ra_lut_0", "ra_lut_1", "ra_lut_2",
 	};
+	bool slc_luts_optional = of_device_is_compatible(dev->of_node,
+							 "google,mbu-gpu");
 	int err;
 
 	laguna = devm_kzalloc(dev, sizeof(*laguna), GFP_KERNEL);
@@ -3285,19 +3295,36 @@ static int pvr_laguna_power_init(struct pvr_device *pvr_dev)
 		return dev_err_probe(dev, -ENODEV,
 				     "missing both pfsm register and gpu_pf_state clock\n");
 
-	laguna->req_pbha_lut =
-		devm_platform_ioremap_resource_byname(pdev, "req_pbha_lut");
-	if (IS_ERR(laguna->req_pbha_lut))
-		return dev_err_probe(dev, PTR_ERR(laguna->req_pbha_lut),
-				     "failed to map req_pbha_lut registers\n");
+	if (slc_luts_optional) {
+		laguna->req_pbha_lut =
+			pvr_laguna_ioremap_optional(pdev, "req_pbha_lut");
+		if (IS_ERR(laguna->req_pbha_lut))
+			return dev_err_probe(dev, PTR_ERR(laguna->req_pbha_lut),
+					     "failed to map req_pbha_lut registers\n");
 
-	for (u32 i = 0; i < PVR_LAGUNA_RA_LUT_BANKS; i++) {
-		laguna->ra_lut[i] =
-			devm_platform_ioremap_resource_byname(pdev, ra_lut_names[i]);
-		if (IS_ERR(laguna->ra_lut[i]))
-			return dev_err_probe(dev, PTR_ERR(laguna->ra_lut[i]),
-					     "failed to map %s registers\n",
-					     ra_lut_names[i]);
+		for (u32 i = 0; i < PVR_LAGUNA_RA_LUT_BANKS; i++) {
+			laguna->ra_lut[i] =
+				pvr_laguna_ioremap_optional(pdev, ra_lut_names[i]);
+			if (IS_ERR(laguna->ra_lut[i]))
+				return dev_err_probe(dev, PTR_ERR(laguna->ra_lut[i]),
+						     "failed to map %s registers\n",
+						     ra_lut_names[i]);
+		}
+	} else {
+		laguna->req_pbha_lut =
+			devm_platform_ioremap_resource_byname(pdev, "req_pbha_lut");
+		if (IS_ERR(laguna->req_pbha_lut))
+			return dev_err_probe(dev, PTR_ERR(laguna->req_pbha_lut),
+					     "failed to map req_pbha_lut registers\n");
+
+		for (u32 i = 0; i < PVR_LAGUNA_RA_LUT_BANKS; i++) {
+			laguna->ra_lut[i] =
+				devm_platform_ioremap_resource_byname(pdev, ra_lut_names[i]);
+			if (IS_ERR(laguna->ra_lut[i]))
+				return dev_err_probe(dev, PTR_ERR(laguna->ra_lut[i]),
+						     "failed to map %s registers\n",
+						     ra_lut_names[i]);
+		}
 	}
 
 	laguna->mba_glue =

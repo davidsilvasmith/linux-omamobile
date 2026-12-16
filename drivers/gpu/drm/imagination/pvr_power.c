@@ -723,7 +723,8 @@ int pvr_power_domains_init(struct pvr_device *pvr_dev)
 		goto out;
 	}
 
-	if (of_device_is_compatible(dev->of_node, "google,lga-gpu")) {
+	if (of_device_is_compatible(dev->of_node, "google,lga-gpu") ||
+	    of_device_is_compatible(dev->of_node, "google,mbu-gpu")) {
 		err = dev_pm_domain_attach_list(dev, NULL, &domains);
 	} else {
 		const struct dev_pm_domain_attach_data pd_attach_data = {

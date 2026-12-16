@@ -554,6 +554,7 @@ pvr_gpu_support_level(const struct pvr_gpu_id *gpu_id)
 		return PVR_GPU_SUPPORTED;
 
 	case PVR_VOLCANIC_DXT_48_1536_BVNC:
+	case PVR_VOLCANIC_CXTP_48_1536_BVNC:
 		return PVR_GPU_EXPERIMENTAL;
 
 	default:

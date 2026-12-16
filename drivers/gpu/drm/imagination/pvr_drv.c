@@ -1536,6 +1536,10 @@ static const struct of_device_id dt_match[] = {
 		.data = &pvr_device_data_laguna,
 	},
 	{
+		.compatible = "google,mbu-gpu",
+		.data = &pvr_device_data_laguna,
+	},
+	{
 		.compatible = "thead,th1520-gpu",
 		.data = &pvr_device_data_pwrseq,
 	},
