@@ -21,6 +21,8 @@ struct max77779_spmi {
 	struct tcpci_data data;
 	struct tcpci *tcpci;
 	struct usb_role_switch *session;
+	int irq;
+	bool shutting_down;
 };
 
 static int max77779_spmi_disconnect(struct max77779_spmi *chip)
@@ -44,6 +46,8 @@ static int max77779_spmi_set_roles(struct tcpci *tcpci, struct tcpci_data *data,
 
 	if (!attached)
 		return max77779_spmi_disconnect(chip);
+	if (READ_ONCE(chip->shutting_down))
+		return -ENODEV;
 	dev_info_ratelimited(chip->dev, "USB2 attach requested: power_role=%u data_role=%u\n",
 			     role, data_role);
 	if (role != TYPEC_SINK || data_role != TYPEC_DEVICE)
@@ -192,7 +196,31 @@ static void max77779_spmi_shutdown_session(void *data)
 
 static void max77779_spmi_unregister(void *data)
 {
-	tcpci_unregister_port(data);
+	struct max77779_spmi *chip = data;
+
+	if (!chip->tcpci)
+		return;
+
+	tcpci_unregister_port(chip->tcpci);
+	chip->tcpci = NULL;
+}
+
+static void max77779_spmi_shutdown(struct spmi_device *sdev)
+{
+	struct max77779_spmi *chip = spmi_device_get_drvdata(sdev);
+	const __le16 mask = 0;
+
+	if (!chip)
+		return;
+
+	WRITE_ONCE(chip->shutting_down, true);
+	if (regmap_raw_write(chip->data.regmap, TCPC_ALERT_MASK, &mask, sizeof(mask)))
+		dev_warn(chip->dev, "failed to mask Type-C alerts on shutdown\n");
+	if (chip->irq > 0)
+		disable_irq(chip->irq);
+	max77779_spmi_unregister(chip);
+	if (max77779_spmi_disconnect(chip))
+		dev_warn(chip->dev, "failed to fully disconnect on shutdown\n");
 }
 
 static const struct regmap_config max77779_spmi_regmap_config = {
@@ -233,6 +261,7 @@ static int max77779_spmi_probe(struct spmi_device *sdev)
 	if (!chip)
 		return -ENOMEM;
 	chip->dev = dev;
+	spmi_device_set_drvdata(sdev, chip);
 	chip->session = usb_role_switch_find_by_fwnode(of_fwnode_handle(session));
 	if (!chip->session)
 		return dev_err_probe(dev, -EPROBE_DEFER, "USB2 role switch not ready\n");
@@ -261,14 +290,16 @@ static int max77779_spmi_probe(struct spmi_device *sdev)
 	chip->tcpci = tcpci_register_port(dev, &chip->data);
 	if (IS_ERR(chip->tcpci))
 		return dev_err_probe(dev, PTR_ERR(chip->tcpci), "failed to register TCPM port\n");
-	ret = devm_add_action_or_reset(dev, max77779_spmi_unregister, chip->tcpci);
+	ret = devm_add_action_or_reset(dev, max77779_spmi_unregister, chip);
 	if (ret)
 		return ret;
 	ret = devm_request_threaded_irq(dev, irq, NULL, max77779_spmi_irq,
 					IRQF_TRIGGER_LOW | IRQF_ONESHOT, dev_name(dev), chip);
-	if (!ret)
-		dev_info(dev, "USB2 Type-C port and alert IRQ ready\n");
-	return ret;
+	if (ret)
+		return ret;
+	chip->irq = irq;
+	dev_info(dev, "USB2 Type-C port and alert IRQ ready\n");
+	return 0;
 }
 
 static const struct of_device_id max77779_spmi_of_match[] = {
@@ -283,6 +314,7 @@ static struct spmi_driver max77779_spmi_driver = {
 		.of_match_table = max77779_spmi_of_match,
 	},
 	.probe = max77779_spmi_probe,
+	.shutdown = max77779_spmi_shutdown,
 };
 module_spmi_driver(max77779_spmi_driver);
 
