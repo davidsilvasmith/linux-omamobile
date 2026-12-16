@@ -56,13 +56,21 @@ remap_priority(struct pvr_file *pvr_file, s32 uapi_priority,
 static int get_fw_obj_size(struct pvr_device *pvr_dev, enum drm_pvr_ctx_type type)
 {
 	if (pvr_dev->laguna) {
+		bool v29 = pvr_laguna_use_abi_v29(pvr_dev);
+
 		switch (type) {
 		case DRM_PVR_CTX_TYPE_RENDER:
-			return sizeof(struct pvr_laguna_fwif_fwrendercontext);
+			return v29 ?
+			       sizeof(struct pvr_laguna_fwif_fwrendercontext_v29) :
+			       sizeof(struct pvr_laguna_fwif_fwrendercontext);
 		case DRM_PVR_CTX_TYPE_COMPUTE:
-			return sizeof(struct pvr_laguna_fwif_fwcomputecontext);
+			return v29 ?
+			       sizeof(struct pvr_laguna_fwif_fwcomputecontext_v29) :
+			       sizeof(struct pvr_laguna_fwif_fwcomputecontext);
 		case DRM_PVR_CTX_TYPE_TRANSFER_FRAG:
-			return sizeof(struct pvr_laguna_fwif_fwtransfercontext);
+			return v29 ?
+			       sizeof(struct pvr_laguna_fwif_fwtransfercontext_v29) :
+			       sizeof(struct pvr_laguna_fwif_fwtransfercontext);
 		}
 		return -EINVAL;
 	}
@@ -149,7 +157,7 @@ static int init_compute_fw_objs(struct pvr_context *ctx,
 		if (err)
 			return err;
 
-		pvr_laguna_copy_cdm_cswitch_regs(fw_ctx_map, &regs);
+		pvr_laguna_copy_cdm_cswitch_regs(ctx->pvr_dev, fw_ctx_map, &regs);
 		return 0;
 	}
 

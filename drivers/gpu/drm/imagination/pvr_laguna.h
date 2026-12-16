@@ -24,6 +24,8 @@
 #include <linux/workqueue.h>
 
 struct clk;
+struct device;
+struct device_link;
 struct firmware;
 struct pvr_device;
 struct pvr_fw_object;
@@ -47,6 +49,13 @@ struct tipc_chan;
 #define PVR_LAGUNA_FW_SHARED_HEAP_SIZE		0x01E00000ULL /* 30 MiB */
 #define PVR_LAGUNA_FW_PT_HEAP_OFFSET		0x02000000ULL
 #define PVR_LAGUNA_FW_PT_HEAP_SIZE		0x00100000ULL /* 1 MiB */
+
+/* Malibu (Tensor G6) PowerVR firmware carveout layout overrides. */
+#define PVR_MALIBU_FW_CODE_HEAP_SIZE		0x00130000ULL /* 1216 KiB */
+#define PVR_MALIBU_FW_PRIV_DATA_HEAP_OFFSET	0x00130000ULL
+#define PVR_MALIBU_FW_PRIV_DATA_HEAP_SIZE	0x000B0000ULL /* 704 KiB */
+#define PVR_MALIBU_FW_RODATA_HEAP_OFFSET	0x001E0000ULL
+#define PVR_MALIBU_FW_RODATA_HEAP_SIZE		0x00020000ULL /* 128 KiB */
 
 /* Signed firmware ("rgx.fw.signed") catalogue, footer, and auth header ABI. */
 #define PVR_LAGUNA_SIGNED_FW_NAME		"google/rgx.fw.signed"
@@ -104,6 +113,7 @@ struct tipc_chan;
 
 /* GPU MBA client stride and message register offsets. */
 #define PVR_LAGUNA_MBA_GLUE_INTR_ITR_OFF	0x00U
+#define PVR_MALIBU_MBA_GLUE_INTR_ITR_OFF	0x50U
 #define PVR_LAGUNA_MBA_CLIENT_STRIDE		0x1000U
 #define PVR_LAGUNA_MBA_CLIENT_MAX		4U
 #define PVR_LAGUNA_MBA_CLIENT_COMMON_MSG_OFF	0x00U
@@ -143,9 +153,21 @@ struct pvr_laguna_data {
 
 	/* Optional PFSM protocol clock ("gpu_pf_state") and devfreq state. */
 	struct clk *pf_state_clk;
+	struct device *pf_state_dev;
+	struct device_link *pf_state_link;
 	unsigned long core_freq_hz;
 	struct devfreq *devfreq;
 	struct thermal_cooling_device *cooling;
+
+	/* SoC-parameterized secure FW carveout layout & MBA glue offset. */
+	bool is_malibu;
+	u64 fw_code_heap_size;
+	u64 fw_priv_data_heap_off;
+	u64 fw_priv_data_heap_size;
+	u64 fw_rodata_heap_off;
+	u64 fw_rodata_heap_size;
+	u32 mba_glue_intr_off;
+	resource_size_t mba_glue_size;
 
 	/* Reserved memory carveout (gpu_fw@b9f00000, no-map). */
 	phys_addr_t fw_carveout_phys;
@@ -232,6 +254,7 @@ struct pvr_laguna_data {
 
 extern const struct pvr_power_sequence_ops pvr_power_sequence_ops_laguna;
 
+bool pvr_laguna_use_abi_v29(const struct pvr_device *pvr_dev);
 int pvr_laguna_request_signed_firmware(struct pvr_device *pvr_dev);
 int pvr_laguna_fw_init(struct pvr_device *pvr_dev);
 void pvr_laguna_fw_fini(struct pvr_device *pvr_dev);
@@ -262,7 +285,8 @@ void pvr_laguna_kccb_send_cmd_reserved_powered(struct pvr_device *pvr_dev,
 bool pvr_laguna_kccb_is_idle(struct pvr_device *pvr_dev);
 void pvr_laguna_fwccb_process(struct pvr_device *pvr_dev);
 void pvr_laguna_init_fw_common_context(struct pvr_queue *queue, void *fw_ctx_map);
-void pvr_laguna_copy_cdm_cswitch_regs(void *fw_ctx_map,
+void pvr_laguna_copy_cdm_cswitch_regs(const struct pvr_device *pvr_dev,
+				      void *fw_ctx_map,
 				      const struct rogue_fwif_cdm_registers_cswitch *src);
 int pvr_laguna_translate_cmd_compute(struct pvr_job *job);
 

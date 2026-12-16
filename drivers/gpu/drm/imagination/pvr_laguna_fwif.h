@@ -230,10 +230,12 @@ static_assert(offsetof(struct pvr_laguna_fwif_cmd_cdm, wgp_checksum) == 0x58);
 #define PVR_LAGUNA_FW_BOOT_INIT_DONE		13U
 
 /* Auxiliary FW structure sizes verified on ARM64 DDK 25.3 lga/production. */
+#define PVR_LAGUNA_FWIF_ABI_29			0x29U
 #define PVR_LAGUNA_FWIF_HWRINFOBUF_SIZE		2464U
 #define PVR_LAGUNA_FWIF_GPU_UTIL_FW_SIZE	10256U
 #define PVR_LAGUNA_FWIF_HWPERFDATA_SIZE		40U
 #define PVR_LAGUNA_FWIF_RUNTIME_HWPERFCFG_SIZE	40U
+#define PVR_LAGUNA_FWIF_RUNTIME_HWPERFCFG_SIZE_V29 24U
 #define PVR_LAGUNA_FWIF_HWPERF_CTL_SIZE		4096U
 #define PVR_LAGUNA_FWIF_TRACE_BUF_DWORDS	4096U
 
@@ -295,6 +297,12 @@ struct pvr_laguna_fwif_dma_addr {
 static_assert(sizeof(struct pvr_laguna_fwif_dma_addr) == 16);
 static_assert(offsetof(struct pvr_laguna_fwif_dma_addr, fw_addr) == 8);
 
+/* ABI 0x29 (Malibu) shrinks RGXFWIF_DMA_ADDR to 8-byte device VA only. */
+struct pvr_laguna_fwif_dma_addr_v29 {
+	u64 dev_addr;
+} __aligned(8);
+static_assert(sizeof(struct pvr_laguna_fwif_dma_addr_v29) == 8);
+
 /* DDK 25.3 FW HWPerf data header (40 bytes, RGXSetupFirmware). */
 struct pvr_laguna_fwif_hwperf_data {
 	u32 ridx;
@@ -319,6 +327,16 @@ static_assert(sizeof(struct pvr_laguna_fwif_hwperf_rtcfg) ==
 	      PVR_LAGUNA_FWIF_RUNTIME_HWPERFCFG_SIZE);
 static_assert(offsetof(struct pvr_laguna_fwif_hwperf_rtcfg, l1_buf_dma_addr) == 0x08);
 static_assert(offsetof(struct pvr_laguna_fwif_hwperf_rtcfg, hwperf_ctl_dma_addr) == 0x18);
+
+struct pvr_laguna_fwif_hwperf_rtcfg_v29 {
+	u64 reserved_00;
+	struct pvr_laguna_fwif_dma_addr_v29 l1_buf_dma_addr;
+	struct pvr_laguna_fwif_dma_addr_v29 hwperf_ctl_dma_addr;
+} __aligned(8);
+static_assert(sizeof(struct pvr_laguna_fwif_hwperf_rtcfg_v29) ==
+	      PVR_LAGUNA_FWIF_RUNTIME_HWPERFCFG_SIZE_V29);
+static_assert(offsetof(struct pvr_laguna_fwif_hwperf_rtcfg_v29, l1_buf_dma_addr) == 0x08);
+static_assert(offsetof(struct pvr_laguna_fwif_hwperf_rtcfg_v29, hwperf_ctl_dma_addr) == 0x10);
 
 struct pvr_laguna_fwif_sysinit {
 	u64 fault_phys_addr;
@@ -375,6 +393,63 @@ static_assert(offsetof(struct pvr_laguna_fwif_sysinit, firmware_perf) == 0x160);
 static_assert(offsetof(struct pvr_laguna_fwif_sysinit, opp_info) == 0x168);
 static_assert(offsetof(struct pvr_laguna_fwif_sysinit, gpio_validation_mode) == 0x2ec);
 static_assert(offsetof(struct pvr_laguna_fwif_sysinit, bvnc_km_feature_flags) == 0x2f8);
+
+/* ABI 0x29 SYSINIT (Malibu): 8-byte coremem_data_store shifts sBVNC to +0x2f0. */
+struct pvr_laguna_fwif_sysinit_v29 {
+	u64 fault_phys_addr;
+	u64 pds_exec_base;
+	u64 usc_exec_base;
+	u64 fbcdc_state_table_base;
+	u64 fbcdc_large_state_table_base;
+	u64 texture_heap_base;
+	u64 pds_indirect_heap_base;
+	u64 customer_reg_base;
+	u64 uvbrm_num_regions[2];
+	u32 tpu_trilinear_frac_mask[5];
+	u32 pad_64;
+	u32 usrm_num_regions[5];
+	u32 pad_7c;
+	u64 clk_ctrl0;
+	u64 clk_ctrl1;
+	u32 clk_ctrl2;
+	u32 filter_flags;
+	u32 runtime_cfg;
+	u32 trace_buf_ctl;
+	u32 fw_sys_data;
+	u32 reg_cfg;
+	u32 counter_dump_buf;
+	u32 counter_dump_size_dwords;
+	u32 align_checks;
+	u32 initial_core_clock_speed;
+	u32 initial_soc_clock_speed;
+	u32 initial_active_pm_latency_ms;
+	u8 firmware_started;
+	u8 pad_c1[3];
+	u8 remap_tables[132];
+	u32 marker_val;
+	u32 firmware_started_timestamp;
+	struct pvr_laguna_fwif_dma_addr_v29 coremem_data_store;
+	u32 firmware_perf;
+	u32 pad_15c;
+	u8 opp_info[384];
+	u32 pad_2e0;
+	u32 opp_count_minus_1;
+	u32 pad_2e8;
+	u32 gpio_validation_mode;
+	u8 bvnc_km_feature_flags[200];
+} __aligned(8);
+static_assert(sizeof(struct pvr_laguna_fwif_sysinit_v29) == 952);
+static_assert(offsetof(struct pvr_laguna_fwif_sysinit_v29, firmware_started) ==
+	      offsetof(struct pvr_laguna_fwif_sysinit, firmware_started));
+static_assert(offsetof(struct pvr_laguna_fwif_sysinit_v29, marker_val) ==
+	      offsetof(struct pvr_laguna_fwif_sysinit, marker_val));
+static_assert(offsetof(struct pvr_laguna_fwif_sysinit_v29, firmware_started_timestamp) ==
+	      offsetof(struct pvr_laguna_fwif_sysinit, firmware_started_timestamp));
+static_assert(offsetof(struct pvr_laguna_fwif_sysinit_v29, coremem_data_store) == 0x150);
+static_assert(offsetof(struct pvr_laguna_fwif_sysinit_v29, firmware_perf) == 0x158);
+static_assert(offsetof(struct pvr_laguna_fwif_sysinit_v29, opp_info) == 0x160);
+static_assert(offsetof(struct pvr_laguna_fwif_sysinit_v29, gpio_validation_mode) == 0x2ec);
+static_assert(offsetof(struct pvr_laguna_fwif_sysinit_v29, bvnc_km_feature_flags) == 0x2f0);
 
 struct pvr_laguna_fwif_osdata {
 	u32 fw_os_config_flags;
@@ -438,12 +513,14 @@ struct pvr_laguna_fwif_runtime_cfg {
 	u32 reserved_1c;
 	u32 hcs_deadline_ms;
 	u32 wdg_period_us;
-	u8 reserved_28[0x70];
+	u32 os_id_status;
+	u8 reserved_2c[0x6c];
 } __aligned(8);
 static_assert(sizeof(struct pvr_laguna_fwif_runtime_cfg) == 152);
 static_assert(offsetof(struct pvr_laguna_fwif_runtime_cfg, core_clock_speed) == 0x0c);
 static_assert(offsetof(struct pvr_laguna_fwif_runtime_cfg, pow_units_state) == 0x14);
 static_assert(offsetof(struct pvr_laguna_fwif_runtime_cfg, hcs_deadline_ms) == 0x20);
+static_assert(offsetof(struct pvr_laguna_fwif_runtime_cfg, os_id_status) == 0x28);
 
 struct pvr_laguna_fwif_tracebuf_space {
 	u32 trace_pointer;
@@ -768,6 +845,76 @@ struct pvr_laguna_fwif_fwtransfercontext {
 	struct pvr_laguna_fwif_fwcommoncontext tdm_context;
 } __aligned(8);
 static_assert(sizeof(struct pvr_laguna_fwif_fwtransfercontext) == 488);
+
+/* ABI 0x29 RGXFWIF_FWCOMMONCONTEXT (480 bytes on Malibu). */
+struct pvr_laguna_fwif_fwcommoncontext_v29 {
+	u32 cccb_ctl_fw_addr;
+	u32 cccb_fw_addr;
+	struct pvr_laguna_fwif_dma_addr_v29 ccb_meta_dma_addr;
+	u32 context_state_fw_addr;
+	u32 fw_com_ctx_flags;
+	s32 priority;
+	u32 priority_seq_num;
+	u32 rf_cmd_fw_addr;
+	u32 compat_flags;
+	s32 stats_num_stores;
+	u32 pad_2c;
+	u32 buf_stalled_node[2];
+	u64 cbuf_queue_ctrl_addr;
+	u64 robustness_address;
+	u32 max_deadline_ms;
+	u8 read_offset_needs_reset;
+	u8 pad_4d[3];
+	u32 waiting_node[2];
+	u32 run_node[2];
+	u32 last_failed_ufo[2];
+	u32 fw_mem_context_fw_addr;
+	u32 server_common_context_id;
+	u32 pid;
+	u32 pipelined_kicks;
+	char proc_name[16];
+	u32 defer_count;
+	u8 cancel_and_flags[0x44];
+	u32 uid;
+	u32 cross_dm_update_cmd_offset;
+	u32 cross_dm_task_cmd_offset;
+	u32 work_est_ccb_submitted;
+	u32 dm;
+	u32 unpause_dm;
+	union {
+		struct {
+			struct pvr_laguna_fwif_cdm_regs_cswitch ctxswitch_regs;
+			u32 wgp_checksum[8];
+		} comp;
+		u8 raw[248];
+	} dm_specific __aligned(8);
+} __aligned(8);
+static_assert(sizeof(struct pvr_laguna_fwif_fwcommoncontext_v29) == 480);
+static_assert(offsetof(struct pvr_laguna_fwif_fwcommoncontext_v29, context_state_fw_addr) == 0x10);
+static_assert(offsetof(struct pvr_laguna_fwif_fwcommoncontext_v29, robustness_address) == 0x40);
+static_assert(offsetof(struct pvr_laguna_fwif_fwcommoncontext_v29, fw_mem_context_fw_addr) == 0x68);
+static_assert(offsetof(struct pvr_laguna_fwif_fwcommoncontext_v29, proc_name) == 0x78);
+static_assert(offsetof(struct pvr_laguna_fwif_fwcommoncontext_v29, uid) == 0xd0);
+static_assert(offsetof(struct pvr_laguna_fwif_fwcommoncontext_v29, dm) == 0xe0);
+static_assert(offsetof(struct pvr_laguna_fwif_fwcommoncontext_v29,
+		       dm_specific.comp.ctxswitch_regs) == 0xe8);
+
+struct pvr_laguna_fwif_fwcomputecontext_v29 {
+	struct pvr_laguna_fwif_fwcommoncontext_v29 cdm_context;
+} __aligned(8);
+static_assert(sizeof(struct pvr_laguna_fwif_fwcomputecontext_v29) == 480);
+
+struct pvr_laguna_fwif_fwrendercontext_v29 {
+	struct pvr_laguna_fwif_fwcommoncontext_v29 geom_context;
+	struct pvr_laguna_fwif_fwcommoncontext_v29 frag_context;
+} __aligned(8);
+static_assert(sizeof(struct pvr_laguna_fwif_fwrendercontext_v29) == 960);
+static_assert(offsetof(struct pvr_laguna_fwif_fwrendercontext_v29, frag_context) == 480);
+
+struct pvr_laguna_fwif_fwtransfercontext_v29 {
+	struct pvr_laguna_fwif_fwcommoncontext_v29 tdm_context;
+} __aligned(8);
+static_assert(sizeof(struct pvr_laguna_fwif_fwtransfercontext_v29) == 480);
 
 /* DDK 25.3 KM alignment check table (28 KM values + UM placeholder). */
 #define PVR_LAGUNA_ALIGN_CHECKS_KM_COUNT	28U

@@ -723,6 +723,29 @@ int pvr_power_domains_init(struct pvr_device *pvr_dev)
 		goto out;
 	}
 
+	if (of_device_is_compatible(dev->of_node, "google,mbu-gpu") &&
+	    domain_count == 2) {
+		struct device_link *link;
+
+		err = dev_pm_domain_attach_list(dev, NULL, &domains);
+		if (err < 0)
+			goto err_free_links;
+
+		pm_runtime_set_autosuspend_delay(domains->pd_devs[0], 18);
+		pm_runtime_use_autosuspend(domains->pd_devs[0]);
+
+		link = device_link_add(dev, domains->pd_devs[1],
+				       DL_FLAG_STATELESS | DL_FLAG_PM_RUNTIME);
+		if (!link) {
+			err = -ENODEV;
+			i = 0;
+			goto err_unlink;
+		}
+		domain_links[0] = link;
+		err = 0;
+		goto out;
+	}
+
 	if (of_device_is_compatible(dev->of_node, "google,lga-gpu") ||
 	    of_device_is_compatible(dev->of_node, "google,mbu-gpu")) {
 		err = dev_pm_domain_attach_list(dev, NULL, &domains);
@@ -782,8 +805,10 @@ void pvr_power_domains_fini(struct pvr_device *pvr_dev)
 	if (!pvr_power->domains)
 		goto out;
 
-	for (int i = (int)pvr_power->domains->num_pds - 2; i >= 0; --i)
-		device_link_del(pvr_power->domain_links[i]);
+	for (int i = (int)pvr_power->domains->num_pds - 2; i >= 0; --i) {
+		if (pvr_power->domain_links && pvr_power->domain_links[i])
+			device_link_del(pvr_power->domain_links[i]);
+	}
 
 	dev_pm_domain_detach_list(pvr_power->domains);
 
