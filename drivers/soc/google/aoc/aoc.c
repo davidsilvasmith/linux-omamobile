@@ -1724,6 +1724,12 @@ static bool configure_dmic_regulator(struct aoc_prvdata *prvdata, bool enable)
 static void aoc_parse_dmic_power(struct aoc_prvdata *prvdata, struct device_node *node)
 {
 	int i;
+
+	if (!of_property_present(node, "dmic_power_list")) {
+		prvdata->dmic_power_count = 0;
+		return;
+	}
+
 	prvdata->dmic_power_count = of_property_count_strings(node, "dmic_power_list");
 	if (prvdata->dmic_power_count > MAX_DMIC_POWER_NUM) {
 		pr_warn("dmic power count %i is larger than available number.",
@@ -2993,7 +2999,19 @@ static int aoc_platform_probe(struct platform_device *pdev)
 			dev_err(dev, "failed to enable sensor supplies: %d\n", rc);
 			goto err_sram_dram_map;
 		}
-	} else {
+	} else if (device_property_present(dev, "sensor-1v8-supply") &&
+		   device_property_present(dev, "sensor-3v3-supply")) {
+		rc = aoc_sensor_power_init(dev, &prvdata->sensor_power);
+		if (rc) {
+			dev_err(dev, "failed to initialize optional sensor supplies: %d\n", rc);
+			goto err_sram_dram_map;
+		}
+		rc = aoc_sensor_power_set(&prvdata->sensor_power, true);
+		if (rc) {
+			dev_err(dev, "failed to enable optional sensor supplies: %d\n", rc);
+			goto err_sram_dram_map;
+		}
+	} else if (of_property_present(aoc_node, "sensor_power_list")) {
 		prvdata->sensor_power_count =
 			of_property_count_strings(aoc_node, "sensor_power_list");
 		if (prvdata->sensor_power_count > MAX_SENSOR_POWER_NUM) {
@@ -3021,6 +3039,9 @@ static int aoc_platform_probe(struct platform_device *pdev)
 		}
 
 		reset_sensor_power(prvdata, true);
+	} else {
+		prvdata->sensor_power_count = 0;
+		dev_dbg(dev, "no sensor power supply property in DT\n");
 	}
 
 	aoc_parse_dmic_power(prvdata, aoc_node);

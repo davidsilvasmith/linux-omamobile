@@ -69,6 +69,10 @@ static int aocc_remove(struct aoc_service_dev *dev);
 static const char * const channel_service_names[] = {
 	"com.google.usf",
 	"com.google.usf.non_wake_up",
+	"com.google.usf.a3",
+	"com.google.usf.a3.non_wake_up",
+	"com.google.usf.sc",
+	"com.google.usf.sc.non_wake_up",
 	"com.google.chre",
 	"com.google.chre.non_wake_up",
 	"com.google.bt",
@@ -76,6 +80,20 @@ static const char * const channel_service_names[] = {
 	"usf_sh_mem_doorbell",
 	NULL,
 };
+
+static bool aocc_is_usf_suspend_service(const char *name)
+{
+	return !strcmp(name, "com.google.usf") ||
+	       !strcmp(name, "com.google.usf.a3") ||
+	       !strcmp(name, "com.google.usf.sc");
+}
+
+static bool aocc_is_wake_service(const char *name)
+{
+	return aocc_is_usf_suspend_service(name) ||
+	       !strcmp(name, "com.google.chre") ||
+	       !strcmp(name, "com.google.bt");
+}
 
 static struct aoc_driver aoc_chan_driver = {
 	.drv = {
@@ -211,9 +229,7 @@ static int aocc_demux_kthread(void *data)
 			if (channel == entry->channel_index) {
 				handler_found = 1;
 				if (!node->msg.non_wake_up &&
-				    (strcmp(dev_name(&service->dev),"com.google.usf") == 0 ||
-				     strcmp(dev_name(&service->dev),"com.google.chre") == 0 ||
-				     strcmp(dev_name(&service->dev),"com.google.bt") == 0)) {
+				    aocc_is_wake_service(dev_name(&service->dev))) {
 					take_wake_lock = true;
 				}
 
@@ -601,7 +617,7 @@ static ssize_t aocc_read(struct file *file, char __user *buf, size_t count,
 	retval = copy_to_user(buf, node->msg.payload, node->msg_size - sizeof(uint32_t));
 
 	/* copy_to_user returns bytes that couldn't be copied */
-	retval = node->msg_size - retval;
+	retval = (node->msg_size - sizeof(uint32_t)) - retval;
 
 	mutex_lock(&private->pending_msg_lock);
 	atomic_dec(&private->pending_msg_count);
@@ -661,9 +677,8 @@ static ssize_t aocc_write(struct file *file, const char __user *buf,
 	}
 
 err_aocc_device_dead:
-	if (retval < 0 && retval != -EAGAIN) {
+	if (retval < 0 && retval != -EAGAIN && retval != -ENODEV && retval != -ESHUTDOWN)
 		pr_err("Write failed for channel %d with code %zd\n", private->channel_index, retval);
-	}
 
 	kfree(buffer);
 	return retval;
@@ -733,20 +748,22 @@ static long aocc_unlocked_ioctl(struct file *file, unsigned int cmd,
 static void aocc_sh_mem_doorbell_probe(struct aoc_service_dev *dev)
 {
 	/* Get the shared memory doorbell service device. */
-	if (strcmp(dev_name(&dev->dev), "usf_sh_mem_doorbell") == 0) {
+	if (strcmp(dev_name(&dev->dev), "usf_sh_mem_doorbell") == 0)
 		sh_mem_doorbell_service_dev = dev;
-	}
 
+	mutex_lock(&aocc_devices_lock);
 	/* Use the first channel device with the shared memory doorbell. */
-	sh_mem_doorbell_channel_device =
-		list_entry(aocc_devices_list.next, struct aocc_device_entry, list);
+	if (!sh_mem_doorbell_channel_device)
+		sh_mem_doorbell_channel_device =
+			list_first_entry_or_null(&aocc_devices_list,
+						 struct aocc_device_entry, list);
 
 	/*
 	 * If both a shared memory doorbell service device and a channel device
 	 * are available, initialize the shared memory doorbell.
 	 */
-	if ((sh_mem_doorbell_channel_device != NULL) &&
-	    (sh_mem_doorbell_service_dev != NULL)) {
+	if (sh_mem_doorbell_channel_device && sh_mem_doorbell_service_dev &&
+	    !sh_mem_doorbell_channel_device->sh_mem_doorbell_available) {
 		/* Install the shared memory doorbell service handler. */
 		sh_mem_doorbell_service_dev->handler =
 			sh_mem_doorbell_service_handler;
@@ -763,6 +780,7 @@ static void aocc_sh_mem_doorbell_probe(struct aoc_service_dev *dev)
 		sh_mem_doorbell_channel_device->sh_mem_doorbell_count = 0;
 		sh_mem_doorbell_channel_device->sh_mem_doorbell_available = true;
 	}
+	mutex_unlock(&aocc_devices_lock);
 }
 
 static int aocc_probe(struct aoc_service_dev *dev)
@@ -862,7 +880,7 @@ static int aocc_prepare(struct device *dev)
 	struct aoc_service_dev *service = container_of(parent, struct aoc_service_dev, dev);
 	int rc;
 
-	if (strcmp(dev_name(&service->dev), "com.google.usf") != 0)
+	if (!aocc_is_usf_suspend_service(dev_name(&service->dev)))
 		return 0;
 
 	rc = aocc_send_cmd_msg(service, AOCC_CMD_SUSPEND_PREPARE, 0);
@@ -878,7 +896,7 @@ static void aocc_complete(struct device *dev)
 	struct aoc_service_dev *service = container_of(parent, struct aoc_service_dev, dev);
 	int rc;
 
-	if (strcmp(dev_name(&service->dev), "com.google.usf") != 0)
+	if (!aocc_is_usf_suspend_service(dev_name(&service->dev)))
 		return;
 
 	rc = aocc_send_cmd_msg(service, AOCC_CMD_WAKEUP_COMPELTE, 0);
