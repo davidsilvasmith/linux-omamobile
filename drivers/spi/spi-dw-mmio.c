@@ -6,6 +6,7 @@
  */
 
 #include <linux/clk.h>
+#include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/platform_device.h>
 #include <linux/pinctrl/consumer.h>
@@ -32,8 +33,11 @@ struct dw_spi_mmio {
 	struct clk     *pclk;
 	void           *priv;
 	struct reset_control *rstc;
+	struct pinctrl *pinctrl;
+	struct pinctrl_state *cli_state;
 	void (*platform_suspend)(struct dw_spi_mmio *dwsmmio);
 	int (*platform_resume)(struct dw_spi_mmio *dwsmmio);
+	u32 cs_delay;
 };
 
 #define MSCC_CPU_SYSTEM_CTRL_GENERAL_CTRL	0x24
@@ -367,6 +371,69 @@ static int dw_spi_jhb100_init(struct platform_device *pdev,
 	return 0;
 }
 
+#define GOOGLE_SPI_MAX_CLK_HZ	200000000
+
+static void dw_spi_google_set_cs(struct spi_device *spi, bool enable)
+{
+	struct dw_spi *dws = spi_controller_get_devdata(spi->controller);
+	struct dw_spi_mmio *dwsmmio = container_of(dws, struct dw_spi_mmio, dws);
+	bool cs_high = !!(spi->mode & SPI_CS_HIGH);
+
+	/*
+	 * Google Tensor DW SSI synthesizes SSI_NUM_SLAVES = 1, so always assert
+	 * native slave-enable bit 0 even when GPIO chip selects are used.
+	 */
+	if (cs_high == enable) {
+		dw_writel(dws, DW_SPI_SER, BIT(0));
+		if (dwsmmio->cs_delay)
+			udelay(dwsmmio->cs_delay);
+	} else {
+		dw_writel(dws, DW_SPI_SER, 0);
+	}
+}
+
+static int dw_spi_google_resume(struct dw_spi_mmio *dwsmmio)
+{
+	if (!clk_set_rate(dwsmmio->clk, GOOGLE_SPI_MAX_CLK_HZ))
+		dwsmmio->dws.max_freq = clk_get_rate(dwsmmio->clk);
+
+	return 0;
+}
+
+static int dw_spi_google_init(struct platform_device *pdev,
+			      struct dw_spi_mmio *dwsmmio)
+{
+	struct dw_spi *dws = &dwsmmio->dws;
+	struct pinctrl *pinctrl;
+	struct pinctrl_state *cli_state;
+
+	/* Malibu DTs list "google,spi", "google,malibu-spi"; keep Malibu on PSSI path. */
+	if (of_device_is_compatible(pdev->dev.of_node, "google,malibu-spi"))
+		return dw_spi_pssi_init(pdev, dwsmmio);
+
+	if (device_property_read_bool(&pdev->dev, "polling-busy-wait-mode"))
+		dws->irq = IRQ_NOTCONNECTED;
+
+	device_property_read_u32(&pdev->dev, "google,cs-clock-delay-us",
+				 &dwsmmio->cs_delay);
+
+	pinctrl = devm_pinctrl_get(&pdev->dev);
+	if (!IS_ERR(pinctrl)) {
+		cli_state = pinctrl_lookup_state(pinctrl, "cli");
+		if (!IS_ERR(cli_state)) {
+			dwsmmio->pinctrl = pinctrl;
+			dwsmmio->cli_state = cli_state;
+		}
+	}
+
+	if (!clk_set_rate(dwsmmio->clk, GOOGLE_SPI_MAX_CLK_HZ))
+		dws->max_freq = clk_get_rate(dwsmmio->clk);
+
+	dwsmmio->platform_resume = dw_spi_google_resume;
+	dws->set_cs = dw_spi_google_set_cs;
+	return 0;
+}
+
 static int dw_spi_mmio_probe(struct platform_device *pdev)
 {
 	int (*init_func)(struct platform_device *pdev,
@@ -516,14 +583,29 @@ static int dw_spi_mmio_resume(struct device *dev)
 	struct dw_spi_mmio *dwsmmio = dev_get_drvdata(dev);
 	int ret;
 
-	ret = pinctrl_pm_select_default_state(dev);
+	if (dwsmmio->cli_state)
+		ret = pinctrl_select_state(dwsmmio->pinctrl, dwsmmio->cli_state);
+	else
+		ret = pinctrl_pm_select_default_state(dev);
 	if (ret)
 		goto out_put;
 
-	clk_prepare_enable(dwsmmio->clk);
-	clk_prepare_enable(dwsmmio->pclk);
+	ret = clk_prepare_enable(dwsmmio->clk);
+	if (ret)
+		goto out_put;
 
-	reset_control_deassert(dwsmmio->rstc);
+	ret = clk_prepare_enable(dwsmmio->pclk);
+	if (ret) {
+		clk_disable_unprepare(dwsmmio->clk);
+		goto out_put;
+	}
+
+	ret = reset_control_deassert(dwsmmio->rstc);
+	if (ret) {
+		clk_disable_unprepare(dwsmmio->pclk);
+		clk_disable_unprepare(dwsmmio->clk);
+		goto out_put;
+	}
 
 	if (dwsmmio->platform_resume) {
 		ret = dwsmmio->platform_resume(dwsmmio);
@@ -538,6 +620,8 @@ static int dw_spi_mmio_resume(struct device *dev)
 
 	dw_spi_mmio_sync_clk(dwsmmio);
 	ret = dw_spi_resume_controller(&dwsmmio->dws);
+	if (!ret && dwsmmio->cli_state)
+		ret = pinctrl_pm_select_default_state(dev);
 out_put:
 	pm_runtime_put(dev);
 	return ret;
@@ -575,7 +659,7 @@ static const struct of_device_id dw_spi_mmio_of_match[] = {
 	{ .compatible = "amd,pensando-elba-spi", .data = dw_spi_elba_init},
 	{ .compatible = "starfive,jhb100-sfc", .data = dw_spi_jhb100_init},
 	{ .compatible = "google,malibu-spi", .data = dw_spi_pssi_init},
-	{ .compatible = "google,spi", .data = dw_spi_pssi_init},
+	{ .compatible = "google,spi", .data = dw_spi_google_init},
 	{ /* end of table */}
 };
 MODULE_DEVICE_TABLE(of, dw_spi_mmio_of_match);
