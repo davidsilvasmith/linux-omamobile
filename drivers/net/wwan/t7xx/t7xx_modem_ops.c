@@ -982,7 +982,7 @@ int t7xx_md_reset(struct t7xx_pci_dev *t7xx_dev)
 int t7xx_fsm_gnss_enable_act(struct t7xx_modem *md)
 {
 	struct cldma_ctrl *gnss_ctrl;
-	int ret;
+	int ret, tx_ret;
 
 	if (!md || !md->t7xx_dev || !md->t7xx_dev->chip ||
 	    !md->t7xx_dev->chip->is_a900a)
@@ -1009,11 +1009,13 @@ int t7xx_fsm_gnss_enable_act(struct t7xx_modem *md)
 
 	t7xx_cldma_start(gnss_ctrl);
 	t7xx_fsm_gnss_port_enum_act(md, true);
+	tx_ret = t7xx_port_gnss_ctrl_send(md, T7XX_GNSS_CMD_PWR_ON);
 	mutex_unlock(&md->gnss_lock);
 
 	dev_info(&md->t7xx_dev->pdev->dev,
-		 "a900a_gnss_cldma4 enabled CLDMA2_M9XX (phy_id=%u int=%u)\n",
-		 gnss_ctrl->hw_info.hw_id, gnss_ctrl->hw_info.phy_interrupt_id);
+		 "a900a_gnss_cldma4 enabled CLDMA2_M9XX (phy_id=%u int=%u gnssctrl_tx=%d)\n",
+		 gnss_ctrl->hw_info.hw_id, gnss_ctrl->hw_info.phy_interrupt_id,
+		 tx_ret);
 	return 0;
 }
 
@@ -1031,6 +1033,9 @@ void t7xx_fsm_gnss_disable_act(struct t7xx_modem *md)
 		return;
 	}
 
+	if (!md->exp_id && md->fsm_ctl &&
+	    t7xx_fsm_get_md_state(md->fsm_ctl) == MD_STATE_READY)
+		t7xx_port_gnss_ctrl_send(md, T7XX_GNSS_CMD_PWR_OFF);
 	t7xx_fsm_gnss_port_enum_act(md, false);
 	if (gnss_ctrl) {
 		t7xx_cldma_stop(gnss_ctrl);

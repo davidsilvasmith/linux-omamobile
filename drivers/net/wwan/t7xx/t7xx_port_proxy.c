@@ -1370,6 +1370,14 @@ void t7xx_port_proxy_uninit(struct port_proxy *port_prox)
 	}
 }
 
+struct t7xx_port *t7xx_port_proxy_get_gnss_ctrl_port(struct port_proxy *port_prox)
+{
+	if (!port_prox)
+		return NULL;
+
+	return t7xx_proxy_get_port_by_ch(port_prox, PORT_CH_GNSS_CTRL_RX);
+}
+
 int t7xx_port_proxy_chl_enable_disable(struct port_proxy *port_prox, unsigned int ch_id,
 				       bool en_flag)
 {

@@ -275,12 +275,33 @@ static int control_msg_handler(struct t7xx_port *port, struct sk_buff *skb)
 		break;
 
 	case CTL_ID_GNSS_CTRL:
+		if (skb->len > 0) {
+			struct sk_buff *ack_skb;
+
+			ack_skb = t7xx_ctrl_alloc_skb(skb->len);
+			if (ack_skb) {
+				skb_put_data(ack_skb, skb->data, skb->len);
+				if (t7xx_port_send_skb(port, ack_skb, 0, ex_msg))
+					dev_kfree_skb_any(ack_skb);
+			}
+		}
 		skb_pull(skb, sizeof(*ctrl_msg_h));
-		ret = t7xx_fsm_gnss_ctrl_msg_handler(ctl->md, skb->data, skb->len);
+		if (skb->len >= sizeof(struct t7xx_gnss_ctrl_msg))
+			ret = t7xx_fsm_gnss_ctrl_msg_handler(ctl->md, skb->data, skb->len);
+		else
+			ret = 0;
 		dev_kfree_skb_any(skb);
 		break;
 
 	default:
+		if (port_conf->rx_ch == PORT_CH_GNSS_CTRL_RX) {
+			dev_info(port->dev,
+				 "a900a_hs_trace gnss_ctrl_rx rx_ch=0x%x msg_id=0x%x ex_msg=0x%x len=%u\n",
+				 port_conf->rx_ch, msg_id, ex_msg, skb->len);
+			ret = 0;
+			dev_kfree_skb_any(skb);
+			break;
+		}
 		ret = -EINVAL;
 		dev_err(port->dev, "Unknown control message ID to FSM %x\n",
 			le32_to_cpu(ctrl_msg_h->ctrl_msg_id));
@@ -314,6 +335,8 @@ int t7xx_fsm_gnss_port_enum_act(struct t7xx_modem *md, bool enable)
 	return ret_ctrl ? ret_ctrl : ret_nmea;
 }
 
+#define T7XX_GNSSCTRL_WAKE_FRAME_LEN	12
+
 int t7xx_port_gnss_ctrl_send(struct t7xx_modem *md, u32 cmd)
 {
 	struct t7xx_gnss_ctrl_msg *msg;
@@ -323,6 +346,24 @@ int t7xx_port_gnss_ctrl_send(struct t7xx_modem *md, u32 cmd)
 
 	if (!md)
 		return -ENODEV;
+
+	port = t7xx_port_proxy_get_gnss_ctrl_port(md->port_prox);
+	if (port) {
+		/* Match Stock-D1 mtk_common.ko GNSSCTRL 12-zero-byte wake frame */
+		skb = t7xx_ctrl_alloc_skb(T7XX_GNSSCTRL_WAKE_FRAME_LEN);
+		if (!skb)
+			return -ENOMEM;
+
+		skb_put_zero(skb, T7XX_GNSSCTRL_WAKE_FRAME_LEN);
+		if (cmd != T7XX_GNSS_CMD_PWR_ON)
+			*(__le32 *)skb->data = cpu_to_le32(cmd);
+
+		ret = t7xx_port_send_skb(port, skb, 0, 0);
+		if (ret)
+			dev_kfree_skb_any(skb);
+
+		return ret;
+	}
 
 	port = md->core_ap.ctl_port ? md->core_ap.ctl_port : md->core_md.ctl_port;
 	if (!port)

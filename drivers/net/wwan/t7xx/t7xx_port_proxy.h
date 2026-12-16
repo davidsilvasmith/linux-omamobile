@@ -129,5 +129,6 @@ void t7xx_fsm_gnss_disable_act(struct t7xx_modem *md);
 int t7xx_fsm_gnss_port_enum_act(struct t7xx_modem *md, bool enable);
 int t7xx_fsm_gnss_ctrl_msg_handler(struct t7xx_modem *md, void *msg, size_t msg_len);
 int t7xx_port_gnss_ctrl_send(struct t7xx_modem *md, u32 cmd);
+struct t7xx_port *t7xx_port_proxy_get_gnss_ctrl_port(struct port_proxy *port_prox);
 
 #endif /* __T7XX_PORT_PROXY_H__ */
