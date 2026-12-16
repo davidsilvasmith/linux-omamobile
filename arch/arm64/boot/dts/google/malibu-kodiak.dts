@@ -1177,6 +1177,24 @@
 			regulator-max-microvolt = <1800000>;
 		};
 	};
+
+	sensor_rails: sensor-regulators {
+		status = "disabled";
+
+		sensor_3v3: ldo-5s {
+			regulator-name = "ldo_5s";
+			regulator-min-microvolt = <3300000>;
+			regulator-max-microvolt = <3300000>;
+			regulator-boot-on;
+		};
+
+		sensor_1v8: ldo-7s {
+			regulator-name = "ldo_7s";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-boot-on;
+		};
+	};
 };
 
 &lsioe_i2c3 {
@@ -1447,6 +1465,11 @@
 &dc9x00 {
 	pinctrl-names = "default";
 	pinctrl-0 = <&disp0_2_ap_te>;
+};
+
+&aoc {
+	sensor-1v8-supply = <&sensor_1v8>;
+	sensor-3v3-supply = <&sensor_3v3>;
 };
 
 &dsi2h0 {
