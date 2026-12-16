@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-2-Clause
+/*
+ * Clean-room RO camera LSIO-S/E, PMIC rails, and sgm38122@29 enablement overlay
+ * for Pixel 11 Pro XL (kodiak). Enables camera I2C/I3C controllers, cam_pp1350,
+ * cam_io_vdd (ldo_22s), cam_bb (rt6160@77), and all three sgmicro,sgm38122@29
+ * PMIC nodes (leaving sgm38122 LDO outputs disabled until consumer probe).
+ */
+/dts-v1/;
+/plugin/;
+
+&lsios_sgia {
+	status = "okay";
+};
+
+&lsios_i2c1 {
+	status = "okay";
+};
+
+&lsios_i3c2 {
+	status = "okay";
+};
+
+&lsios_i3c3 {
+	status = "okay";
+};
+
+&lsioe_i3c1 {
+	status = "okay";
+};
+
+&lsioe_i3c2 {
+	status = "okay";
+};
+
+&lsioe_i2c0 {
+	status = "okay";
+};
+
+&lsioe_i2c3 {
+	status = "okay";
+};
+
+&cam_pp1350 {
+	regulator-boot-on;
+	status = "okay";
+};
+
+&cam_rails {
+	status = "okay";
+};
+
+&cam_io_vdd {
+	regulator-boot-on;
+};
+
+&cam_bb {
+	regulator-boot-on;
+	status = "okay";
+};
+
+&cam_pmic_lsioe0 {
+	status = "okay";
+};
+
+&cam_pmic_lsios1 {
+	status = "okay";
+};
+
+&cam_pmic_lsioe3 {
+	status = "okay";
+};
