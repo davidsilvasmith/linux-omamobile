@@ -193,6 +193,35 @@ properties:
       - ldo-26s
       - ldo-27s
 
+  sensor-regulators:
+    type: object
+    description: DA9189 AoC sensor rails exposed through CPM.
+    additionalProperties: false
+    properties:
+      ldo-5s:
+        $ref: '#/$defs/touch-rail'
+        description: 3.3 V sensor supply (L5S_SENSORS).
+        properties:
+          regulator-name:
+            const: ldo_5s
+          regulator-min-microvolt:
+            const: 3300000
+          regulator-max-microvolt:
+            const: 3300000
+      ldo-7s:
+        $ref: '#/$defs/touch-rail'
+        description: 1.8 V sensor supply (L7S_SENSORS).
+        properties:
+          regulator-name:
+            const: ldo_7s
+          regulator-min-microvolt:
+            const: 1800000
+          regulator-max-microvolt:
+            const: 1800000
+    required:
+      - ldo-5s
+      - ldo-7s
+
   rtc:
     type: object
     $ref: /schemas/rtc/rtc.yaml#
