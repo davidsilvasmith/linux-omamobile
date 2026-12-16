@@ -826,6 +826,11 @@ enum ufshcd_quirks {
 
 	/* Enforce read-only block devices and reject mutating SCSI/UFS writes. */
 	UFSHCD_QUIRK_READ_ONLY					= 1 << 30,
+
+	/*
+	 * Set the Initiator ID (IID) field to 1 in UTP UPIU headers.
+	 */
+	UFSHCD_QUIRK_SET_IID_TO_ONE			= 1U << 31,
 };
 
 enum ufshcd_caps {
