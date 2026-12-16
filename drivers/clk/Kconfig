@@ -117,6 +117,16 @@ config COMMON_CLK_GOOGLE_MALIBU_CPM
 	  The driver uses paired MBA queues to exchange messages with
 	  CPM firmware.
 
+config COMMON_CLK_GOOGLE_MALIBU_GPU_PF_STATE
+	tristate "Google Malibu GPU PFSM clock and core-logic PD provider"
+	depends on ARM64 && OF && COMMON_CLK_GOOGLE_MALIBU_CPM
+	select PM_GENERIC_DOMAINS
+	help
+	  Enables the Google Tensor G6 (Malibu) GPU PFSM clock and core-logic
+	  power domain provider backed by CPM power-block OPP discovery.
+	  Provides the gpu_pf_state clock and gpu_core_logic_pd genpd for
+	  PowerVR Volcanic on Pixel 10/11 Pro XL (kodiak).
+
 config COMMON_CLK_SCMI
 	tristate "Clock driver controlled via SCMI interface"
 	depends on ARM_SCMI_PROTOCOL || COMPILE_TEST
