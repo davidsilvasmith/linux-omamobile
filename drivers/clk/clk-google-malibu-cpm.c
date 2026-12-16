@@ -368,6 +368,8 @@ static int malibu_cpm_request(struct malibu_cpm *cpm, u8 destination, const u32 
 #define MALIBU_CPM_BUCK_11S		0x33
 #define MALIBU_CPM_BUCK_13S		0x35
 #define MALIBU_CPM_LDO_1S		0x37
+#define MALIBU_CPM_LDO_5S		0x3b
+#define MALIBU_CPM_LDO_7S		0x3d
 #define MALIBU_CPM_LDO_18S		0x48
 #define MALIBU_CPM_LDO_24S		0x4e
 #define MALIBU_CPM_LDO_26S		0x50
@@ -1134,11 +1136,35 @@ static const struct regulator_desc malibu_cpm_touch_rails[] = {
 	MALIBU_TOUCH_RAIL("ldo_27s", "ldo-27s", MALIBU_CPM_LDO_27S, 1800000),
 };
 
+#define MALIBU_SENSOR_RAIL(_name, _match, _id, _uv) {		\
+	.name = (_name),					\
+	.of_match = (_match),					\
+	.regulators_node = "sensor-regulators",			\
+	.id = (_id),						\
+	.type = REGULATOR_VOLTAGE,				\
+	.owner = THIS_MODULE,					\
+	.ops = &malibu_cpm_touch_rail_ops,			\
+	.n_voltages = 1,					\
+	.fixed_uV = (_uv),					\
+}
+
+static const struct regulator_desc malibu_cpm_sensor_rails[] = {
+	MALIBU_SENSOR_RAIL("ldo_5s", "ldo-5s", MALIBU_CPM_LDO_5S, 3300000),
+	MALIBU_SENSOR_RAIL("ldo_7s", "ldo-7s", MALIBU_CPM_LDO_7S, 1800000),
+};
+
 static int malibu_cpm_register_touch_rails(struct malibu_cpm *cpm)
 {
 	return malibu_cpm_register_rail_group(cpm, "touch-regulators",
 					      malibu_cpm_touch_rails,
 					      ARRAY_SIZE(malibu_cpm_touch_rails));
+}
+
+static int malibu_cpm_register_sensor_rails(struct malibu_cpm *cpm)
+{
+	return malibu_cpm_register_rail_group(cpm, "sensor-regulators",
+					      malibu_cpm_sensor_rails,
+					      ARRAY_SIZE(malibu_cpm_sensor_rails));
 }
 
 static int malibu_cpm_lpcm_request(struct malibu_cpm *cpm, u32 command, u32 arg,
@@ -2210,6 +2236,9 @@ static int malibu_cpm_probe(struct platform_device *pdev)
 	ret = malibu_cpm_register_touch_rails(cpm);
 	if (ret)
 		dev_warn(dev, "Touch regulator service unavailable: %pe\n", ERR_PTR(ret));
+	ret = malibu_cpm_register_sensor_rails(cpm);
+	if (ret)
+		dev_warn(dev, "Sensor regulator service unavailable: %pe\n", ERR_PTR(ret));
 	ret = malibu_cpm_register_irq(cpm);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to register CPM IRQ domain\n");
