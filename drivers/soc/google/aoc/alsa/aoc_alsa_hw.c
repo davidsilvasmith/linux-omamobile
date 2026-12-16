@@ -19,6 +19,11 @@
 static int cmd_count;
 #endif
 
+static bool watchdog_on_malibu_timeout;
+module_param(watchdog_on_malibu_timeout, bool, 0644);
+MODULE_PARM_DESC(watchdog_on_malibu_timeout,
+		 "Trigger AoC watchdog/SSR on Malibu ALSA command timeout (default N)");
+
 #define DEFAULT_TELEPHONY_MIC PORT_INCALL_TX
 
 #define AOC_CHIRP_BLOCK 9
@@ -287,11 +292,21 @@ static int aoc_audio_control(const char *cmd_channel, const uint8_t *cmd,
 		pr_debug("%d messages read for previous commands\n", count);
 
 	/* Sending cmd to AoC */
-	if ((aoc_service_write(dev, tx_cmd, cmd_size, NONBLOCKING)) != cmd_size) {
-		pr_err(ALSA_AOC_CMD " ERR: ring full - cmd id %#06x\n",
-		       ((const struct CMD_HDR *)tx_cmd)->id);
-		err = -EAGAIN;
-		goto exit;
+	{
+		ssize_t write_rc = aoc_service_write(dev, tx_cmd, cmd_size, NONBLOCKING);
+
+		if (write_rc < 0) {
+			pr_err_ratelimited(ALSA_AOC_CMD " ERR: write failed (%zd) - cmd id %#06x\n",
+					   write_rc, ((const struct CMD_HDR *)tx_cmd)->id);
+			err = write_rc;
+			goto exit;
+		}
+		if (write_rc != cmd_size) {
+			pr_err(ALSA_AOC_CMD " ERR: ring full - cmd id %#06x\n",
+			       ((const struct CMD_HDR *)tx_cmd)->id);
+			err = -EAGAIN;
+			goto exit;
+		}
 	}
 
 #ifdef AOC_CMD_DEBUG_ENABLE
@@ -327,11 +342,12 @@ static int aoc_audio_control(const char *cmd_channel, const uint8_t *cmd,
 
 		scnprintf(reset_reason, sizeof(reset_reason), "ALSA command timeout %#06x",
 			cmd_id);
-		pr_err(ALSA_AOC_CMD " ERR:timeout - cmd [%s] id %#06x\n",
-		       CMD_CHANNEL(dev), cmd_id);
+		pr_err_ratelimited(ALSA_AOC_CMD " ERR:timeout - cmd [%s] id %#06x\n",
+				   CMD_CHANNEL(dev), cmd_id);
 		print_hex_dump(KERN_ERR, ALSA_AOC_CMD " :mem ",
 			       DUMP_PREFIX_OFFSET, 16, 1, tx_cmd, cmd_size, false);
-		aoc_trigger_watchdog(reset_reason);
+		if (!chip->malibu_cmd_ids || watchdog_on_malibu_timeout)
+			aoc_trigger_watchdog(reset_reason);
 	} else if (err == 4) {
 		pr_err(ALSA_AOC_CMD " ERR:%#x - cmd [%s] id %#06x\n",
 		       *(uint32_t *)buffer, CMD_CHANNEL(dev),
