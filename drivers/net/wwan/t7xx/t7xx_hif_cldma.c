@@ -570,12 +570,32 @@ static void t7xx_cldma_txq_init(struct cldma_queue *queue)
 
 static void t7xx_cldma_enable_irq(struct cldma_ctrl *md_ctrl)
 {
-	t7xx_pcie_mac_set_int(md_ctrl->t7xx_dev, md_ctrl->hw_info.phy_interrupt_id);
+	if (md_ctrl->hw_info.use_raw_irq)
+		t7xx_pcie_mac_set_raw_int(md_ctrl->t7xx_dev,
+					  BIT(md_ctrl->hw_info.raw_irq_bit));
+	else
+		t7xx_pcie_mac_set_int(md_ctrl->t7xx_dev,
+				      md_ctrl->hw_info.phy_interrupt_id);
 }
 
 static void t7xx_cldma_disable_irq(struct cldma_ctrl *md_ctrl)
 {
-	t7xx_pcie_mac_clear_int(md_ctrl->t7xx_dev, md_ctrl->hw_info.phy_interrupt_id);
+	if (md_ctrl->hw_info.use_raw_irq)
+		t7xx_pcie_mac_clear_raw_int(md_ctrl->t7xx_dev,
+					    BIT(md_ctrl->hw_info.raw_irq_bit));
+	else
+		t7xx_pcie_mac_clear_int(md_ctrl->t7xx_dev,
+					md_ctrl->hw_info.phy_interrupt_id);
+}
+
+static void t7xx_cldma_clear_irq_status(struct cldma_ctrl *md_ctrl)
+{
+	if (md_ctrl->hw_info.use_raw_irq)
+		t7xx_pcie_mac_clear_raw_int_status(md_ctrl->t7xx_dev,
+						   BIT(md_ctrl->hw_info.raw_irq_bit));
+	else
+		t7xx_pcie_mac_clear_int_status(md_ctrl->t7xx_dev,
+					       md_ctrl->hw_info.phy_interrupt_id);
 }
 
 static u32 t7xx_cldma_dev_stage(struct cldma_ctrl *md_ctrl)
@@ -815,8 +835,10 @@ void t7xx_cldma_late_release(struct cldma_ctrl *md_ctrl)
 	if (!md_ctrl->is_late_init)
 		return;
 
-	for (i = 0; i < CLDMA_TXQ_NUM; i++)
-		t7xx_cldma_ring_free(md_ctrl, &md_ctrl->tx_ring[i], DMA_TO_DEVICE);
+	for (i = 0; i < CLDMA_TXQ_NUM; i++) {
+		if (!list_empty(&md_ctrl->tx_ring[i].gpd_ring))
+			t7xx_cldma_ring_free(md_ctrl, &md_ctrl->tx_ring[i], DMA_TO_DEVICE);
+	}
 
 	for (i = 0; i < CLDMA_RXQ_NUM; i++)
 		t7xx_cldma_ring_free(md_ctrl, &md_ctrl->rx_ring[i], DMA_FROM_DEVICE);
@@ -1328,7 +1350,14 @@ static void t7xx_hw_info_init(struct cldma_ctrl *md_ctrl)
 		} else if (md_ctrl->hif_id == CLDMA_ID_GNSS) {
 			phy_ao_base = CLDMA2_M9XX_BASE;
 			phy_pd_base = CLDMA2_M9XX_BASE;
-			hw_info->phy_interrupt_id = CLDMA3_INT;
+			/*
+			 * Stock-D1 mtk_dev_cfg_0900 maps CLDMA2_M9XX (CLDMA4,
+			 * phy_id=4) to raw MSI-X bit 5 (vector 5), not
+			 * EXT_INT_START + 7 (CLDMA3_INT, bit 31).
+			 */
+			hw_info->phy_interrupt_id = M9XX_CLDMA2_RAW_IRQ_BIT;
+			hw_info->raw_irq_bit = M9XX_CLDMA2_RAW_IRQ_BIT;
+			hw_info->use_raw_irq = true;
 			hw_info->hw_id = 2;
 		} else {
 			phy_ao_base = CLDMA0_M9XX_BASE;
@@ -1513,8 +1542,13 @@ void t7xx_cldma_hif_hw_init(struct cldma_ctrl *md_ctrl)
 	struct t7xx_cldma_hw *hw_info = &md_ctrl->hw_info;
 	unsigned long flags;
 
-	/* BROM owns CLDMA0; infracfg_ao is not reachable over PCIe until LK/Linux */
-	if (hw_info->is_m9xx && t7xx_cldma_dev_stage(md_ctrl) > T7XX_DEV_STAGE_BROM_POST)
+	/*
+	 * BROM owns CLDMA0 (infracfg_ao unreachable until LK/Linux), and
+	 * Stock-D1 mtk_cldma_dev_init omits drv_reset_m9xx when initializing
+	 * CLDMA4 for GNSS so host does not reset active peer DMA logic.
+	 */
+	if (hw_info->is_m9xx && md_ctrl->hif_id != CLDMA_ID_GNSS &&
+	    t7xx_cldma_dev_stage(md_ctrl) > T7XX_DEV_STAGE_BROM_POST)
 		t7xx_cldma_hw_reset_m9xx(hw_info);
 
 	spin_lock_irqsave(&md_ctrl->cldma_lock, flags);
@@ -1530,22 +1564,20 @@ static irqreturn_t t7xx_cldma_isr_handler(int irq, void *data)
 {
 	struct cldma_ctrl *md_ctrl = data;
 	unsigned long flags;
-	u32 interrupt;
 
-	interrupt = md_ctrl->hw_info.phy_interrupt_id;
-	t7xx_pcie_mac_clear_int(md_ctrl->t7xx_dev, interrupt);
+	t7xx_cldma_disable_irq(md_ctrl);
 	if (!t7xx_cldma_hw_accessible(md_ctrl)) {
 		/* Avoid unacked MSI-X re-fire storm while stage != LINUX on A900A */
 		md_ctrl->irq_suppressed = true;
-		t7xx_pcie_mac_clear_int_status(md_ctrl->t7xx_dev, interrupt);
+		t7xx_cldma_clear_irq_status(md_ctrl);
 		return IRQ_HANDLED;
 	}
 	md_ctrl->irq_suppressed = false;
 	spin_lock_irqsave(&md_ctrl->irq_work_lock, flags);
 	t7xx_cldma_irq_work_cb(md_ctrl);
 	spin_unlock_irqrestore(&md_ctrl->irq_work_lock, flags);
-	t7xx_pcie_mac_clear_int_status(md_ctrl->t7xx_dev, interrupt);
-	t7xx_pcie_mac_set_int(md_ctrl->t7xx_dev, interrupt);
+	t7xx_cldma_clear_irq_status(md_ctrl);
+	t7xx_cldma_enable_irq(md_ctrl);
 	return IRQ_HANDLED;
 }
 
@@ -1620,11 +1652,18 @@ int t7xx_cldma_init(struct cldma_ctrl *md_ctrl)
 			goto err_workqueue;
 	}
 
-	t7xx_pcie_mac_clear_int(md_ctrl->t7xx_dev, hw_info->phy_interrupt_id);
-	md_ctrl->t7xx_dev->intr_handler[hw_info->phy_interrupt_id] = t7xx_cldma_isr_handler;
-	md_ctrl->t7xx_dev->intr_thread[hw_info->phy_interrupt_id] = NULL;
-	md_ctrl->t7xx_dev->callback_param[hw_info->phy_interrupt_id] = md_ctrl;
-	t7xx_pcie_mac_clear_int_status(md_ctrl->t7xx_dev, hw_info->phy_interrupt_id);
+	t7xx_cldma_disable_irq(md_ctrl);
+	if (hw_info->use_raw_irq && hw_info->raw_irq_bit < EXT_INT_START) {
+		md_ctrl->t7xx_dev->raw_intr_handler[hw_info->raw_irq_bit] =
+			t7xx_cldma_isr_handler;
+		md_ctrl->t7xx_dev->raw_callback_param[hw_info->raw_irq_bit] = md_ctrl;
+	} else {
+		md_ctrl->t7xx_dev->intr_handler[hw_info->phy_interrupt_id] =
+			t7xx_cldma_isr_handler;
+		md_ctrl->t7xx_dev->intr_thread[hw_info->phy_interrupt_id] = NULL;
+		md_ctrl->t7xx_dev->callback_param[hw_info->phy_interrupt_id] = md_ctrl;
+	}
+	t7xx_cldma_clear_irq_status(md_ctrl);
 	return 0;
 
 err_workqueue:

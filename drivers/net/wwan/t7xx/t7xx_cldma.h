@@ -167,8 +167,10 @@ struct t7xx_cldma_hw {
 	void __iomem			*ap_pdn_base;
 	void __iomem			*infracfg_ao_base;
 	u32				phy_interrupt_id;
+	u32				raw_irq_bit;
 	u32				hw_id;
 	bool				is_m9xx;
+	bool				use_raw_irq;
 };
 
 void t7xx_cldma_hw_irq_dis_txrx(struct t7xx_cldma_hw *hw_info, unsigned int qno,

@@ -172,6 +172,20 @@ int t7xx_pci_mhccif_isr(struct t7xx_pci_dev *t7xx_dev)
 			action = "async_md_hk";
 		else if (handled_ap)
 			action = "async_ap_hk";
+	} else if (t7xx_mhccif_is_a900a(t7xx_dev) &&
+		   ctl->md_state == MD_STATE_READY &&
+		   (md->exp_id & (M9XX_D2H_INT_GNSS_ENABLE |
+				  M9XX_D2H_INT_GNSS_DISABLE))) {
+		u32 gnss_bits = md->exp_id & (M9XX_D2H_INT_GNSS_ENABLE |
+					      M9XX_D2H_INT_GNSS_DISABLE);
+
+		md->exp_id &= ~gnss_bits;
+		atomic_set(&md->gnss_pending_cmd,
+			   (gnss_bits & M9XX_D2H_INT_GNSS_DISABLE) ? 2 : 1);
+		if (queue_work(md->handshake_wq, &md->gnss_work))
+			atomic_inc(&t7xx_dev->mhccif_queued_events);
+		action = (gnss_bits & M9XX_D2H_INT_GNSS_DISABLE) ?
+			 "gnss_disable" : "gnss_enable";
 	}
 	spin_unlock_bh(&md->exp_lock);
 
@@ -927,6 +941,17 @@ void t7xx_md_exception_handshake(struct t7xx_modem *md)
 	t7xx_md_exception(md, HIF_EX_ALLQ_RESET);
 }
 
+static void t7xx_md_gnss_wq(struct work_struct *work)
+{
+	struct t7xx_modem *md = container_of(work, struct t7xx_modem, gnss_work);
+	int cmd = atomic_xchg(&md->gnss_pending_cmd, 0);
+
+	if (cmd == 1)
+		t7xx_fsm_gnss_enable_act(md);
+	else if (cmd == 2)
+		t7xx_fsm_gnss_disable_act(md);
+}
+
 static struct t7xx_modem *t7xx_md_alloc(struct t7xx_pci_dev *t7xx_dev)
 {
 	struct device *dev = &t7xx_dev->pdev->dev;
@@ -951,6 +976,8 @@ static struct t7xx_modem *t7xx_md_alloc(struct t7xx_pci_dev *t7xx_dev)
 		FIELD_PREP(FEATURE_MSK, MTK_FEATURE_MUST_BE_SUPPORTED);
 
 	INIT_WORK(&md->ap_handshake_work, t7xx_ap_hk_wq);
+	INIT_WORK(&md->gnss_work, t7xx_md_gnss_wq);
+	atomic_set(&md->gnss_pending_cmd, 0);
 	md->core_ap.feature_set[RT_ID_AP_PORT_ENUM] &= ~FEATURE_MSK;
 	md->core_ap.feature_set[RT_ID_AP_PORT_ENUM] |=
 		FIELD_PREP(FEATURE_MSK, MTK_FEATURE_MUST_BE_SUPPORTED);
@@ -1170,6 +1197,7 @@ void t7xx_md_exit(struct t7xx_pci_dev *t7xx_dev)
 		t7xx_fsm_append_cmd(md->fsm_ctl, FSM_CMD_PRE_STOP,
 				    FSM_CMD_FLAG_WAIT_FOR_COMPLETION);
 	/* Stop FSM thread and HS workqueue before tearing down notifiers. */
+	cancel_work_sync(&md->gnss_work);
 	t7xx_fsm_uninit(md);
 	destroy_workqueue(md->handshake_wq);
 	t7xx_port_proxy_uninit(md->port_prox);

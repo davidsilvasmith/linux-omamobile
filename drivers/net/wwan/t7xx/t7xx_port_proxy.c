@@ -52,7 +52,7 @@
 #define Q_IDX_GCCI0			6
 #define Q_IDX_AP_RFS			7
 #define Q_IDX_GNSS_CTRL			0
-#define Q_IDX_GNSS_NMEA			1
+#define Q_IDX_AP_GNSS_NMEA		0
 
 #define INVALID_SEQ_NUM			GENMASK(15, 0)
 
@@ -787,11 +787,11 @@ static const struct t7xx_port_conf t7xx_port_conf[] = {
 		.ops = &ctl_port_ops,
 		.name = "gnss_ctrl",
 	}, {
-		.tx_ch = PORT_CH_GNSS_NMEA_TX,
-		.rx_ch = PORT_CH_GNSS_NMEA_RX,
-		.txq_index = Q_IDX_GNSS_NMEA,
-		.rxq_index = Q_IDX_GNSS_NMEA,
-		.path_id = CLDMA_ID_GNSS,
+		.tx_ch = PORT_CH_AP_GNSS_NMEA_TX,
+		.rx_ch = PORT_CH_AP_GNSS_NMEA_RX,
+		.txq_index = Q_IDX_AP_GNSS_NMEA,
+		.rxq_index = Q_IDX_AP_GNSS_NMEA,
+		.path_id = CLDMA_ID_AP,
 		.ops = &wwan_sub_port_ops,
 		.name = "gnss_nmea",
 		.port_type = WWAN_PORT_NMEA,

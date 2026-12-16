@@ -107,15 +107,17 @@ void t7xx_cldma_hw_start(struct t7xx_cldma_hw *hw_info)
 
 void t7xx_cldma_hw_reset_m9xx(struct t7xx_cldma_hw *hw_info)
 {
-	u32 rst_bit;
+	u32 rst_bit, val;
 
 	if (!hw_info->is_m9xx || !hw_info->infracfg_ao_base)
 		return;
 
 	rst_bit = M9XX_CLDMA_RST_BIT(hw_info->hw_id == 2 ? 4 : hw_info->hw_id);
-	iowrite32(rst_bit, hw_info->infracfg_ao_base + REG_INFRA_M9XX_RST_SET);
+	val = ioread32(hw_info->infracfg_ao_base + REG_INFRA_M9XX_RST_SET);
+	iowrite32(val | rst_bit, hw_info->infracfg_ao_base + REG_INFRA_M9XX_RST_SET);
 	fsleep(4500);
-	iowrite32(rst_bit, hw_info->infracfg_ao_base + REG_INFRA_M9XX_RST_CLR);
+	val = ioread32(hw_info->infracfg_ao_base + REG_INFRA_M9XX_RST_CLR);
+	iowrite32(val | rst_bit, hw_info->infracfg_ao_base + REG_INFRA_M9XX_RST_CLR);
 }
 
 void t7xx_cldma_hw_reset(void __iomem *ao_base)

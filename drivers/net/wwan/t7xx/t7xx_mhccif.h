@@ -40,7 +40,9 @@
 
 #define M9XX_D2H_SW_INT_MASK (M9XX_D2H_INT_EX_MASK |		\
 			      M9XX_D2H_INT_ASYNC_AP_HK |	\
-			      M9XX_D2H_INT_ASYNC_MD_HK)
+			      M9XX_D2H_INT_ASYNC_MD_HK |	\
+			      M9XX_D2H_INT_GNSS_ENABLE |	\
+			      M9XX_D2H_INT_GNSS_DISABLE)
 
 static inline bool t7xx_mhccif_is_a900a(const struct t7xx_pci_dev *t7xx_dev)
 {

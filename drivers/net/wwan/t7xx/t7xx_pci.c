@@ -328,7 +328,12 @@ static void t7xx_a900a_format_cldma(struct t7xx_pci_dev *t7xx_dev,
 	snprintf(buf, sz,
 		 "cldma%u base=0x%08x acc=%d late=%d irq_id=%u irq=%d tx_act=0x%x rx_act=0x%x tx_st=0x%x ul_sts=0x%08x dl_sts=0x%08x l2tisar=0x%08x l2timr=0x%08x l2risar=0x%08x l2rimr=0x%08x q0(txp=%d txc=%d rxp=%d rxc=%d db=%d cmp=%d) q2(txp=%d txc=%d rxp=%d rxc=%d db=%d cmp=%d) q4(txp=%d txc=%d rxp=%d rxc=%d)",
 		 idx, base_addr, acc,
-		 ctrl->is_late_init, ctrl->hw_info.phy_interrupt_id,
+		 ctrl->is_late_init,
+		 ctrl->hw_info.use_raw_irq ? ctrl->hw_info.raw_irq_bit :
+					     ctrl->hw_info.phy_interrupt_id,
+		 ctrl->hw_info.use_raw_irq &&
+		 ctrl->hw_info.raw_irq_bit < EXT_INT_START ?
+		 atomic_read(&t7xx_dev->raw_irq_counts[ctrl->hw_info.raw_irq_bit]) :
 		 atomic_read(&t7xx_dev->irq_counts[ctrl->hw_info.phy_interrupt_id]),
 		 ctrl->txq_active, ctrl->rxq_active, ctrl->txq_started,
 		 ul_sts, dl_sts, l2tisar0, l2timr0, l2risar0, l2rimr0,
@@ -1243,6 +1248,26 @@ static irqreturn_t t7xx_vec_isr_handler(int irq, void *data)
 	u8 idx = vec->idx;
 
 	atomic_inc(&t7xx_dev->irq_counts[idx]);
+	if (t7xx_dev->chip && t7xx_dev->chip->is_a900a &&
+	    t7xx_dev->raw_intr_handler[idx]) {
+		u32 istat = ioread32(IREG_BASE(t7xx_dev) +
+				     MSIX_ISTAT_HST_GRP0_0);
+
+		if (istat & BIT(idx)) {
+			irqreturn_t rret;
+
+			atomic_inc(&t7xx_dev->raw_irq_counts[idx]);
+			rret = t7xx_dev->raw_intr_handler[idx](irq,
+					t7xx_dev->raw_callback_param[idx]);
+			if (!t7xx_dev->intr_handler[idx]) {
+				u32 rem = (istat & (0x01010101U << idx)) & ~BIT(idx);
+
+				if (rem)
+					t7xx_pcie_mac_clear_raw_int_status(t7xx_dev, rem);
+				return rret;
+			}
+		}
+	}
 	if (!t7xx_dev->intr_handler[idx]) {
 		u32 istat = ioread32(IREG_BASE(t7xx_dev) +
 				     MSIX_ISTAT_HST_GRP0_0);
@@ -1303,6 +1328,21 @@ static irqreturn_t t7xx_shared_isr_handler(int irq, void *data)
 			wake_thread = true;
 		}
 		handled = true;
+	}
+
+	if (t7xx_dev->chip && t7xx_dev->chip->is_a900a) {
+		for (i = 0; i < EXT_INT_START; i++) {
+			if (!t7xx_dev->raw_intr_handler[i])
+				continue;
+
+			if (!(istat & BIT(i)))
+				continue;
+
+			atomic_inc(&t7xx_dev->raw_irq_counts[i]);
+			t7xx_dev->raw_intr_handler[i](irq,
+					t7xx_dev->raw_callback_param[i]);
+			handled = true;
+		}
 	}
 
 	/*
@@ -1583,6 +1623,8 @@ static int t7xx_interrupt_init(struct t7xx_pci_dev *t7xx_dev)
 	/* IPs enable interrupts when ready */
 	for (i = 0; i < EXT_INT_NUM; i++)
 		t7xx_pcie_mac_set_int(t7xx_dev, i);
+	if (t7xx_dev->chip && t7xx_dev->chip->is_a900a)
+		t7xx_pcie_mac_set_raw_int(t7xx_dev, BIT(M9XX_CLDMA2_RAW_IRQ_BIT));
 
 	return 0;
 }

@@ -228,6 +228,35 @@ static int control_msg_handler(struct t7xx_port *port, struct sk_buff *skb)
 	u64 ts_ns = ktime_get_ns();
 	int ret = 0;
 
+	if (port_conf->rx_ch == PORT_CH_GNSS_CTRL_RX) {
+		if (skb->len > 0) {
+			struct sk_buff *ack_skb = t7xx_ctrl_alloc_skb(skb->len);
+
+			if (ack_skb) {
+				skb_put_data(ack_skb, skb->data, skb->len);
+				if (t7xx_port_send_skb(port, ack_skb, 0, 0))
+					dev_kfree_skb_any(ack_skb);
+			}
+		}
+		dev_info(port->dev,
+			 "a900a_hs_trace gnss_ctrl_rx rx_ch=0x%x len=%u head=%*phN\n",
+			 port_conf->rx_ch, skb->len,
+			 min_t(int, skb->len, 16), skb->data);
+		if (skb->len >= sizeof(*ctrl_msg_h)) {
+			ctrl_msg_h = (struct ctrl_msg_header *)skb->data;
+			msg_id = le32_to_cpu(ctrl_msg_h->ctrl_msg_id);
+			if (msg_id == CTL_ID_GNSS_CTRL) {
+				skb_pull(skb, sizeof(*ctrl_msg_h));
+				if (skb->len >= sizeof(struct t7xx_gnss_ctrl_msg))
+					ret = t7xx_fsm_gnss_ctrl_msg_handler(ctl->md,
+									     skb->data,
+									     skb->len);
+			}
+		}
+		dev_kfree_skb_any(skb);
+		return ret;
+	}
+
 	ctrl_msg_h = (struct ctrl_msg_header *)skb->data;
 	msg_id = le32_to_cpu(ctrl_msg_h->ctrl_msg_id);
 	ex_msg = le32_to_cpu(ctrl_msg_h->ex_msg);
@@ -294,14 +323,6 @@ static int control_msg_handler(struct t7xx_port *port, struct sk_buff *skb)
 		break;
 
 	default:
-		if (port_conf->rx_ch == PORT_CH_GNSS_CTRL_RX) {
-			dev_info(port->dev,
-				 "a900a_hs_trace gnss_ctrl_rx rx_ch=0x%x msg_id=0x%x ex_msg=0x%x len=%u\n",
-				 port_conf->rx_ch, msg_id, ex_msg, skb->len);
-			ret = 0;
-			dev_kfree_skb_any(skb);
-			break;
-		}
 		ret = -EINVAL;
 		dev_err(port->dev, "Unknown control message ID to FSM %x\n",
 			le32_to_cpu(ctrl_msg_h->ctrl_msg_id));
@@ -330,7 +351,7 @@ int t7xx_fsm_gnss_port_enum_act(struct t7xx_modem *md, bool enable)
 						      PORT_CH_GNSS_CTRL_RX,
 						      enable);
 	ret_nmea = t7xx_port_proxy_chl_enable_disable(md->port_prox,
-						      PORT_CH_GNSS_NMEA_RX,
+						      PORT_CH_AP_GNSS_NMEA_RX,
 						      enable);
 	return ret_ctrl ? ret_ctrl : ret_nmea;
 }

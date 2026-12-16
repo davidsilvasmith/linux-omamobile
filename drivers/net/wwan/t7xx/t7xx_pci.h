@@ -97,6 +97,9 @@ struct t7xx_pci_dev {
 	void			*callback_param[EXT_INT_NUM];
 	struct t7xx_irq_vec	irq_vecs[EXT_INT_NUM];
 	atomic_t		irq_counts[EXT_INT_NUM];
+	t7xx_intr_callback	raw_intr_handler[EXT_INT_START];
+	void			*raw_callback_param[EXT_INT_START];
+	atomic_t		raw_irq_counts[EXT_INT_START];
 	atomic_t		spurious_shared_irqs;
 	atomic_t		mhccif_queued_events;
 	atomic_t		mhccif_consumed_events;

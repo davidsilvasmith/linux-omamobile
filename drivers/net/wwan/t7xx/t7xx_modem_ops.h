@@ -72,6 +72,8 @@ struct t7xx_modem {
 	struct workqueue_struct		*handshake_wq;
 	struct work_struct		handshake_work;
 	struct work_struct		ap_handshake_work;
+	struct work_struct		gnss_work;
+	atomic_t			gnss_pending_cmd;
 	struct t7xx_fsm_ctl		*fsm_ctl;
 	struct port_proxy		*port_prox;
 	unsigned int			exp_id;
