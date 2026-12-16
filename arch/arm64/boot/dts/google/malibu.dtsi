@@ -309,7 +309,7 @@
 			no-map;
 		};
 
-		gpu-fw@b9f00000 {
+		gpu_fw_rmem: gpu-fw@b9f00000 {
 			reg = <0x0 0xb9f00000 0x0 0x2100000>;
 			no-map;
 		};
