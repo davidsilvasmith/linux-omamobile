@@ -90,6 +90,14 @@ static int mtk_a900a_pwrctrl_probe(struct platform_device *pdev)
 	return 0;
 }
 
+static void mtk_a900a_pwrctrl_shutdown(struct platform_device *pdev)
+{
+	struct pci_pwrctrl *pwrctrl = platform_get_drvdata(pdev);
+
+	if (pwrctrl)
+		mtk_a900a_pwrctrl_power_off(pwrctrl);
+}
+
 static const struct of_device_id mtk_a900a_pwrctrl_of_match[] = {
 	{ .compatible = "pci14c3,0900" },
 	{ }
@@ -102,6 +110,7 @@ static struct platform_driver mtk_a900a_pwrctrl_driver = {
 		.of_match_table = mtk_a900a_pwrctrl_of_match,
 	},
 	.probe = mtk_a900a_pwrctrl_probe,
+	.shutdown = mtk_a900a_pwrctrl_shutdown,
 };
 module_platform_driver(mtk_a900a_pwrctrl_driver);
 

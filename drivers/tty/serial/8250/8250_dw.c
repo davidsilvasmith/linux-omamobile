@@ -165,7 +165,12 @@ static int dw8250_idle_enter(struct uart_port *p)
 	serial8250_fifo_wait_for_lsr_thre(up, NULL, p->fifosize);
 	ndelay(p->frame_time);
 
-	serial_port_out(p, UART_MCR, up->mcr | UART_MCR_LOOP);
+	/*
+	 * Assert internal RTS and bypass AFCE during loopback so in-flight
+	 * TX bytes can drain instead of wedging DW_UART_USR_BUSY on CTS.
+	 */
+	serial_port_out(p, UART_MCR,
+			(up->mcr & ~UART_MCR_AFE) | UART_MCR_LOOP | UART_MCR_RTS);
 
 	retries = 250;	/* Wait up to ~2.5 ms for BREAK/RX activity under spinlock */
 	do {
@@ -952,6 +957,16 @@ static int dw8250_suspend(struct device *dev)
 
 	if (data->data.line >= 0)
 		up = serial8250_get_port(data->data.line);
+
+	if (up && !pm_runtime_status_suspended(dev) && !up->port.suspended) {
+		scoped_guard(uart_port_lock_irqsave, &up->port) {
+			if ((up->mcr & UART_MCR_AFE) &&
+			    !(serial_lsr_in(up) & UART_LSR_TEMT) &&
+			    !(serial_port_in(&up->port, UART_MSR) &
+			      UART_MSR_CTS))
+				serial8250_clear_fifos(up);
+		}
+	}
 
 	serial8250_suspend_port(data->data.line);
 	if (!pm_runtime_status_suspended(dev) && up && up->port.suspended) {

@@ -59,6 +59,7 @@
  * @no_early_set_baudrate: Disallow set baudrate before driver setup()
  * @drive_rts_on_open: drive RTS signal on ->open() when platform requires it
  * @no_uart_clock_set: UART clock set command for >3Mbps mode is unavailable
+ * @no_sleep_vsc: disable BCM 0xfc27 UART LPM sleep mode in S0
  * @max_autobaud_speed: max baudrate supported by device in autobaud mode
  * @max_speed: max baudrate supported
  * @power_on_delay_ms: time to hold the shutdown line low, UART open, before
@@ -68,6 +69,7 @@ struct bcm_device_data {
 	bool	no_early_set_baudrate;
 	bool	drive_rts_on_open;
 	bool	no_uart_clock_set;
+	bool	no_sleep_vsc;
 	u32	max_autobaud_speed;
 	u32	max_speed;
 	u32	power_on_delay_ms;
@@ -115,6 +117,7 @@ struct bcm_device_data {
  * @no_early_set_baudrate: don't set_baudrate before setup()
  * @drive_rts_on_open: drive RTS signal on ->open() when platform requires it
  * @no_uart_clock_set: UART clock set command for >3Mbps mode is unavailable
+ * @no_sleep_vsc: keep controller UART awake in S0 (0xfc27 sleep_mode=0)
  * @pcm_int_params: keep the initial PCM configuration
  * @use_autobaud_mode: start Bluetooth device in autobaud mode
  * @max_autobaud_speed: max baudrate supported by device in autobaud mode
@@ -161,6 +164,7 @@ struct bcm_device {
 	bool			no_early_set_baudrate;
 	bool			drive_rts_on_open;
 	bool			no_uart_clock_set;
+	bool			no_sleep_vsc;
 	bool			use_autobaud_mode;
 	u8			pcm_int_params[5];
 	u32			max_autobaud_speed;
@@ -482,6 +486,11 @@ unlock:
 	return err;
 }
 
+static int enable_sleep_vsc = -1;
+module_param(enable_sleep_vsc, int, 0644);
+MODULE_PARM_DESC(enable_sleep_vsc,
+		 "UART sleep VSC (0xfc27) override (-1: chip default, 0: off, 1: on)");
+
 static const struct bcm_set_sleep_mode default_sleep_params = {
 	.sleep_mode = 1,	/* 0=Disabled, 1=UART, 2=Reserved, 3=USB */
 	.idle_host = 2,		/* idle threshold HOST, in 300ms */
@@ -503,6 +512,23 @@ static int bcm_setup_sleep(struct hci_uart *hu)
 	struct bcm_data *bcm = hu->priv;
 	struct sk_buff *skb;
 	struct bcm_set_sleep_mode sleep_params = default_sleep_params;
+	bool disable_sleep;
+
+	disable_sleep = (enable_sleep_vsc == 0) ||
+			(enable_sleep_vsc != 1 && bcm->dev &&
+			 bcm->dev->no_sleep_vsc);
+	if (disable_sleep) {
+		/*
+		 * Keep the controller UART clock active in S0 so unsolicited
+		 * coex RX bursts never race a 0xfc27 UART sleep window when
+		 * serdev runtime PM stays enabled or autosuspend exceeds
+		 * idle_dev.
+		 */
+		memset(&sleep_params, 0, sizeof(sleep_params));
+		sleep_params.bt_wake_active = default_sleep_params.bt_wake_active;
+		bt_dev_info(hu->hdev,
+			    "BCM: keeping UART sleep mode disabled (0xfc27 sleep_mode=0)");
+	}
 
 	sleep_params.host_wake_active = !bcm->dev->irq_active_low;
 
@@ -664,6 +690,20 @@ err_unset_hu:
 	return err;
 }
 
+static void bcm_reset(struct hci_dev *hdev)
+{
+	struct hci_uart *hu = hci_get_drvdata(hdev);
+
+	if (test_bit(HCI_INIT, &hdev->flags))
+		return;
+
+	bt_dev_warn(hdev,
+		    "BCM: runtime command timeout, triggering controller reset");
+	if (hu && hu->serdev)
+		serdev_device_write_flush(hu->serdev);
+	hci_reset_dev(hdev);
+}
+
 static int bcm_close(struct hci_uart *hu)
 {
 	struct bcm_data *bcm = hu->priv;
@@ -671,6 +711,9 @@ static int bcm_close(struct hci_uart *hu)
 	int err;
 
 	bt_dev_dbg(hu->hdev, "hu %p", hu);
+
+	if (hu->hdev)
+		hu->hdev->reset = NULL;
 
 	/* Protect bcm->dev against removal of the device or driver */
 	mutex_lock(&bcm_device_lock);
@@ -690,6 +733,10 @@ static int bcm_close(struct hci_uart *hu)
 		bdev->is_suspended = false;
 #endif
 		bdev->setup_dirty = false;
+		if (hu->serdev) {
+			hci_uart_set_flow_control(hu, true);
+			serdev_device_write_flush(hu->serdev);
+		}
 
 		err = bcm_gpio_set_power(bdev, false);
 		if (err)
@@ -1025,6 +1072,8 @@ static int bcm_setup(struct hci_uart *hu)
 		if (!err) {
 			if (bcm->dev)
 				bcm->dev->setup_dirty = false;
+			if (hu->hdev)
+				hu->hdev->reset = bcm_reset;
 			return 0;
 		}
 		if (err != -ETIMEDOUT || attempt == 2 || !bcm->dev ||
@@ -1169,9 +1218,9 @@ static struct sk_buff *bcm_dequeue(struct hci_uart *hu)
 			msleep(20);
 			err = serdev_device_wait_for_cts(hu->serdev, true, 100);
 			if (err)
-				bt_dev_dbg(hu->hdev,
-					   "BCM: tx CTS wake wait timed out (%d)",
-					   err);
+				bt_dev_warn(hu->hdev,
+					    "BCM: tx CTS wake wait timed out (%d)",
+					    err);
 		}
 	}
 
@@ -1505,11 +1554,13 @@ static void bcm_gpio_latch_ble_dbo(struct bcm_device *dev)
 {
 	bool slow_latch = !!dev->regon_ff;
 
-	if (dev->ble_dbo)
-		bcm_gpio_pulse_latch(dev->ble_dbo, slow_latch);
-	if (dev->regon_ff) {
-		usleep_range(8600, 9500);
+	/* Clock BT_REG_ON flip-flop before BLE_DBO so BLE latches the new state. */
+	if (dev->regon_ff)
 		bcm_gpio_pulse_latch(dev->regon_ff, true);
+	if (dev->ble_dbo) {
+		if (dev->regon_ff)
+			usleep_range(100, 200);
+		bcm_gpio_pulse_latch(dev->ble_dbo, slow_latch);
 	}
 }
 
@@ -2042,20 +2093,21 @@ static int bcm_serdev_probe(struct serdev_device *serdev)
 		bcmdev->oper_speed = bcmdev->init_speed;
 	}
 
-	err = bcm_gpio_set_power(bcmdev, false);
-	if (err)
-		dev_err(&serdev->dev, "Failed to power down\n");
-
 	data = device_get_match_data(bcmdev->dev);
 	if (data) {
 		bcmdev->max_autobaud_speed = data->max_autobaud_speed;
 		bcmdev->no_early_set_baudrate = data->no_early_set_baudrate;
 		bcmdev->drive_rts_on_open = data->drive_rts_on_open;
 		bcmdev->no_uart_clock_set = data->no_uart_clock_set;
+		bcmdev->no_sleep_vsc = data->no_sleep_vsc;
 		bcmdev->power_on_delay_ms = data->power_on_delay_ms;
 		if (data->max_speed && bcmdev->oper_speed > data->max_speed)
 			bcmdev->oper_speed = data->max_speed;
 	}
+
+	err = bcm_gpio_set_power(bcmdev, false);
+	if (err)
+		dev_err(&serdev->dev, "Failed to power down\n");
 
 	return hci_uart_register_device(&bcmdev->serdev_hu, &bcm_proto);
 }
@@ -2078,6 +2130,7 @@ static struct bcm_device_data bcm4389_device_data = {
 
 static struct bcm_device_data bcm4390_device_data = {
 	.no_early_set_baudrate = true,
+	.no_sleep_vsc = true,
 	.power_on_delay_ms = 30,
 };
 
