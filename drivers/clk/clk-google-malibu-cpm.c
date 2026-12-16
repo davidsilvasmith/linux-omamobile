@@ -69,6 +69,8 @@
 #define MALIBU_CPM_THERMAL_SVC_TMU	0
 #define MALIBU_CPM_THERMAL_SVC_NTC	1
 #define MALIBU_CPM_THERMAL_NTC_CHANNELS	8
+#define MALIBU_CPM_PWRBLK_DESTINATION	0x0e
+#define MALIBU_CPM_PWRBLK_TIMEOUT_MS	3000
 #define MALIBU_CPM_CLOCK_TIMEOUT_MS	1000
 #define MALIBU_CPM_RESET_TIMEOUT_MS	3000
 #define MALIBU_CPM_DISPLAY_DOMAIN	0x23
@@ -95,7 +97,7 @@
 #define MALIBU_MBFS_READ			0x70000000
 #define MALIBU_MBFS_WRITE		0x80000000
 #define MALIBU_MBFS_NAME_SIZE		16
-#define MALIBU_MBFS_DOMAIN_COUNT	(MALIBU_CPM_PD_PCIE_CTRL0 + 1)
+#define MALIBU_MBFS_DOMAIN_COUNT	(MALIBU_CPM_PD_GPU + 1)
 #define MALIBU_MBFS_NO_PARENT		-1
 #define MALIBU_MBFS_DISPLAY_WRAPPER_ID	0x08
 #define MALIBU_MBFS_DISPLAY_BE_ID	0x200
@@ -414,6 +416,35 @@ int malibu_cpm_ufs_decouple_enable(struct device *supplier)
 	return malibu_cpm_write_ufs_enable(cpm, MALIBU_CPM_UFS_VCCQ_CONTROL);
 }
 EXPORT_SYMBOL_GPL(malibu_cpm_ufs_decouple_enable);
+
+/**
+ * malibu_cpm_pwrblk_xfer - send a CPM power-block query and return the reply
+ * @supplier: parent CPM device (google,malibu-cpm-io)
+ * @cmd: packed power-block command word
+ * @reply: caller buffer receiving 3 u32 reply payload words
+ *
+ * Return: 0 on success or negative errno on failure.
+ */
+int malibu_cpm_pwrblk_xfer(struct device *supplier, u32 cmd, u32 *reply)
+{
+	const u32 payload[] = { cmd, 0, 0 };
+	struct malibu_cpm *cpm;
+
+	if (!supplier || !reply)
+		return -EINVAL;
+
+	guard(device)(supplier);
+	if (supplier->driver != &malibu_cpm_driver.driver)
+		return -EPROBE_DEFER;
+
+	cpm = dev_get_drvdata(supplier);
+	if (!cpm)
+		return -EPROBE_DEFER;
+
+	return malibu_cpm_request(cpm, MALIBU_CPM_PWRBLK_DESTINATION, payload,
+				  MALIBU_CPM_PWRBLK_TIMEOUT_MS, 0, reply);
+}
+EXPORT_SYMBOL_GPL(malibu_cpm_pwrblk_xfer);
 
 static const s8 malibu_cpm_tmu_hw_tzid[] = {
 	[0] = 0,	/* BIG */
@@ -1759,6 +1790,9 @@ static int malibu_cpm_register_domains(struct malibu_cpm *cpm)
 		},
 		[MALIBU_CPM_PD_AURDSP] = {
 			"aurdsp.v", 0x03, MALIBU_MBFS_NO_PARENT, .lazy = true,
+		},
+		[MALIBU_CPM_PD_GPU] = {
+			"gpu.v", 0x17, MALIBU_MBFS_NO_PARENT, .lazy = true,
 		},
 	};
 	struct device *dev = cpm->dev;
