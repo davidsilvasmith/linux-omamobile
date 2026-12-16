@@ -474,6 +474,8 @@ static ssize_t a900a_gnss_ctrl_show(struct device *dev,
 {
 	struct pci_dev *pdev = to_pci_dev(dev);
 	struct t7xx_pci_dev *t7xx_dev = pci_get_drvdata(pdev);
+	struct cldma_ctrl *gnss_ctrl;
+	u32 peer_dl_sts = 0;
 	char c4[384];
 
 	if (!t7xx_dev || !t7xx_dev->md)
@@ -482,10 +484,15 @@ static ssize_t a900a_gnss_ctrl_show(struct device *dev,
 	if (!t7xx_dev->chip || !t7xx_dev->chip->is_a900a)
 		return sysfs_emit(buf, "unsupported\n");
 
+	gnss_ctrl = t7xx_dev->md->md_ctrl[CLDMA_ID_GNSS];
+	if (gnss_ctrl && t7xx_cldma_is_accessible(gnss_ctrl))
+		peer_dl_sts = t7xx_cldma_hw_peer_dl_status(&gnss_ctrl->hw_info);
+
 	t7xx_a900a_format_cldma(t7xx_dev, CLDMA_ID_GNSS, c4, sizeof(c4));
-	return sysfs_emit(buf, "gnss_enabled=%d eint=%u %s\n",
+	return sysfs_emit(buf, "gnss_enabled=%d eint=%u peer_dl_sts=0x%08x %s\n",
 			READ_ONCE(t7xx_dev->md->gnss_enabled),
 			t7xx_timesync_get_eint_count(),
+			peer_dl_sts,
 			c4);
 }
 

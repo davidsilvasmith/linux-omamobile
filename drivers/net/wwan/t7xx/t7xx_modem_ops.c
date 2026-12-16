@@ -77,6 +77,27 @@ static unsigned int t7xx_get_interrupt_status(struct t7xx_pci_dev *t7xx_dev)
 	return t7xx_mhccif_read_sw_int_sts(t7xx_dev) & t7xx_mhccif_d2h_sw_int_mask(t7xx_dev);
 }
 
+static int t7xx_md_queue_pending_gnss(struct t7xx_modem *md)
+{
+	u32 gnss_mask = t7xx_mhccif_d2h_gnss_mask(md->t7xx_dev);
+	u32 gnss_bits;
+
+	if (!gnss_mask)
+		return 0;
+
+	gnss_bits = md->exp_id & gnss_mask;
+	if (!gnss_bits)
+		return 0;
+
+	md->exp_id &= ~gnss_bits;
+	atomic_set(&md->gnss_pending_cmd,
+		   (gnss_bits & M9XX_D2H_INT_GNSS_DISABLE) ? 2 : 1);
+	if (queue_work(md->handshake_wq, &md->gnss_work))
+		atomic_inc(&md->t7xx_dev->mhccif_queued_events);
+
+	return (gnss_bits & M9XX_D2H_INT_GNSS_DISABLE) ? 2 : 1;
+}
+
 /**
  * t7xx_pci_mhccif_isr() - Process MHCCIF interrupts.
  * @t7xx_dev: MTK device.
@@ -172,20 +193,15 @@ int t7xx_pci_mhccif_isr(struct t7xx_pci_dev *t7xx_dev)
 			action = "async_md_hk";
 		else if (handled_ap)
 			action = "async_ap_hk";
-	} else if (t7xx_mhccif_is_a900a(t7xx_dev) &&
-		   ctl->md_state == MD_STATE_READY &&
-		   (md->exp_id & (M9XX_D2H_INT_GNSS_ENABLE |
-				  M9XX_D2H_INT_GNSS_DISABLE))) {
-		u32 gnss_bits = md->exp_id & (M9XX_D2H_INT_GNSS_ENABLE |
-					      M9XX_D2H_INT_GNSS_DISABLE);
+	}
 
-		md->exp_id &= ~gnss_bits;
-		atomic_set(&md->gnss_pending_cmd,
-			   (gnss_bits & M9XX_D2H_INT_GNSS_DISABLE) ? 2 : 1);
-		if (queue_work(md->handshake_wq, &md->gnss_work))
-			atomic_inc(&t7xx_dev->mhccif_queued_events);
-		action = (gnss_bits & M9XX_D2H_INT_GNSS_DISABLE) ?
-			 "gnss_disable" : "gnss_enable";
+	if (ctl->md_state == MD_STATE_READY) {
+		int gnss_cmd = t7xx_md_queue_pending_gnss(md);
+
+		if (gnss_cmd == 2)
+			action = "gnss_disable";
+		else if (gnss_cmd == 1)
+			action = "gnss_enable";
 	}
 	spin_unlock_bh(&md->exp_lock);
 
@@ -445,7 +461,7 @@ static void t7xx_md_sys_sw_init(struct t7xx_pci_dev *t7xx_dev)
 	/* Register the MHCCIF ISR for MD exception, port enum and
 	 * async handshake notifications.
 	 */
-	t7xx_mhccif_mask_set(t7xx_dev, D2H_SW_INT_MASK | t7xx_mhccif_d2h_sw_int_mask(t7xx_dev));
+	t7xx_mhccif_mask_set(t7xx_dev, t7xx_mhccif_d2h_sw_int_mask(t7xx_dev));
 	if (port_enum_bit)
 		t7xx_mhccif_mask_clr(t7xx_dev, port_enum_bit);
 
@@ -843,8 +859,10 @@ void t7xx_md_event_notify(struct t7xx_modem *md, enum md_event_id evt_id)
 
 	switch (evt_id) {
 	case FSM_PRE_START:
-		t7xx_mhccif_mask_clr(md->t7xx_dev, port_enum_bit | async_md_bit |
-						   async_ap_bit);
+		t7xx_mhccif_mask_clr(md->t7xx_dev,
+				     port_enum_bit | async_md_bit |
+				     async_ap_bit |
+				     t7xx_mhccif_d2h_gnss_mask(md->t7xx_dev));
 		break;
 
 	case FSM_START:
@@ -897,8 +915,13 @@ void t7xx_md_event_notify(struct t7xx_modem *md, enum md_event_id evt_id)
 	case FSM_READY:
 		t7xx_mhccif_mask_set(md->t7xx_dev, async_md_bit);
 		t7xx_mhccif_mask_set(md->t7xx_dev, async_ap_bit);
+		t7xx_mhccif_mask_clr(md->t7xx_dev,
+				     t7xx_mhccif_d2h_gnss_mask(md->t7xx_dev));
 		t7xx_cldma_unmask_if_accessible(md->md_ctrl[CLDMA_ID_MD]);
 		t7xx_cldma_unmask_if_accessible(md->md_ctrl[CLDMA_ID_AP]);
+		spin_lock_irqsave(&md->exp_lock, flags);
+		t7xx_md_queue_pending_gnss(md);
+		spin_unlock_irqrestore(&md->exp_lock, flags);
 		t7xx_a900a_log_hs_snapshot(md->t7xx_dev, "md_event_fsm_ready");
 		break;
 
@@ -1009,6 +1032,7 @@ int t7xx_md_reset(struct t7xx_pci_dev *t7xx_dev)
 int t7xx_fsm_gnss_enable_act(struct t7xx_modem *md)
 {
 	struct cldma_ctrl *gnss_ctrl;
+	u32 peer_dl_sts;
 	int ret, tx_ret;
 
 	if (!md || !md->t7xx_dev || !md->t7xx_dev->chip ||
@@ -1023,6 +1047,24 @@ int t7xx_fsm_gnss_enable_act(struct t7xx_modem *md)
 	if (READ_ONCE(md->gnss_enabled)) {
 		mutex_unlock(&md->gnss_lock);
 		return 0;
+	}
+
+	if (!t7xx_cldma_is_accessible(gnss_ctrl)) {
+		mutex_unlock(&md->gnss_lock);
+		return -ENODEV;
+	}
+
+	/*
+	 * Peer-side CLDMA4 DL queue 0 (0x102254f8) must be active before
+	 * pushing host UL TGPDs, otherwise TGPD[0] stalls with HWO=1.
+	 */
+	peer_dl_sts = t7xx_cldma_hw_peer_dl_status(&gnss_ctrl->hw_info);
+	if (!(peer_dl_sts & BIT(0))) {
+		mutex_unlock(&md->gnss_lock);
+		dev_info_ratelimited(&md->t7xx_dev->pdev->dev,
+				     "a900a_gnss_cldma4 peer RX q0 inactive (peer_dl_sts=0x%08x)\n",
+				     peer_dl_sts);
+		return -ENOTCONN;
 	}
 
 	WRITE_ONCE(md->gnss_enabled, true);
@@ -1060,9 +1102,6 @@ void t7xx_fsm_gnss_disable_act(struct t7xx_modem *md)
 		return;
 	}
 
-	if (!md->exp_id && md->fsm_ctl &&
-	    t7xx_fsm_get_md_state(md->fsm_ctl) == MD_STATE_READY)
-		t7xx_port_gnss_ctrl_send(md, T7XX_GNSS_CMD_PWR_OFF);
 	t7xx_fsm_gnss_port_enum_act(md, false);
 	if (gnss_ctrl) {
 		t7xx_cldma_stop(gnss_ctrl);

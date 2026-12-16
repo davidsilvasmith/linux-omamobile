@@ -63,6 +63,11 @@ void t7xx_cldma_hw_restore(struct t7xx_cldma_hw *hw_info)
 {
 	u32 ul_cfg;
 
+	if (hw_info->is_m9xx) {
+		t7xx_cldma_hw_init(hw_info);
+		return;
+	}
+
 	ul_cfg = ioread32(hw_info->ap_pdn_base + REG_CLDMA_UL_CFG);
 	ul_cfg &= ~UL_CFG_BIT_MODE_MASK;
 
@@ -77,6 +82,12 @@ void t7xx_cldma_hw_restore(struct t7xx_cldma_hw *hw_info)
 	/* Disable TX and RX invalid address check */
 	iowrite32(UL_MEM_CHECK_DIS, hw_info->ap_pdn_base + REG_CLDMA_UL_MEM);
 	iowrite32(DL_MEM_CHECK_DIS, hw_info->ap_pdn_base + REG_CLDMA_DL_MEM);
+}
+
+u32 t7xx_cldma_hw_peer_dl_status(struct t7xx_cldma_hw *hw_info)
+{
+	return ioread32(hw_info->ap_ao_base + CLDMA_M9XX_PEER_OFFSET +
+			REG_CLDMA_DL_STATUS);
 }
 
 void t7xx_cldma_hw_start_queue(struct t7xx_cldma_hw *hw_info, unsigned int qno,

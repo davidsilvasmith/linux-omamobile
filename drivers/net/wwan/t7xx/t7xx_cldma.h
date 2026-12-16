@@ -46,6 +46,7 @@
 #define CLDMA0_M9XX_BASE		0x1021c000
 #define CLDMA1_M9XX_BASE		0x1021e000
 #define CLDMA2_M9XX_BASE		0x10224000
+#define CLDMA_M9XX_PEER_OFFSET		0x1000
 
 #define CLDMA_R_AO_BASE			0x10023000
 #define CLDMA_R_PD_BASE			0x1023d000
@@ -201,4 +202,5 @@ unsigned int t7xx_cldma_hw_int_status(struct t7xx_cldma_hw *hw_info, unsigned in
 void t7xx_cldma_hw_restore(struct t7xx_cldma_hw *hw_info);
 void t7xx_cldma_clear_ip_busy(struct t7xx_cldma_hw *hw_info);
 bool t7xx_cldma_tx_addr_is_set(struct t7xx_cldma_hw *hw_info, unsigned int qno);
+u32 t7xx_cldma_hw_peer_dl_status(struct t7xx_cldma_hw *hw_info);
 #endif

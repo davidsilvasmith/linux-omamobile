@@ -105,6 +105,12 @@ static inline u32 t7xx_mhccif_d2h_sw_int_mask(const struct t7xx_pci_dev *t7xx_de
 	return t7xx_mhccif_is_a900a(t7xx_dev) ? M9XX_D2H_SW_INT_MASK : D2H_SW_INT_MASK;
 }
 
+static inline u32 t7xx_mhccif_d2h_gnss_mask(const struct t7xx_pci_dev *t7xx_dev)
+{
+	return t7xx_mhccif_is_a900a(t7xx_dev) ?
+	       (M9XX_D2H_INT_GNSS_ENABLE | M9XX_D2H_INT_GNSS_DISABLE) : 0;
+}
+
 void t7xx_mhccif_mask_set(struct t7xx_pci_dev *t7xx_dev, u32 val);
 void t7xx_mhccif_mask_clr(struct t7xx_pci_dev *t7xx_dev, u32 val);
 u32 t7xx_mhccif_mask_get(struct t7xx_pci_dev *t7xx_dev);

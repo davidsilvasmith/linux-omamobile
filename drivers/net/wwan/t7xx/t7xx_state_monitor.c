@@ -466,7 +466,8 @@ static void fsm_routine_start(struct t7xx_fsm_ctl *ctl, struct t7xx_fsm_command 
 			t7xx_mhccif_mask_clr(md->t7xx_dev,
 					     t7xx_mhccif_d2h_port_enum_bit(md->t7xx_dev) |
 					     t7xx_mhccif_d2h_async_md_hk_bit(md->t7xx_dev) |
-					     t7xx_mhccif_d2h_async_ap_hk_bit(md->t7xx_dev));
+					     t7xx_mhccif_d2h_async_ap_hk_bit(md->t7xx_dev) |
+					     t7xx_mhccif_d2h_gnss_mask(md->t7xx_dev));
 			if (cmd->flag == 0 && !force_linux_start)
 				break;
 			t7xx_cldma_hif_hw_init(md->md_ctrl[CLDMA_ID_AP]);

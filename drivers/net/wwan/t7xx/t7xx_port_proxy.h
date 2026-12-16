@@ -99,9 +99,32 @@ struct t7xx_gnss_ctrl_msg {
 #define PORT_INFO_CH_ID		GENMASK(14, 0)
 
 #define PORT_ENUM_VER		0
+#define PORT_ENUM_VER_A900A_REQ	1
+#define PORT_ENUM_VER_A900A_ACK	2
 #define PORT_ENUM_HEAD_PATTERN	0x5a5a5a5a
 #define PORT_ENUM_TAIL_PATTERN	0xa5a5a5a5
 #define PORT_ENUM_VER_MISMATCH	0x00657272
+
+#define GNSS_TBL_CFG_TYPE_ADD	4
+#define GNSS_TBL_CFG_TYPE_DEL	5
+#define GNSS_TBL_ENTRY_NAME_LEN	20
+
+struct gnss_port_tbl_hdr {
+	__le16 payload_len;
+	u8 cfg_type;
+	u8 version;
+	u8 valid;
+	u8 reserved[3];
+} __packed;
+
+struct gnss_port_tbl_entry {
+	__le16 rx_ch;
+	__le16 tx_ch;
+	u8 reserved[6];
+	u8 flags;
+	u8 name_len;
+	char name[GNSS_TBL_ENTRY_NAME_LEN];
+} __packed;
 
 /* Port operations mapping */
 extern struct port_ops wwan_sub_port_ops;
