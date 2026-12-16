@@ -30,6 +30,9 @@
 		#clock-cells = <0>;
 		power-domains = <&cpm MALIBU_CPM_PD_GPU>;
 		google,domain-name = "gpu";
+		google,pf-state-rates = <0 0 0>, <1 1 1>, <2 1 2>, <3 2 3>, <3 2 4>,
+					<3 3 5>, <4 3 6>, <4 4 7>, <4 4 8>, <5 5 9>,
+					<5 5 10>, <6 6 11>, <7 7 13>, <7 7 13>, <7 7 13>;
 		status = "disabled";
 	};
 
@@ -52,6 +55,7 @@
 					<&gpu_core_logic_pd>;
 			iommus = <&gpu_smmu 0>, <&gpu_smmu 1>;
 			iommu-idmapped;
+			init-frequency-hz = <300000000>;
 			memory-region = <&gpu_fw_rmem>;
 			#cooling-cells = <2>;
 			status = "disabled";

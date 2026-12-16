@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-2-Clause
+/*
+ * Clean-room opt-in Slot-B RO PowerVR Volcanic (70.3.2448.1042) & Trusty GPU
+ * probe configfs overlay for Pixel 10/11 Pro XL (kodiak).
+ *
+ * Uses target-path against existing base nodes in malibu-kodiak.dtb with zero
+ * __overlay__ phandle labels so drivers/of/overlay.c::add_changeset_node()
+ * never fails with -EINVAL phandle collisions on gpu-fw@b9f00000 or GPU nodes.
+ */
+/dts-v1/;
+/plugin/;
+
+/ {
+	fragment@0 {
+		target-path = "/trusty";
+		__overlay__ {
+			status = "okay";
+		};
+	};
+
+	fragment@1 {
+		target-path = "/iommu@34c00000";
+		__overlay__ {
+			status = "okay";
+		};
+	};
+
+	fragment@2 {
+		target-path = "/power-controller@3480a004";
+		__overlay__ {
+			status = "okay";
+		};
+	};
+
+	fragment@3 {
+		target-path = "/clock-controller@34812000";
+		__overlay__ {
+			status = "okay";
+			google,pf-state-rates = <0 0 0>, <1 1 1>, <2 1 2>,
+						<3 2 3>, <3 2 4>, <3 3 5>,
+						<4 3 6>, <4 4 7>, <4 4 8>,
+						<5 5 9>, <5 5 10>, <6 6 11>,
+						<7 7 13>, <7 7 13>, <7 7 13>;
+		};
+	};
+
+	fragment@4 {
+		target-path = "/bus@34800000/gpu@700000";
+		__overlay__ {
+			status = "okay";
+			init-frequency-hz = <300000000>;
+		};
+	};
+};
