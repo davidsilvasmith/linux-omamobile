@@ -180,6 +180,25 @@ static_assert(offsetof(struct pvr_laguna_fwif_cmd_cdm, wgp_checksum) == 0x58);
 #define PVR_LAGUNA_FWIF_OS_INICFG_DEFAULT	0x1fU
 #define PVR_LAGUNA_ACTIVE_PM_LATENCY_MS		1U
 #define PVR_LAGUNA_HWPERF_BVNC_FEATURE_FLAGS	0x0003c701U
+#define PVR_MALIBU_HWPERF_BVNC_FEATURE_FLAGS	0x0001c501U
+#define PVR_MALIBU_HWPERF_BVNC_BLOCKS_COUNT	13U
+
+struct pvr_laguna_hwperf_bvnc_block {
+	__le16 block_id;
+	__le16 num_counters;
+	__le16 num_blocks;
+	__le16 reserved;
+} __packed;
+static_assert(sizeof(struct pvr_laguna_hwperf_bvnc_block) == 8);
+
+struct pvr_laguna_hwperf_bvnc {
+	char bvnc_string[24];
+	__le32 feature_flags;
+	__le16 block_count;
+	__le16 reserved_1e;
+	struct pvr_laguna_hwperf_bvnc_block blocks[PVR_MALIBU_HWPERF_BVNC_BLOCKS_COUNT];
+} __packed;
+static_assert(sizeof(struct pvr_laguna_hwperf_bvnc) == 136);
 
 /* DDK 25.3 OS-FW connection states in RGXFWIF_CONNECTION_CTL. */
 #define PVR_LAGUNA_FW_CONN_OS_OFFLINE		0U
@@ -222,9 +241,11 @@ static_assert(offsetof(struct pvr_laguna_fwif_cmd_cdm, wgp_checksum) == 0x58);
 /* Laguna ARM arch-timer / GTC frequency (38.4 MHz). */
 #define PVR_LAGUNA_GTC_FREQ_HZ			38400000U
 
-/* Volcanic DXT-48-1536 SPU and RAC masks (2 SPUs, 2 RACs). */
+/* Volcanic DXT-48-1536 (Laguna: 2 SPUs, 2 RACs) and CXTP-48-1536 (Malibu: 6 pow units, 0 RACs). */
 #define PVR_LAGUNA_POW_UNITS_MASK		0x3U
 #define PVR_LAGUNA_RAC_UNITS_MASK		0x3U
+#define PVR_MALIBU_POW_UNITS_MASK		0x3fU
+#define PVR_MALIBU_RAC_UNITS_MASK		0x0U
 
 /* DDK 25.3 FW boot stage written to RGX_CR_SCRATCH14 (0x0870). */
 #define PVR_LAGUNA_FW_BOOT_INIT_DONE		13U

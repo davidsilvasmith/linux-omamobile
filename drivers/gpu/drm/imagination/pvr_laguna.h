@@ -158,6 +158,7 @@ struct pvr_laguna_data {
 	unsigned long core_freq_hz;
 	struct devfreq *devfreq;
 	struct thermal_cooling_device *cooling;
+	bool devfreq_active;
 
 	/* SoC-parameterized secure FW carveout layout & MBA glue offset. */
 	bool is_malibu;
@@ -255,6 +256,7 @@ struct pvr_laguna_data {
 extern const struct pvr_power_sequence_ops pvr_power_sequence_ops_laguna;
 
 bool pvr_laguna_use_abi_v29(const struct pvr_device *pvr_dev);
+bool pvr_laguna_is_meta_fw(const struct pvr_device *pvr_dev);
 int pvr_laguna_request_signed_firmware(struct pvr_device *pvr_dev);
 int pvr_laguna_fw_init(struct pvr_device *pvr_dev);
 void pvr_laguna_fw_fini(struct pvr_device *pvr_dev);

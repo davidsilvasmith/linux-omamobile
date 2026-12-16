@@ -18,6 +18,7 @@
 #include "pvr_rogue_fwif_client.h"
 #include "pvr_rogue_fwif_common.h"
 #include "pvr_rogue_heap_config.h"
+#include "pvr_rogue_meta.h"
 #include "pvr_vm.h"
 #include "pvr_volcanic_defs.h"
 
@@ -987,11 +988,15 @@ static int pvr_laguna_trusty_send_fw(struct pvr_device *pvr_dev)
 			laguna->fw_rodata_alloc_size;
 	}
 
+	u32 coremem_va_base = pvr_laguna_is_meta_fw(pvr_dev) ?
+			      VOLCANIC_METAFW_COREMEM_BASE :
+			      PVR_LAGUNA_RISCV_FW_HEAP_BASE;
+
 	if (laguna->fw_coremem_code_alloc_size) {
 		req.section[PVR_LAGUNA_GPU_SECURE_SEC_COREMEM_CODE].pa =
 			base + laguna->fw_coremem_code_carveout_off;
 		req.section[PVR_LAGUNA_GPU_SECURE_SEC_COREMEM_CODE].fw_va =
-			PVR_LAGUNA_RISCV_FW_HEAP_BASE +
+			coremem_va_base +
 			(u32)laguna->fw_coremem_code_carveout_off;
 		req.section[PVR_LAGUNA_GPU_SECURE_SEC_COREMEM_CODE].size =
 			laguna->fw_coremem_code_alloc_size;
@@ -1001,7 +1006,7 @@ static int pvr_laguna_trusty_send_fw(struct pvr_device *pvr_dev)
 		req.section[PVR_LAGUNA_GPU_SECURE_SEC_COREMEM_DATA].pa =
 			base + laguna->fw_coremem_data_carveout_off;
 		req.section[PVR_LAGUNA_GPU_SECURE_SEC_COREMEM_DATA].fw_va =
-			PVR_LAGUNA_RISCV_FW_HEAP_BASE +
+			coremem_va_base +
 			(u32)laguna->fw_coremem_data_carveout_off;
 		req.section[PVR_LAGUNA_GPU_SECURE_SEC_COREMEM_DATA].size =
 			laguna->fw_coremem_data_alloc_size;
@@ -1127,6 +1132,11 @@ bool pvr_laguna_use_abi_v29(const struct pvr_device *pvr_dev)
 
 	return laguna && (laguna->fw_abi_version >= PVR_LAGUNA_FWIF_ABI_29 ||
 			  (!laguna->fw_abi_version && laguna->is_malibu));
+}
+
+bool pvr_laguna_is_meta_fw(const struct pvr_device *pvr_dev)
+{
+	return pvr_dev && PVR_HAS_FEATURE(pvr_dev, meta);
 }
 
 bool pvr_laguna_fw_ready(const struct pvr_device *pvr_dev)
@@ -1462,8 +1472,13 @@ void pvr_laguna_dump_fw_state(struct pvr_device *pvr_dev, const char *reason)
 
 			if (i == faults - 1U &&
 			    IS_ALIGNED(shared_off, sizeof(u32)) &&
-			    ((fault_data & 0x7e000000ULL) ==
-			     VOLCANIC_RISCVFW_SHARED_UNCACHED_DATA0_BASE) &&
+			    ((pvr_laguna_is_meta_fw(pvr_dev) &&
+			      ((fault_data & ~0x01ffffffULL) == 0x10000000ULL ||
+			       (fault_data & ~0x01ffffffULL) == 0x70000000ULL ||
+			       (fault_data & ~0x01ffffffULL) == 0xf0000000ULL)) ||
+			     (!pvr_laguna_is_meta_fw(pvr_dev) &&
+			      (fault_data & 0x7e000000ULL) ==
+			      VOLCANIC_RISCVFW_SHARED_UNCACHED_DATA0_BASE)) &&
 			    shared_off >= PVR_LAGUNA_FW_SHARED_HEAP_OFFSET &&
 			    shared_off + 8U * sizeof(u32) <=
 			    PVR_LAGUNA_FW_SHARED_HEAP_OFFSET +
@@ -2208,6 +2223,26 @@ static u32 pvr_laguna_get_fw_addr_with_offset(struct pvr_fw_object *fw_obj,
 	return fw_addr;
 }
 
+static u32 pvr_laguna_meta_get_fw_addr_with_offset(struct pvr_fw_object *fw_obj,
+						   u32 offset)
+{
+	struct drm_device *drm_dev = gem_from_pvr_gem(fw_obj->gem)->dev;
+	struct pvr_device *pvr_dev = to_pvr_device(drm_dev);
+	struct pvr_laguna_data *laguna = pvr_dev->laguna;
+	u64 flags = fw_obj->carveout_cpu ?
+		    fw_obj->carveout_flags : fw_obj->gem->flags;
+	u32 fw_addr = ROGUE_FW_SEGMMU_DATA_BASE_ADDRESS +
+		      fw_obj->fw_addr_offset + offset;
+
+	if (flags & PVR_BO_FW_FLAGS_DEVICE_UNCACHED)
+		fw_addr |= ROGUE_FW_SEGMMU_DATA_META_UNCACHED |
+			   ROGUE_FW_SEGMMU_DATA_VIVT_SLC_UNCACHED;
+	else if (!(laguna && fw_obj == laguna->fwif_hwperf_ctl_obj))
+		fw_addr |= ROGUE_FW_SEGMMU_DATA_VIVT_SLC_UNCACHED;
+
+	return fw_addr;
+}
+
 static bool pvr_laguna_irq_pending(struct pvr_device *pvr_dev)
 {
 	if (pvr_laguna_is_wedged(pvr_dev))
@@ -2238,6 +2273,16 @@ static const struct pvr_fw_defs pvr_fw_defs_laguna = {
 	.vm_map = pvr_laguna_fw_vm_map,
 	.vm_unmap = pvr_laguna_fw_vm_unmap,
 	.get_fw_addr_with_offset = pvr_laguna_get_fw_addr_with_offset,
+	.irq_pending = pvr_laguna_irq_pending,
+	.irq_clear = pvr_laguna_irq_clear,
+	.has_fixed_data_addr = false,
+};
+
+static const struct pvr_fw_defs pvr_fw_defs_laguna_meta = {
+	.init = pvr_laguna_fw_defs_init,
+	.vm_map = pvr_laguna_fw_vm_map,
+	.vm_unmap = pvr_laguna_fw_vm_unmap,
+	.get_fw_addr_with_offset = pvr_laguna_meta_get_fw_addr_with_offset,
 	.irq_pending = pvr_laguna_irq_pending,
 	.irq_clear = pvr_laguna_irq_clear,
 	.has_fixed_data_addr = false,
@@ -2323,17 +2368,20 @@ static void pvr_laguna_runtime_cfg_init(void *cpu_ptr, void *priv)
 {
 	struct pvr_laguna_fwif_runtime_cfg *cfg = cpu_ptr;
 	struct pvr_device *pvr_dev = priv;
+	struct pvr_laguna_data *laguna = pvr_dev->laguna;
 
 	cfg->active_pm_latency_ms = PVR_LAGUNA_ACTIVE_PM_LATENCY_MS;
 	cfg->active_pm_latency_persistant = 1;
 	cfg->core_clock_speed = (u32)pvr_laguna_get_core_clk_rate(pvr_dev);
 	cfg->soc_clock_speed = PVR_LAGUNA_GTC_FREQ_HZ;
-	cfg->pow_units_state = PVR_LAGUNA_POW_UNITS_MASK;
-	cfg->rac_units_state = PVR_LAGUNA_RAC_UNITS_MASK;
+	cfg->pow_units_state = (laguna && laguna->is_malibu) ?
+			       PVR_MALIBU_POW_UNITS_MASK :
+			       PVR_LAGUNA_POW_UNITS_MASK;
+	cfg->rac_units_state = (laguna && laguna->is_malibu) ?
+			       PVR_MALIBU_RAC_UNITS_MASK :
+			       PVR_LAGUNA_RAC_UNITS_MASK;
 	cfg->hcs_deadline_ms = PVR_LAGUNA_HCS_DEFAULT_DEADLINE_MS;
 	cfg->wdg_period_us = PVR_LAGUNA_WDG_DEFAULT_PERIOD_US;
-	if (pvr_laguna_use_abi_v29(pvr_dev))
-		cfg->os_id_status = 1;
 }
 
 static void pvr_laguna_tracebuf_init(void *cpu_ptr, void *priv)
@@ -2400,19 +2448,55 @@ static void pvr_laguna_align_checks_init(void *cpu_ptr, void *priv)
 	out[1 + PVR_LAGUNA_ALIGN_CHECKS_KM_COUNT] = 0;
 }
 
+static void pvr_laguna_init_bvnc_hwperf(struct pvr_device *pvr_dev, u8 *dst)
+{
+	static const struct {
+		u16 id;
+		u16 num_blocks;
+	} malibu_blocks[PVR_MALIBU_HWPERF_BVNC_BLOCKS_COUNT] = {
+		{ 0x0000, 1 }, { 0x0001, 1 }, { 0x0002, 1 }, { 0x0003, 1 },
+		{ 0x4004, 1 }, { 0x4010, 6 }, { 0x4020, 6 }, { 0x4030, 3 },
+		{ 0x4040, 3 }, { 0x4050, 6 }, { 0x4060, 6 }, { 0x4070, 6 },
+		{ 0x4080, 3 },
+	};
+	struct pvr_laguna_data *laguna = pvr_dev->laguna;
+	char bvnc_str[24];
+
+	snprintf(bvnc_str, sizeof(bvnc_str), "%u.%u.%u.%u",
+		 pvr_dev->gpu_id.b, pvr_dev->gpu_id.v,
+		 pvr_dev->gpu_id.n, pvr_dev->gpu_id.c);
+
+	if (laguna && laguna->is_malibu) {
+		struct pvr_laguna_hwperf_bvnc bvnc = { 0 };
+
+		strscpy(bvnc.bvnc_string, bvnc_str, sizeof(bvnc.bvnc_string));
+		bvnc.feature_flags = cpu_to_le32(PVR_MALIBU_HWPERF_BVNC_FEATURE_FLAGS);
+		bvnc.block_count = cpu_to_le16(PVR_MALIBU_HWPERF_BVNC_BLOCKS_COUNT);
+		for (u32 i = 0; i < PVR_MALIBU_HWPERF_BVNC_BLOCKS_COUNT; i++) {
+			bvnc.blocks[i].block_id = cpu_to_le16(malibu_blocks[i].id);
+			bvnc.blocks[i].num_counters = cpu_to_le16(12);
+			bvnc.blocks[i].num_blocks = cpu_to_le16(malibu_blocks[i].num_blocks);
+		}
+		memcpy(dst, &bvnc, sizeof(bvnc));
+		return;
+	}
+
+	{
+		u32 hwperf_flags = PVR_LAGUNA_HWPERF_BVNC_FEATURE_FLAGS;
+
+		strscpy((char *)dst, bvnc_str, sizeof(bvnc_str));
+		memcpy(dst + sizeof(bvnc_str), &hwperf_flags, sizeof(hwperf_flags));
+	}
+}
+
 static void pvr_laguna_sysinit_init(void *cpu_ptr, void *priv)
 {
 	struct pvr_device *pvr_dev = priv;
 	struct pvr_laguna_data *laguna = pvr_dev->laguna;
-	u32 hwperf_flags = PVR_LAGUNA_HWPERF_BVNC_FEATURE_FLAGS;
-	char bvnc_str[24];
 	dma_addr_t fault_pa = 0;
 
 	WARN_ON(pvr_fw_object_get_dma_addr(laguna->fwif_fault_page_obj, 0,
 					   &fault_pa));
-	snprintf(bvnc_str, sizeof(bvnc_str), "%u.%u.%u.%u",
-		 pvr_dev->gpu_id.b, pvr_dev->gpu_id.v,
-		 pvr_dev->gpu_id.n, pvr_dev->gpu_id.c);
 
 	if (pvr_laguna_use_abi_v29(pvr_dev)) {
 		struct pvr_laguna_fwif_sysinit_v29 *sysinit_v29 = cpu_ptr;
@@ -2449,15 +2533,16 @@ static void pvr_laguna_sysinit_init(void *cpu_ptr, void *priv)
 				laguna->fw_coremem_data_carveout_off;
 		sysinit_v29->firmware_perf = FW_PERF_CONF_NONE;
 		sysinit_v29->gpio_validation_mode = ROGUE_FWIF_GPIO_VAL_OFF;
-		strscpy((char *)sysinit_v29->bvnc_km_feature_flags,
-			bvnc_str, 24);
-		memcpy(&sysinit_v29->bvnc_km_feature_flags[0x18],
-		       &hwperf_flags, sizeof(hwperf_flags));
+		pvr_laguna_init_bvnc_hwperf(pvr_dev,
+					    sysinit_v29->bvnc_km_feature_flags);
 		return;
 	}
 
 	{
 		struct pvr_laguna_fwif_sysinit *sysinit = cpu_ptr;
+		u32 coremem_va_base = pvr_laguna_is_meta_fw(pvr_dev) ?
+				      VOLCANIC_METAFW_COREMEM_BASE :
+				      VOLCANIC_RISCVFW_SHARED_CACHED_DATA0_BASE;
 
 		sysinit->fault_phys_addr = (u64)fault_pa;
 		sysinit->pds_exec_base = PVR_LAGUNA_PDS_EXEC_BASE;
@@ -2489,14 +2574,13 @@ static void pvr_laguna_sysinit_init(void *cpu_ptr, void *priv)
 				ROGUE_FW_HEAP_BASE +
 				laguna->fw_coremem_data_carveout_off;
 			sysinit->coremem_data_store.fw_addr =
-				VOLCANIC_RISCVFW_SHARED_CACHED_DATA0_BASE +
+				coremem_va_base +
 				(u32)laguna->fw_coremem_data_carveout_off;
 		}
 		sysinit->firmware_perf = FW_PERF_CONF_NONE;
 		sysinit->gpio_validation_mode = ROGUE_FWIF_GPIO_VAL_OFF;
-		strscpy((char *)sysinit->bvnc_km_feature_flags, bvnc_str, 24);
-		memcpy(&sysinit->bvnc_km_feature_flags[0x18], &hwperf_flags,
-		       sizeof(hwperf_flags));
+		pvr_laguna_init_bvnc_hwperf(pvr_dev,
+					    sysinit->bvnc_km_feature_flags);
 	}
 }
 
@@ -2682,7 +2766,9 @@ static int pvr_laguna_fwif_create_structures(struct pvr_device *pvr_dev)
 		goto err_destroy;
 
 	err = pvr_fw_object_create(pvr_dev, PVR_LAGUNA_FWIF_HWPERF_CTL_SIZE,
-				   PVR_BO_FW_FLAGS_DEVICE_UNCACHED, NULL, NULL,
+				   pvr_laguna_is_meta_fw(pvr_dev) ?
+				   0 : PVR_BO_FW_FLAGS_DEVICE_UNCACHED,
+				   NULL, NULL,
 				   &laguna->fwif_hwperf_ctl_obj);
 	if (err)
 		goto err_destroy;
@@ -2756,7 +2842,8 @@ static int pvr_laguna_fwif_create_structures(struct pvr_device *pvr_dev)
 
 	laguna->kccb_ctl = pvr_fw_object_create_and_map(pvr_dev,
 							sizeof(*laguna->kccb_ctl),
-							PVR_BO_FW_FLAGS_DEVICE_UNCACHED,
+							pvr_laguna_is_meta_fw(pvr_dev) ?
+							0 : PVR_BO_FW_FLAGS_DEVICE_UNCACHED,
 							pvr_laguna_kccb_ctl_init, NULL,
 							&laguna->kccb_ctl_obj);
 	if (IS_ERR(laguna->kccb_ctl)) {
@@ -3005,6 +3092,20 @@ int pvr_laguna_wait_pow_off(struct pvr_device *pvr_dev)
 	return -ETIMEDOUT;
 }
 
+static void pvr_laguna_devfreq_set_active(struct pvr_laguna_data *laguna,
+					  bool active)
+{
+	if (!laguna || !laguna->devfreq || laguna->devfreq_active == active)
+		return;
+
+	if (active)
+		devfreq_resume_device(laguna->devfreq);
+	else
+		devfreq_suspend_device(laguna->devfreq);
+
+	laguna->devfreq_active = active;
+}
+
 int pvr_laguna_fw_wait_boot(struct pvr_device *pvr_dev)
 {
 	struct drm_device *drm_dev = from_pvr_device(pvr_dev);
@@ -3039,6 +3140,7 @@ int pvr_laguna_fw_wait_boot(struct pvr_device *pvr_dev)
 	WRITE_ONCE(laguna->fw_kccb_ready, started);
 
 	if (started) {
+		pvr_laguna_devfreq_set_active(laguna, true);
 		drm_info(drm_dev,
 			 "Volcanic FW boot handshake succeeded (stage=%u, fw_state=%u, faults=%u, ts=%u, pfsm=%#x)\n",
 			 stage, fw_state, faults,
@@ -3083,6 +3185,7 @@ int pvr_laguna_fw_stop(struct pvr_device *pvr_dev)
 		return 0;
 
 	WRITE_ONCE(laguna->fw_kccb_ready, false);
+	pvr_laguna_devfreq_set_active(laguna, false);
 
 	err = pvr_laguna_smc_gpu_control(pvr_dev,
 					 PVR_LAGUNA_OEM_GPU_CONTROL_STOP);
@@ -3130,7 +3233,8 @@ int pvr_laguna_fw_init(struct pvr_device *pvr_dev)
 	if (!laguna)
 		return -ENODEV;
 
-	fw_dev->defs = &pvr_fw_defs_laguna;
+	fw_dev->defs = pvr_laguna_is_meta_fw(pvr_dev) ?
+		       &pvr_fw_defs_laguna_meta : &pvr_fw_defs_laguna;
 
 	err = fw_dev->defs->init(pvr_dev);
 	if (err)
@@ -3329,10 +3433,14 @@ static int pvr_laguna_devfreq_get_dev_status(struct device *dev,
 	struct platform_device *pdev = to_platform_device(dev);
 	struct drm_device *drm_dev = platform_get_drvdata(pdev);
 	struct pvr_device *pvr_dev = to_pvr_device(drm_dev);
+	struct pvr_laguna_data *laguna = pvr_dev->laguna;
+	bool booting = laguna && READ_ONCE(laguna->fw_running) &&
+		       !READ_ONCE(laguna->fw_kccb_ready);
 
 	stat->current_frequency = pvr_laguna_get_core_clk_rate(pvr_dev);
 	stat->total_time = 100U;
-	stat->busy_time = pvr_laguna_power_is_idle(pvr_dev) ? 0U : 100U;
+	stat->busy_time = (booting || !pvr_laguna_power_is_idle(pvr_dev)) ?
+			  100U : 0U;
 	return 0;
 }
 
@@ -3394,6 +3502,7 @@ static void pvr_laguna_devfreq_init(struct pvr_device *pvr_dev,
 	}
 
 	laguna->devfreq = df;
+	laguna->devfreq_active = false;
 	devfreq_suspend_device(df);
 
 	if (IS_ENABLED(CONFIG_DEVFREQ_THERMAL)) {
@@ -3639,9 +3748,6 @@ static int pvr_laguna_power_on(struct pvr_device *pvr_dev)
 	pvr_laguna_slc_program_lut(pvr_dev);
 	pvr_laguna_mba_clear_irq(laguna);
 
-	if (laguna->devfreq)
-		devfreq_resume_device(laguna->devfreq);
-
 	return 0;
 }
 
@@ -3658,8 +3764,7 @@ static int pvr_laguna_power_off(struct pvr_device *pvr_dev)
 		return -EIO;
 	}
 
-	if (laguna->devfreq)
-		devfreq_suspend_device(laguna->devfreq);
+	pvr_laguna_devfreq_set_active(laguna, false);
 
 	pvr_laguna_mba_clear_irq(laguna);
 	pvr_laguna_core_logic_power_off(laguna);
