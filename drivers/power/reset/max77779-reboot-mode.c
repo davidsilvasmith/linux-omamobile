@@ -13,6 +13,7 @@
 #include <linux/notifier.h>
 #include <linux/panic_notifier.h>
 #include <linux/property.h>
+#include <linux/reboot.h>
 #include <linux/reboot-mode.h>
 #include <linux/spmi.h>
 #include <linux/sysfs.h>
@@ -32,6 +33,7 @@ struct max77779_reboot_mode {
 	struct reboot_mode_driver reboot;
 	struct notifier_block panic_nb;
 	u32 panic_magic;
+	bool pending_normal_clear;
 };
 
 static int max77779_reboot_mode_read(struct max77779_reboot_mode *priv, u32 *val)
@@ -54,11 +56,9 @@ static int max77779_reboot_mode_read(struct max77779_reboot_mode *priv, u32 *val
 	return 0;
 }
 
-static int max77779_reboot_mode_write(struct reboot_mode_driver *reboot,
-				      unsigned int magic)
+static int max77779_reboot_mode_write_hw(struct max77779_reboot_mode *priv,
+					 unsigned int magic)
 {
-	struct max77779_reboot_mode *priv =
-		container_of(reboot, struct max77779_reboot_mode, reboot);
 	static const u8 page_zero[2] = { 0x00, 0x00 };
 	__le32 rsbm_val;
 	int ret;
@@ -66,7 +66,7 @@ static int max77779_reboot_mode_write(struct reboot_mode_driver *reboot,
 	ret = spmi_ext_register_write(priv->sdev, MAX77779_SP_PAGE_REG,
 				      page_zero, sizeof(page_zero));
 	if (ret) {
-		dev_err(reboot->dev, "failed to select scratchpad page: %d\n",
+		dev_err(priv->reboot.dev, "failed to select scratchpad page: %d\n",
 			ret);
 		return ret;
 	}
@@ -75,9 +75,36 @@ static int max77779_reboot_mode_write(struct reboot_mode_driver *reboot,
 	ret = spmi_ext_register_write(priv->sdev, MAX77779_SP_DATA_REG,
 				      (const u8 *)&rsbm_val, sizeof(rsbm_val));
 	if (ret)
-		dev_err(reboot->dev, "failed to write RSBM magic: %d\n", ret);
+		dev_err(priv->reboot.dev, "failed to write RSBM magic: %d\n", ret);
 
 	return ret;
+}
+
+static int max77779_reboot_mode_write(struct reboot_mode_driver *reboot,
+				      unsigned int magic)
+{
+	struct max77779_reboot_mode *priv =
+		container_of(reboot, struct max77779_reboot_mode, reboot);
+
+	if (prearm_bootloader && !magic) {
+		WRITE_ONCE(priv->pending_normal_clear, true);
+		return 0;
+	}
+
+	WRITE_ONCE(priv->pending_normal_clear, false);
+	return max77779_reboot_mode_write_hw(priv, magic);
+}
+
+static int max77779_reboot_mode_restart_prepare(struct sys_off_data *data)
+{
+	struct max77779_reboot_mode *priv = data->cb_data;
+
+	if (!READ_ONCE(priv->pending_normal_clear))
+		return NOTIFY_DONE;
+
+	WRITE_ONCE(priv->pending_normal_clear, false);
+	max77779_reboot_mode_write_hw(priv, 0);
+	return NOTIFY_DONE;
 }
 
 static int max77779_reboot_mode_panic(struct notifier_block *nb,
@@ -86,7 +113,8 @@ static int max77779_reboot_mode_panic(struct notifier_block *nb,
 	struct max77779_reboot_mode *priv =
 		container_of(nb, struct max77779_reboot_mode, panic_nb);
 
-	max77779_reboot_mode_write(&priv->reboot, priv->panic_magic);
+	WRITE_ONCE(priv->pending_normal_clear, false);
+	max77779_reboot_mode_write_hw(priv, priv->panic_magic);
 	return NOTIFY_DONE;
 }
 
@@ -122,8 +150,8 @@ static ssize_t rsbm_raw_store(struct device *dev, struct device_attribute *attr,
 	if (ret)
 		return ret;
 
-	ret = max77779_reboot_mode_write(&priv->reboot,
-					 val & ~MAX77779_SP_RSBM_VALID);
+	ret = max77779_reboot_mode_write_hw(priv,
+					    val & ~MAX77779_SP_RSBM_VALID);
 	return ret ? ret : count;
 }
 static DEVICE_ATTR_RW(rsbm_raw);
@@ -172,9 +200,16 @@ static int max77779_reboot_mode_probe(struct spmi_device *sdev)
 	if (ret)
 		return ret;
 
+	ret = devm_register_sys_off_handler(&sdev->dev,
+					    SYS_OFF_MODE_RESTART_PREPARE,
+					    SYS_OFF_PRIO_DEFAULT,
+					    max77779_reboot_mode_restart_prepare,
+					    priv);
+	if (ret)
+		return ret;
+
 	if (prearm_bootloader) {
-		ret = max77779_reboot_mode_write(&priv->reboot,
-						 priv->panic_magic);
+		ret = max77779_reboot_mode_write_hw(priv, priv->panic_magic);
 		if (ret)
 			dev_warn(&sdev->dev,
 				 "failed to pre-arm bootloader mode: %d\n",
