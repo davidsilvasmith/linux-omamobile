@@ -389,18 +389,6 @@ static int mbu_gpu_set_rate_hw(struct mbu_gpu_pf_state *pf, unsigned long rate)
 	       pf->pfsm + MBU_GPU_PFSM_CTRL_OFF);
 	writel(0x1U, pf->pfsm + MBU_GPU_PFSM_TRIG_OFF);
 
-	ret = readl_poll_timeout(pf->pfsm + MBU_GPU_PFSM_STATUS_OFF,
-				 status,
-				 (status & MBU_GPU_PFSM_LEVEL_MASK) == opp->level,
-				 10, MBU_GPU_PFSM_TIMEOUT_US);
-	if (ret) {
-		dev_err(pf->dev,
-			"PFSM transition to level %u timed out (status=%#x)\n",
-			opp->level, status);
-		ret = -ETIMEDOUT;
-		goto out_unlock;
-	}
-
 	ret = mbu_gpu_pfsm_wait_idle(pf, &status);
 	if (ret) {
 		dev_err(pf->dev,
@@ -409,7 +397,8 @@ static int mbu_gpu_set_rate_hw(struct mbu_gpu_pf_state *pf, unsigned long rate)
 		goto out_unlock;
 	}
 
-	if ((status & MBU_GPU_PFSM_ERR_READY_MASK) != MBU_GPU_PFSM_STATE_READY) {
+	if ((status & MBU_GPU_PFSM_ERR_READY_MASK) != MBU_GPU_PFSM_STATE_READY ||
+	    (status & MBU_GPU_PFSM_LEVEL_MASK) != opp->level) {
 		dev_err(pf->dev, "PFSM error on level %u (status=%#x)\n",
 			opp->level, status);
 		ret = -EIO;
@@ -671,7 +660,9 @@ static int mbu_gpu_pf_state_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(pf->cpm_dev),
 				     "failed to locate Malibu CPM supplier\n");
 
-	of_property_read_string(dev->of_node, "google,domain-name", &domain_name);
+	if (of_property_read_string(dev->of_node, "google,domain-name", &domain_name))
+		of_property_read_string(dev->of_node, "dvfs-helper-domain-name",
+					&domain_name);
 	ret = mbu_gpu_pf_state_query_opps(pf, domain_name);
 	if (ret)
 		return ret;
