@@ -1673,5 +1673,6 @@
 };
 
 #include "malibu-display.dtsi"
+#include "malibu-gpu.dtsi"
 #include "malibu-usb2.dtsi"
 #include "malibu-ufs.dtsi"

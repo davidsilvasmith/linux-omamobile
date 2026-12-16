@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-2-Clause
+/*
+ * Clean-room opt-in Slot-B RO PowerVR Volcanic (70.3.2448.1042) & Trusty GPU
+ * probe overlay for Pixel 10/11 Pro XL (kodiak).
+ *
+ * Compatible with BOTH c402 dtb.img (which lacks GPU base labels in __symbols__)
+ * and c406/c427 malibu-kodiak.dtb via target-path = "/" and "/reserved-memory"
+ * plus existing base anchors (&trusty, &cpm). Base malibu-kodiak.dtb keeps
+ * Trusty and GPU nodes disabled until this opt-in overlay is applied.
+ */
+/dts-v1/;
+/plugin/;
+
+&trusty {
+	status = "okay";
+};
+
+/ {
+	fragment@gpu_rmem {
+		target-path = "/reserved-memory";
+		__overlay__ {
+			#address-cells = <2>;
+			#size-cells = <2>;
+
+			gpu_fw_rmem_ovl: gpu-fw@b9f00000 {
+				reg = <0x0 0xb9f00000 0x0 0x2100000>;
+				no-map;
+			};
+		};
+	};
+
+	fragment@gpu_root {
+		target-path = "/";
+		__overlay__ {
+			#address-cells = <2>;
+			#size-cells = <2>;
+
+			gpu_smmu_ovl: iommu@34c00000 {
+				compatible = "arm,smmu-v3";
+				reg = <0x0 0x34c00000 0x0 0x20000>;
+				#iommu-cells = <1>;
+				dma-coherent;
+				power-domains = <&cpm 20>;
+				status = "okay";
+			};
+
+			gpu_core_logic_pd_ovl: power-controller@3480a004 {
+				compatible = "google,mbu-gpu-core-logic-pd";
+				reg = <0x0 0x3480a004 0x0 0x04>;
+				reg-names = "gpu_control";
+				#power-domain-cells = <0>;
+				power-domains = <&cpm 20>;
+				status = "okay";
+			};
+
+			gpu_pf_state_ovl: clock-controller@34812000 {
+				compatible = "google,mbu-gpu-pf-state";
+				reg = <0x0 0x34812000 0x0 0x0c>,
+				      <0x0 0x0eb61500 0x0 0x28>;
+				reg-names = "pfsm-ns", "fabric_vote";
+				#clock-cells = <0>;
+				power-domains = <&cpm 20>;
+				google,domain-name = "gpu";
+				status = "okay";
+			};
+
+			sswrp_gpu_ovl: bus@34800000 {
+				compatible = "simple-bus";
+				#address-cells = <1>;
+				#size-cells = <1>;
+				ranges = <0x0 0x0 0x34800000 0x800000>;
+
+				gpu0_ovl: gpu@700000 {
+					compatible = "google,mbu-gpu", "img,gpu";
+					reg = <0x700000 0x100000>,
+					      <0x640000 0x54>,
+					      <0x6a0000 0x4000>;
+					reg-names = "rgx", "mba_glue", "mba_client";
+					interrupt-parent = <&gic>;
+					interrupts = <0 0x145 4 0>;
+					clocks = <&gpu_pf_state_ovl>;
+					clock-names = "gpu_pf_state";
+					power-domains = <&cpm 20>,
+							<&gpu_core_logic_pd_ovl>;
+					iommus = <&gpu_smmu_ovl 0>, <&gpu_smmu_ovl 1>;
+					iommu-idmapped;
+					memory-region = <&gpu_fw_rmem_ovl>;
+					#cooling-cells = <2>;
+					status = "okay";
+				};
+			};
+		};
+	};
+};
