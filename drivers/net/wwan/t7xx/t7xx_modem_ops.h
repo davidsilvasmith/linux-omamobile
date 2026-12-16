@@ -80,6 +80,7 @@ struct t7xx_modem {
 	spinlock_t			exp_lock; /* Protects exception events */
 	struct mutex			gnss_lock; /* Protects CLDMA4 GNSS state */
 	bool				gnss_enabled;
+	bool				gnss_pm_active;
 };
 
 enum reset_type {

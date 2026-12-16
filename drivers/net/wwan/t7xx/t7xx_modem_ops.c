@@ -25,6 +25,7 @@
 #include <linux/irqreturn.h>
 #include <linux/kthread.h>
 #include <linux/ktime.h>
+#include <linux/pm_runtime.h>
 #include <linux/skbuff.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
@@ -1032,6 +1033,8 @@ int t7xx_md_reset(struct t7xx_pci_dev *t7xx_dev)
 int t7xx_fsm_gnss_enable_act(struct t7xx_modem *md)
 {
 	struct cldma_ctrl *gnss_ctrl;
+	struct device *dev;
+	bool rpm_held = false;
 	u32 peer_dl_sts;
 	int ret, tx_ret;
 
@@ -1043,14 +1046,22 @@ int t7xx_fsm_gnss_enable_act(struct t7xx_modem *md)
 	if (!gnss_ctrl)
 		return -ENODEV;
 
+	dev = &md->t7xx_dev->pdev->dev;
+	ret = pm_runtime_resume_and_get(dev);
+	if (ret < 0)
+		return ret;
+	rpm_held = true;
+
 	mutex_lock(&md->gnss_lock);
 	if (READ_ONCE(md->gnss_enabled)) {
 		mutex_unlock(&md->gnss_lock);
+		pm_runtime_put_autosuspend(dev);
 		return 0;
 	}
 
 	if (!t7xx_cldma_is_stage_accessible(gnss_ctrl)) {
 		mutex_unlock(&md->gnss_lock);
+		pm_runtime_put_autosuspend(dev);
 		return -ENODEV;
 	}
 
@@ -1061,7 +1072,8 @@ int t7xx_fsm_gnss_enable_act(struct t7xx_modem *md)
 	peer_dl_sts = t7xx_cldma_hw_peer_dl_status(&gnss_ctrl->hw_info);
 	if (!(peer_dl_sts & BIT(0))) {
 		mutex_unlock(&md->gnss_lock);
-		dev_info_ratelimited(&md->t7xx_dev->pdev->dev,
+		pm_runtime_put_autosuspend(dev);
+		dev_info_ratelimited(dev,
 				     "a900a_gnss_cldma4 peer RX q0 inactive (peer_dl_sts=0x%08x)\n",
 				     peer_dl_sts);
 		return -ENOTCONN;
@@ -1073,15 +1085,17 @@ int t7xx_fsm_gnss_enable_act(struct t7xx_modem *md)
 	if (ret) {
 		WRITE_ONCE(md->gnss_enabled, false);
 		mutex_unlock(&md->gnss_lock);
+		pm_runtime_put_autosuspend(dev);
 		return ret;
 	}
 
+	md->gnss_pm_active = rpm_held;
 	t7xx_cldma_start(gnss_ctrl);
 	t7xx_fsm_gnss_port_enum_act(md, true);
 	tx_ret = t7xx_port_gnss_ctrl_send(md, T7XX_GNSS_CMD_PWR_ON);
 	mutex_unlock(&md->gnss_lock);
 
-	dev_info(&md->t7xx_dev->pdev->dev,
+	dev_info(dev,
 		 "a900a_gnss_cldma4 enabled CLDMA2_M9XX (phy_id=%u int=%u gnssctrl_tx=%d)\n",
 		 gnss_ctrl->hw_info.hw_id, gnss_ctrl->hw_info.phy_interrupt_id,
 		 tx_ret);
@@ -1091,6 +1105,7 @@ int t7xx_fsm_gnss_enable_act(struct t7xx_modem *md)
 void t7xx_fsm_gnss_disable_act(struct t7xx_modem *md)
 {
 	struct cldma_ctrl *gnss_ctrl;
+	bool put_rpm;
 
 	if (!md)
 		return;
@@ -1108,7 +1123,12 @@ void t7xx_fsm_gnss_disable_act(struct t7xx_modem *md)
 		t7xx_cldma_reset(gnss_ctrl);
 	}
 	WRITE_ONCE(md->gnss_enabled, false);
+	put_rpm = md->gnss_pm_active;
+	md->gnss_pm_active = false;
 	mutex_unlock(&md->gnss_lock);
+
+	if (put_rpm && md->t7xx_dev)
+		pm_runtime_put_autosuspend(&md->t7xx_dev->pdev->dev);
 }
 
 /**

@@ -120,7 +120,12 @@ struct gnss_port_tbl_hdr {
 struct gnss_port_tbl_entry {
 	__le16 rx_ch;
 	__le16 tx_ch;
-	u8 reserved[6];
+	u8 rxq;
+	u8 txq;
+	u8 exp_rxq;
+	u8 exp_txq;
+	u8 reserved8;
+	u8 hif_type;
 	u8 flags;
 	u8 name_len;
 	char name[GNSS_TBL_ENTRY_NAME_LEN];
@@ -142,6 +147,8 @@ void t7xx_port_proxy_md_status_notify(struct port_proxy *port_prox, unsigned int
 int t7xx_port_enum_msg_handler(struct t7xx_modem *md, void *msg, size_t msg_len);
 int t7xx_port_proxy_chl_enable_disable(struct port_proxy *port_prox, unsigned int ch_id,
 				       bool en_flag);
+int t7xx_port_proxy_chl_cfg_gnss(struct port_proxy *port_prox, u16 rx_ch, u16 tx_ch,
+				 u8 rxq, u8 txq, bool en_flag);
 void t7xx_port_proxy_set_cfg(struct t7xx_modem *md, enum port_cfg_id cfg_id);
 int t7xx_port_proxy_recv_skb(struct cldma_queue *queue, struct sk_buff *skb);
 int t7xx_port_proxy_recv_skb_from_dedicated_queue(struct cldma_queue *queue, struct sk_buff *skb);

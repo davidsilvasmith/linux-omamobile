@@ -43,8 +43,6 @@ enum port_ch {
 	/* to AP */
 	PORT_CH_AP_CONTROL_RX = 0x1000,
 	PORT_CH_AP_CONTROL_TX = 0x1001,
-	PORT_CH_AP_GNSS_NMEA_RX = 0x1004,	/* GNSS NMEA on CLDMA0 q0 */
-	PORT_CH_AP_GNSS_NMEA_TX = 0x1005,
 	PORT_CH_AP_ADB_RX = 0x100a,
 	PORT_CH_AP_ADB_TX = 0x100b,
 	PORT_CH_AP_GCCI0_RX = 0x1012,
@@ -141,9 +139,17 @@ struct t7xx_port_conf {
 	struct port_ops		*ops;
 	char			*name;
 	const char		*dev_name;
+	const char		*alias_dev_name;
 	enum wwan_port_type	port_type;
 	bool			debug;
 	bool			sink_when_closed;
+	bool			defer_init;
+};
+
+struct t7xx_rfs_node {
+	struct miscdevice	miscdev;
+	struct t7xx_port	*port;
+	bool			registered;
 };
 
 struct t7xx_port {
@@ -169,6 +175,8 @@ struct t7xx_port {
 	spinlock_t			port_update_lock; /* Protects port configuration */
 	wait_queue_head_t		rx_wq;
 	int				rx_length_th;
+	u8				txq_index;
+	u8				rxq_index;
 	bool				chan_enable;
 	struct task_struct		*thread;
 	union {
@@ -179,8 +187,8 @@ struct t7xx_port {
 			struct rchan			*relaych;
 		} log;
 		struct {
-			struct miscdevice		miscdev;
-			bool				misc_registered;
+			struct t7xx_rfs_node		primary;
+			struct t7xx_rfs_node		alias;
 			struct sk_buff			*rx_reasm_head;
 			struct sk_buff			*rx_reasm_tail;
 			u32				rx_reasm_expected;

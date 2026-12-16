@@ -30,6 +30,7 @@
 #include <linux/mutex.h>
 #include <linux/netdevice.h>
 #include <linux/poll.h>
+#include <linux/pm_runtime.h>
 #include <linux/skbuff.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
@@ -52,7 +53,6 @@
 #define Q_IDX_GCCI0			6
 #define Q_IDX_AP_RFS			7
 #define Q_IDX_GNSS_CTRL			0
-#define Q_IDX_AP_GNSS_NMEA		0
 
 #define INVALID_SEQ_NUM			GENMASK(15, 0)
 
@@ -193,25 +193,49 @@ static int t7xx_rfs_copy_skb_to_user(char __user *buf, const struct sk_buff *skb
 	return 0;
 }
 
+static bool t7xx_port_needs_rpm(const struct t7xx_port_conf *port_conf)
+{
+	return port_conf->path_id == CLDMA_ID_GNSS ||
+	       port_conf->rx_ch == PORT_CH_AP_GCCI0_RX;
+}
+
 static int t7xx_port_rfs_open(struct inode *inode, struct file *file)
 {
 	struct miscdevice *mdev = file->private_data;
-	struct t7xx_port *port = container_of(mdev, struct t7xx_port, rfs.miscdev);
+	struct t7xx_rfs_node *node = container_of(mdev, struct t7xx_rfs_node, miscdev);
+	struct t7xx_port *port = READ_ONCE(node->port);
+	int ret;
 
-	if (!READ_ONCE(port->rfs.misc_registered))
+	if (!port || !READ_ONCE(node->registered))
 		return -ENODEV;
+
+	if (t7xx_port_needs_rpm(port->port_conf)) {
+		ret = pm_runtime_resume_and_get(port->dev);
+		if (ret < 0)
+			return ret;
+	}
+
+	ret = nonseekable_open(inode, file);
+	if (ret) {
+		if (t7xx_port_needs_rpm(port->port_conf))
+			pm_runtime_put_autosuspend(port->dev);
+		return ret;
+	}
 
 	file->private_data = port;
 	atomic_inc(&port->usage_cnt);
-	return nonseekable_open(inode, file);
+	return 0;
 }
 
 static int t7xx_port_rfs_release(struct inode *inode, struct file *file)
 {
 	struct t7xx_port *port = file->private_data;
 
-	if (port)
+	if (port) {
 		atomic_dec(&port->usage_cnt);
+		if (t7xx_port_needs_rpm(port->port_conf))
+			pm_runtime_put_autosuspend(port->dev);
+	}
 
 	return 0;
 }
@@ -224,11 +248,11 @@ static ssize_t t7xx_port_rfs_read(struct file *file, char __user *buf,
 	ssize_t total;
 	int ret;
 
-	if (!port || !READ_ONCE(port->rfs.misc_registered))
+	if (!port || !READ_ONCE(port->rfs.primary.registered))
 		return -ENODEV;
 
 	while (skb_queue_empty(&port->rx_skb_list)) {
-		if (!READ_ONCE(port->rfs.misc_registered))
+		if (!READ_ONCE(port->rfs.primary.registered))
 			return -ENODEV;
 
 		if (file->f_flags & O_NONBLOCK)
@@ -236,7 +260,7 @@ static ssize_t t7xx_port_rfs_read(struct file *file, char __user *buf,
 
 		ret = wait_event_interruptible(port->rx_wq,
 					       !skb_queue_empty(&port->rx_skb_list) ||
-					       !READ_ONCE(port->rfs.misc_registered));
+					       !READ_ONCE(port->rfs.primary.registered));
 		if (ret)
 			return ret;
 	}
@@ -273,7 +297,7 @@ static ssize_t t7xx_port_rfs_write(struct file *file, const char __user *buf,
 	size_t offset = 0;
 	int ret;
 
-	if (!port || !READ_ONCE(port->rfs.misc_registered))
+	if (!port || !READ_ONCE(port->rfs.primary.registered))
 		return -ENODEV;
 
 	port_conf = port->port_conf;
@@ -372,7 +396,7 @@ static __poll_t t7xx_port_rfs_poll(struct file *file, poll_table *wait)
 		return EPOLLERR;
 
 	poll_wait(file, &port->rx_wq, wait);
-	if (!READ_ONCE(port->rfs.misc_registered))
+	if (!READ_ONCE(port->rfs.primary.registered))
 		return EPOLLERR | EPOLLHUP;
 
 	if (!skb_queue_empty(&port->rx_skb_list))
@@ -392,36 +416,74 @@ static const struct file_operations t7xx_rfs_fops = {
 	.llseek = noop_llseek,
 };
 
-static int t7xx_port_rfs_init(struct t7xx_port *port)
+static int t7xx_rfs_register_node(struct t7xx_port *port,
+				  struct t7xx_rfs_node *node, char *name)
 {
-	const struct t7xx_port_conf *port_conf = port->port_conf;
 	int ret;
 
-	if (port->rfs.misc_registered)
-		return 0;
-
-	port->rx_length_th = T7XX_RFS_RX_QUEUE_MAXLEN;
-	port->rfs.miscdev.minor = MISC_DYNAMIC_MINOR;
-	port->rfs.miscdev.name = port_conf->dev_name ?
-				 kstrdup(port_conf->dev_name, GFP_KERNEL) :
-				 kasprintf(GFP_KERNEL, "t7xx_%s", port_conf->name);
-	if (!port->rfs.miscdev.name)
+	if (!name)
 		return -ENOMEM;
 
-	port->rfs.miscdev.fops = &t7xx_rfs_fops;
-	port->rfs.miscdev.mode = 0600;
-	ret = misc_register(&port->rfs.miscdev);
+	node->port = port;
+	node->miscdev.minor = MISC_DYNAMIC_MINOR;
+	node->miscdev.name = name;
+	node->miscdev.fops = &t7xx_rfs_fops;
+	node->miscdev.mode = 0600;
+	ret = misc_register(&node->miscdev);
 	if (ret) {
 		dev_err(port->dev, "Failed to register %s miscdev: %d\n",
-			port->rfs.miscdev.name, ret);
-		kfree(port->rfs.miscdev.name);
-		port->rfs.miscdev.name = NULL;
+			name, ret);
+		kfree(name);
+		node->miscdev.name = NULL;
+		node->port = NULL;
 		return ret;
 	}
 
-	WRITE_ONCE(port->rfs.misc_registered, true);
+	WRITE_ONCE(node->registered, true);
+	return 0;
+}
+
+static void t7xx_rfs_unregister_node(struct t7xx_rfs_node *node)
+{
+	if (!node->miscdev.name)
+		return;
+
+	WRITE_ONCE(node->registered, false);
+	misc_deregister(&node->miscdev);
+	kfree(node->miscdev.name);
+	node->miscdev.name = NULL;
+	node->port = NULL;
+}
+
+static int t7xx_port_rfs_init(struct t7xx_port *port)
+{
+	const struct t7xx_port_conf *port_conf = port->port_conf;
+	char *name;
+	int ret;
+
+	if (READ_ONCE(port->rfs.primary.registered))
+		return 0;
+
+	port->rx_length_th = T7XX_RFS_RX_QUEUE_MAXLEN;
+	name = port_conf->dev_name ?
+	       kstrdup(port_conf->dev_name, GFP_KERNEL) :
+	       kasprintf(GFP_KERNEL, "t7xx_%s", port_conf->name);
+	ret = t7xx_rfs_register_node(port, &port->rfs.primary, name);
+	if (ret)
+		return ret;
+
+	if (port_conf->alias_dev_name) {
+		name = kstrdup(port_conf->alias_dev_name, GFP_KERNEL);
+		if (t7xx_rfs_register_node(port, &port->rfs.alias, name))
+			dev_warn(port->dev,
+				 "GNSS alias /dev/%s unavailable; primary /dev/%s active\n",
+				 port_conf->alias_dev_name,
+				 port->rfs.primary.miscdev.name);
+	}
+
 	dev_info(port->dev, "a900a_hs_trace rfs_init dev=/dev/%s rx_ch=0x%x tx_ch=0x%x\n",
-		 port->rfs.miscdev.name, port_conf->rx_ch, port_conf->tx_ch);
+		 port->rfs.primary.miscdev.name, port_conf->rx_ch,
+		 port_conf->tx_ch);
 	return 0;
 }
 
@@ -430,12 +492,15 @@ static void t7xx_port_rfs_uninit(struct t7xx_port *port)
 	struct sk_buff *reasm;
 	unsigned long flags;
 
-	if (!port->rfs.misc_registered)
+	if (!READ_ONCE(port->rfs.primary.registered) &&
+	    !READ_ONCE(port->rfs.alias.registered))
 		return;
 
-	WRITE_ONCE(port->rfs.misc_registered, false);
+	WRITE_ONCE(port->rfs.alias.registered, false);
+	WRITE_ONCE(port->rfs.primary.registered, false);
 	wake_up_interruptible_all(&port->rx_wq);
-	misc_deregister(&port->rfs.miscdev);
+	t7xx_rfs_unregister_node(&port->rfs.alias);
+	t7xx_rfs_unregister_node(&port->rfs.primary);
 
 	spin_lock_irqsave(&port->port_update_lock, flags);
 	reasm = port->rfs.rx_reasm_head;
@@ -447,8 +512,6 @@ static void t7xx_port_rfs_uninit(struct t7xx_port *port)
 		dev_kfree_skb_any(reasm);
 
 	skb_queue_purge(&port->rx_skb_list);
-	kfree(port->rfs.miscdev.name);
-	port->rfs.miscdev.name = NULL;
 }
 
 static struct sk_buff *t7xx_port_rfs_reasm_rx(struct t7xx_port *port,
@@ -566,7 +629,7 @@ static int t7xx_port_rfs_recv_skb(struct t7xx_port *port, struct sk_buff *skb)
 	unsigned int idx = port_conf->path_id == CLDMA_ID_MD ? 0 : 1;
 	u32 word0 = 0;
 
-	if (!READ_ONCE(port->rfs.misc_registered)) {
+	if (!READ_ONCE(port->rfs.primary.registered)) {
 		dev_kfree_skb_any(skb);
 		return 0;
 	}
@@ -598,12 +661,12 @@ static int t7xx_port_rfs_recv_skb(struct t7xx_port *port, struct sk_buff *skb)
 				     port_conf->name, port_conf->rx_ch, skb->len, word0,
 				     atomic_read(&t7xx_dev->rfs_rx_cnt[idx]));
 
-	if (!READ_ONCE(port->rfs.misc_registered) ||
+	if (!READ_ONCE(port->rfs.primary.registered) ||
 	    skb_queue_len(&port->rx_skb_list) >= port->rx_length_th) {
 		dev_warn_ratelimited(port->dev,
 				     "Drop %s RFS packet len=%u (reg=%d qlen=%u)\n",
 				     port_conf->name, skb->len,
-				     READ_ONCE(port->rfs.misc_registered),
+				     READ_ONCE(port->rfs.primary.registered),
 				     skb_queue_len(&port->rx_skb_list));
 		dev_kfree_skb_any(skb);
 		return 0;
@@ -617,6 +680,13 @@ static int t7xx_port_rfs_recv_skb(struct t7xx_port *port, struct sk_buff *skb)
 static int t7xx_port_rfs_enable_chl(struct t7xx_port *port)
 {
 	unsigned long flags;
+	int ret;
+
+	if (port->port_conf->defer_init) {
+		ret = t7xx_port_rfs_init(port);
+		if (ret)
+			return ret;
+	}
 
 	spin_lock_irqsave(&port->port_update_lock, flags);
 	port->chan_enable = true;
@@ -631,6 +701,10 @@ static int t7xx_port_rfs_disable_chl(struct t7xx_port *port)
 	spin_lock_irqsave(&port->port_update_lock, flags);
 	port->chan_enable = false;
 	spin_unlock_irqrestore(&port->port_update_lock, flags);
+
+	if (port->port_conf->defer_init)
+		t7xx_port_rfs_uninit(port);
+
 	return 0;
 }
 
@@ -834,8 +908,10 @@ static const struct t7xx_port_conf t7xx_port_conf[] = {
 		.path_id = CLDMA_ID_GNSS,
 		.ops = &t7xx_rfs_port_ops,
 		.name = "gnss_mnld",
-		.dev_name = "wwanD0MNLD2MNL",
+		.dev_name = "wwanD0GC4_0",
+		.alias_dev_name = "gnss0",
 		.sink_when_closed = true,
+		.defer_init = true,
 	}, {
 		.tx_ch = PORT_CH_GNSS_LBS_TX,
 		.rx_ch = PORT_CH_GNSS_LBS_RX,
@@ -844,8 +920,9 @@ static const struct t7xx_port_conf t7xx_port_conf[] = {
 		.path_id = CLDMA_ID_GNSS,
 		.ops = &t7xx_rfs_port_ops,
 		.name = "gnss_lbs",
-		.dev_name = "wwanD0LBS2MNL",
+		.dev_name = "wwanD0GC4_1",
 		.sink_when_closed = true,
+		.defer_init = true,
 	}, {
 		.tx_ch = PORT_CH_GNSS_RAWMEA_TX,
 		.rx_ch = PORT_CH_GNSS_RAWMEA_RX,
@@ -854,8 +931,9 @@ static const struct t7xx_port_conf t7xx_port_conf[] = {
 		.path_id = CLDMA_ID_GNSS,
 		.ops = &t7xx_rfs_port_ops,
 		.name = "gnss_rawmea",
-		.dev_name = "wwanD0RAWMEA2MNL",
+		.dev_name = "wwanD0GC4_2",
 		.sink_when_closed = true,
+		.defer_init = true,
 	}, {
 		.tx_ch = PORT_CH_GNSS_MPVT_TX,
 		.rx_ch = PORT_CH_GNSS_MPVT_RX,
@@ -864,8 +942,9 @@ static const struct t7xx_port_conf t7xx_port_conf[] = {
 		.path_id = CLDMA_ID_GNSS,
 		.ops = &t7xx_rfs_port_ops,
 		.name = "gnss_mpvt",
-		.dev_name = "wwanD0MPVT2MNL",
+		.dev_name = "wwanD0GC4_3",
 		.sink_when_closed = true,
+		.defer_init = true,
 	}, {
 		.tx_ch = PORT_CH_GNSS_META_TX,
 		.rx_ch = PORT_CH_GNSS_META_RX,
@@ -874,8 +953,9 @@ static const struct t7xx_port_conf t7xx_port_conf[] = {
 		.path_id = CLDMA_ID_GNSS,
 		.ops = &t7xx_rfs_port_ops,
 		.name = "gnss_meta",
-		.dev_name = "wwanD0META2MNL",
+		.dev_name = "wwanD0GC4_4",
 		.sink_when_closed = true,
+		.defer_init = true,
 	}, {
 		.tx_ch = PORT_CH_GNSS_LOG_TX,
 		.rx_ch = PORT_CH_GNSS_LOG_RX,
@@ -884,17 +964,9 @@ static const struct t7xx_port_conf t7xx_port_conf[] = {
 		.path_id = CLDMA_ID_GNSS,
 		.ops = &t7xx_rfs_port_ops,
 		.name = "gnss_log",
-		.dev_name = "wwanD0GNSSLOG",
+		.dev_name = "wwanD0GC4_5",
 		.sink_when_closed = true,
-	}, {
-		.tx_ch = PORT_CH_AP_GNSS_NMEA_TX,
-		.rx_ch = PORT_CH_AP_GNSS_NMEA_RX,
-		.txq_index = Q_IDX_AP_GNSS_NMEA,
-		.rxq_index = Q_IDX_AP_GNSS_NMEA,
-		.path_id = CLDMA_ID_AP,
-		.ops = &wwan_sub_port_ops,
-		.name = "gnss_nmea",
-		.port_type = WWAN_PORT_NMEA,
+		.defer_init = true,
 	}
 };
 
@@ -967,7 +1039,7 @@ static int t7xx_port_get_queue_no(struct t7xx_port *port)
 	struct t7xx_fsm_ctl *ctl = port->t7xx_dev->md->fsm_ctl;
 
 	return t7xx_fsm_get_md_state(ctl) == MD_STATE_EXCEPTION ?
-		port_conf->txq_exp_index : port_conf->txq_index;
+		port_conf->txq_exp_index : port->txq_index;
 }
 
 static void t7xx_port_struct_init(struct t7xx_port *port)
@@ -1150,7 +1222,7 @@ static void t7xx_proxy_setup_ch_mapping(struct port_proxy *port_prox)
 		ch_id = FIELD_GET(PORT_CH_ID_MASK, port_conf->rx_ch);
 		list_add_tail(&port->entry, &port_prox->rx_ch_ports[ch_id]);
 		list_add_tail(&port->queue_entry,
-			      &port_prox->queue_ports[path_id][port_conf->rxq_index]);
+			      &port_prox->queue_ports[path_id][port->rxq_index]);
 	}
 }
 
@@ -1172,7 +1244,7 @@ int t7xx_port_proxy_recv_skb_from_dedicated_queue(struct cldma_queue *queue, str
 	int ret;
 
 	port = &port_prox->ports[0];
-	if (WARN_ON_ONCE(port->port_conf->rxq_index != queue->index)) {
+	if (WARN_ON_ONCE(port->rxq_index != queue->index)) {
 		dev_kfree_skb_any(skb);
 		return -EINVAL;
 	}
@@ -1361,10 +1433,13 @@ static void t7xx_proxy_init_all_ports(struct t7xx_modem *md)
 
 		port->t7xx_dev = md->t7xx_dev;
 		port->dev = &md->t7xx_dev->pdev->dev;
+		port->txq_index = port_conf->txq_index;
+		port->rxq_index = port_conf->rxq_index;
 		spin_lock_init(&port->port_update_lock);
 		port->chan_enable = false;
 
 		if (!port_conf->debug &&
+		    !port_conf->defer_init &&
 		    port_conf->ops &&
 		    port_conf->ops->init)
 			port_conf->ops->init(port);
@@ -1491,10 +1566,61 @@ int t7xx_port_proxy_chl_enable_disable(struct port_proxy *port_prox, unsigned in
 
 	if (en_flag) {
 		if (port_conf->ops->enable_chl)
-			port_conf->ops->enable_chl(port);
+			return port_conf->ops->enable_chl(port);
 	} else {
 		if (port_conf->ops->disable_chl)
+			return port_conf->ops->disable_chl(port);
+	}
+
+	return 0;
+}
+
+int t7xx_port_proxy_chl_cfg_gnss(struct port_proxy *port_prox, u16 rx_ch, u16 tx_ch,
+				 u8 rxq, u8 txq, bool en_flag)
+{
+	const struct t7xx_port_conf *port_conf;
+	struct t7xx_port *port;
+
+	if (!port_prox)
+		return -ENODEV;
+
+	port = rx_ch ? t7xx_proxy_get_port_by_ch(port_prox, rx_ch) : NULL;
+	if (!port && tx_ch)
+		port = t7xx_proxy_get_port_by_ch(port_prox, tx_ch);
+	if (!port)
+		return -EINVAL;
+
+	port_conf = port->port_conf;
+	if (port_conf->path_id != CLDMA_ID_GNSS)
+		return -EINVAL;
+
+	if (en_flag) {
+		if (rxq < CLDMA_RXQ_NUM)
+			port->rxq_index = rxq;
+		else
+			dev_warn_ratelimited(port->dev,
+					     "gnss port 0x%x invalid rxq %u, keeping %u\n",
+					     rx_ch, rxq, port->rxq_index);
+
+		if (txq < CLDMA_TXQ_NUM)
+			port->txq_index = txq;
+		else
+			dev_warn_ratelimited(port->dev,
+					     "gnss port 0x%x invalid txq %u, keeping %u\n",
+					     tx_ch, txq, port->txq_index);
+
+		list_move_tail(&port->queue_entry,
+			       &port_prox->queue_ports[port_conf->path_id][port->rxq_index]);
+		if (port_conf->ops && port_conf->ops->enable_chl)
+			return port_conf->ops->enable_chl(port);
+	} else {
+		if (port_conf->ops && port_conf->ops->disable_chl)
 			port_conf->ops->disable_chl(port);
+
+		port->rxq_index = port_conf->rxq_index;
+		port->txq_index = port_conf->txq_index;
+		list_move_tail(&port->queue_entry,
+			       &port_prox->queue_ports[port_conf->path_id][port->rxq_index]);
 	}
 
 	return 0;

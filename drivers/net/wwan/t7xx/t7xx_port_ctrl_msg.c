@@ -269,12 +269,15 @@ static int t7xx_gnss_port_tbl_handler(struct t7xx_modem *md, const u8 *payload,
 	     off += sizeof(struct gnss_port_tbl_entry)) {
 		const struct gnss_port_tbl_entry *ent =
 			(const struct gnss_port_tbl_entry *)(payload + off);
+		bool en_flag = hdr->cfg_type == GNSS_TBL_CFG_TYPE_ADD;
 		u16 rx_ch = le16_to_cpu(ent->rx_ch);
 		u16 tx_ch = le16_to_cpu(ent->tx_ch);
 		bool matched;
 
-		matched = !t7xx_port_proxy_chl_enable_disable(md->port_prox,
-							      rx_ch, true);
+		matched = !t7xx_port_proxy_chl_cfg_gnss(md->port_prox,
+							rx_ch, tx_ch,
+							ent->rxq, ent->txq,
+							en_flag);
 		if (matched)
 			ok_cnt++;
 		else
@@ -282,8 +285,10 @@ static int t7xx_gnss_port_tbl_handler(struct t7xx_modem *md, const u8 *payload,
 
 		if (pos < sizeof(ch_list) - 1)
 			pos += scnprintf(ch_list + pos, sizeof(ch_list) - pos,
-					 "%s0x%x/0x%x:%c", pos ? "," : "",
-					 rx_ch, tx_ch, matched ? 'y' : 'n');
+					 "%s0x%x/0x%x(q%u/%u):%c",
+					 pos ? "," : "",
+					 rx_ch, tx_ch, ent->rxq, ent->txq,
+					 matched ? 'y' : 'n');
 	}
 
 	dev_info(dev,
@@ -295,14 +300,11 @@ static int t7xx_gnss_port_tbl_handler(struct t7xx_modem *md, const u8 *payload,
 static int t7xx_gnss_ctrl_rx_skb(struct t7xx_port *port, struct t7xx_fsm_ctl *ctl,
 				 struct sk_buff *skb)
 {
-	struct sk_buff *ack_skb;
+	struct sk_buff *ack_skb = NULL;
 	struct ctrl_msg_header *ctrl_msg_h;
+	bool send_ack = false;
 	u32 msg_id = 0;
 	int ret = 0;
-
-	ack_skb = skb->len > 0 ? t7xx_ctrl_alloc_skb(skb->len) : NULL;
-	if (ack_skb)
-		skb_put_data(ack_skb, skb->data, skb->len);
 
 	dev_info(port->dev,
 		 "a900a_hs_trace gnss_ctrl_rx rx_ch=0x%x len=%u head=%*phN\n",
@@ -312,54 +314,54 @@ static int t7xx_gnss_ctrl_rx_skb(struct t7xx_port *port, struct t7xx_fsm_ctl *ct
 	if (skb->len >= sizeof(*ctrl_msg_h)) {
 		ctrl_msg_h = (struct ctrl_msg_header *)skb->data;
 		msg_id = le32_to_cpu(ctrl_msg_h->ctrl_msg_id);
-		if (msg_id == CTL_ID_GNSS_CTRL) {
+		if (msg_id == CTL_ID_GNSS_CTRL)
 			skb_pull(skb, sizeof(*ctrl_msg_h));
-			if (t7xx_gnss_is_tbl_msg(skb->data, skb->len)) {
-				ret = t7xx_gnss_port_tbl_handler(ctl->md,
-								 skb->data,
-								 skb->len);
-				if (ack_skb &&
-				    ack_skb->len >= sizeof(*ctrl_msg_h) +
-						    sizeof(struct gnss_port_tbl_hdr)) {
-					struct gnss_port_tbl_hdr *ack_hdr =
-						(struct gnss_port_tbl_hdr *)
-						(ack_skb->data + sizeof(*ctrl_msg_h));
-
-					ack_hdr->version = PORT_ENUM_VER_A900A_ACK;
-					if (ret)
-						ack_hdr->valid = 0;
-				}
-			} else if (t7xx_gnss_is_port_msg(skb->data, skb->len)) {
-				struct port_msg *pmsg = (struct port_msg *)skb->data;
-				u32 ver = FIELD_GET(PORT_MSG_VERSION,
-						    le32_to_cpu(pmsg->info));
-
-				ret = t7xx_port_enum_msg_handler(ctl->md,
-								 skb->data,
-								 skb->len);
-				if (!ret && ack_skb &&
-				    ver == PORT_ENUM_VER_A900A_REQ) {
-					struct port_msg *ack_pmsg =
-						(struct port_msg *)
-						(ack_skb->data + sizeof(*ctrl_msg_h));
-					u32 info = le32_to_cpu(ack_pmsg->info);
-
-					info &= ~PORT_MSG_VERSION;
-					info |= FIELD_PREP(PORT_MSG_VERSION,
-							   PORT_ENUM_VER_A900A_ACK);
-					ack_pmsg->info = cpu_to_le32(info);
-				}
-			} else if (skb->len >= sizeof(struct t7xx_gnss_ctrl_msg)) {
-				ret = t7xx_fsm_gnss_ctrl_msg_handler(ctl->md,
-								     skb->data,
-								     skb->len);
-			}
-		}
 	}
 
-	if (ack_skb) {
+	if (t7xx_gnss_is_tbl_msg(skb->data, skb->len)) {
+		ack_skb = skb->len > 0 ? t7xx_port_alloc_skb(skb->len) : NULL;
+		if (ack_skb)
+			skb_put_data(ack_skb, skb->data, skb->len);
+
+		ret = t7xx_gnss_port_tbl_handler(ctl->md, skb->data, skb->len);
+		if (ack_skb && ack_skb->len >= sizeof(struct gnss_port_tbl_hdr)) {
+			struct gnss_port_tbl_hdr *ack_hdr =
+				(struct gnss_port_tbl_hdr *)ack_skb->data;
+
+			ack_hdr->version = PORT_ENUM_VER_A900A_ACK;
+			if (ret)
+				ack_hdr->valid = 0;
+		}
+		send_ack = true;
+	} else if (t7xx_gnss_is_port_msg(skb->data, skb->len)) {
+		struct port_msg *pmsg = (struct port_msg *)skb->data;
+		u32 ver = FIELD_GET(PORT_MSG_VERSION, le32_to_cpu(pmsg->info));
+
+		ack_skb = skb->len > 0 ? t7xx_port_alloc_skb(skb->len) : NULL;
+		if (ack_skb)
+			skb_put_data(ack_skb, skb->data, skb->len);
+
+		ret = t7xx_port_enum_msg_handler(ctl->md, skb->data, skb->len);
+		if (!ret && ack_skb && ver == PORT_ENUM_VER_A900A_REQ) {
+			struct port_msg *ack_pmsg = (struct port_msg *)ack_skb->data;
+			u32 info = le32_to_cpu(ack_pmsg->info);
+
+			info &= ~PORT_MSG_VERSION;
+			info |= FIELD_PREP(PORT_MSG_VERSION,
+					   PORT_ENUM_VER_A900A_ACK);
+			ack_pmsg->info = cpu_to_le32(info);
+		}
+		send_ack = true;
+	} else if (skb->len >= sizeof(struct t7xx_gnss_ctrl_msg)) {
+		ret = t7xx_fsm_gnss_ctrl_msg_handler(ctl->md,
+						     skb->data, skb->len);
+	}
+
+	if (send_ack && ack_skb) {
 		if (t7xx_port_send_skb(port, ack_skb, 0, 0))
 			dev_kfree_skb_any(ack_skb);
+	} else if (ack_skb) {
+		dev_kfree_skb_any(ack_skb);
 	}
 
 	dev_kfree_skb_any(skb);
@@ -480,9 +482,12 @@ int t7xx_fsm_gnss_port_enum_act(struct t7xx_modem *md, bool enable)
 	ret_ctrl = t7xx_port_proxy_chl_enable_disable(md->port_prox,
 						      PORT_CH_GNSS_CTRL_RX,
 						      enable);
-	for (i = 0; i < ARRAY_SIZE(gnss_user_chs); i++)
-		t7xx_port_proxy_chl_enable_disable(md->port_prox,
-						   gnss_user_chs[i], enable);
+	if (!enable) {
+		for (i = 0; i < ARRAY_SIZE(gnss_user_chs); i++)
+			t7xx_port_proxy_chl_enable_disable(md->port_prox,
+							   gnss_user_chs[i],
+							   false);
+	}
 	return ret_ctrl;
 }
 
