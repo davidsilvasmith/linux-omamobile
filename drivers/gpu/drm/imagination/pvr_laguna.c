@@ -3485,6 +3485,7 @@ static int pvr_laguna_power_init(struct pvr_device *pvr_dev)
 				laguna->pf_state_link =
 					device_link_add(dev,
 							laguna->pf_state_dev,
+							DL_FLAG_STATELESS |
 							DL_FLAG_PM_RUNTIME);
 				err = devm_add_action_or_reset(dev,
 							       pvr_laguna_put_pf_state_dev,
