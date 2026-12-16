@@ -71,6 +71,11 @@ properties:
       Request an identity (stage-1 bypass) IOMMU domain on gpu_smmu so the
       PowerVR MMUv4 handles GPU virtual-to-physical translation directly.
 
+  init-frequency-hz:
+    maxItems: 1
+    description:
+      Optional initial GPU PFSM clock frequency in Hz programmed at power-on.
+
   memory-region:
     maxItems: 1
     description:
