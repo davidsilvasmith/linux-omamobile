@@ -11,11 +11,13 @@
 #include <linux/bitfield.h>
 #include <linux/bits.h>
 #include <linux/clk-provider.h>
+#include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/err.h>
 #include <linux/errno.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/ktime.h>
 #include <linux/limits.h>
 #include <linux/malibu-cpm.h>
 #include <linux/minmax.h>
@@ -60,11 +62,13 @@
 #define MBU_GPU_PFSM_LEVEL_MASK		GENMASK(4, 0)
 #define MBU_GPU_PFSM_STATE_MASK		GENMASK(6, 5)
 #define MBU_GPU_PFSM_STATE_READY	0x20U
+#define MBU_GPU_PFSM_BUSY_BIT		BIT(6)
 #define MBU_GPU_PFSM_ERR_READY_MASK	0x320U
-#define MBU_GPU_PFSM_TIMEOUT_US		1000U
+#define MBU_GPU_PFSM_IDLE_READS		4U
+#define MBU_GPU_PFSM_TIMEOUT_US		10000U
 
 #define MBU_GPU_FABRIC_VOTE_OFF		0x1cU
-#define MBU_GPU_FABRIC_TRIG_OFF		0x40U
+#define MBU_GPU_FABRIC_TRIG_OFF		0x24U
 #define MBU_GPU_FABRIC_ENABLE_BIT	BIT(15)
 #define MBU_GPU_FABRIC_MAX_STATES	32U
 #define MBU_GPU_FABRIC_MIN_UNSET	UINT_MAX
@@ -285,24 +289,15 @@ static u32 mbu_gpu_fabric_min_level(const struct mbu_gpu_pf_state *pf,
 static void mbu_gpu_write_fabric_vote(struct mbu_gpu_pf_state *pf, u8 level)
 {
 	const struct mbu_gpu_fabric_vote *v, *idle;
-	u32 v0, v1, v2, val, trig;
+	u32 v0, v1, v2, val;
 
 	/*
-	 * Malibu DT exposes a 0x28-byte fabric_vote window; skip IRM trigger
-	 * writes unless a full trigger-capable register window and state table
-	 * are provided.
+	 * Malibu DT exposes a 0x28-byte fabric_vote window with vote at 0x1c
+	 * and trigger at 0x24; skip writes unless window and table exist.
 	 */
 	if (!pf->fabric || pf->fabric_size < MBU_GPU_FABRIC_TRIG_OFF + 4 ||
 	    !pf->nr_fabric_states || level >= pf->nr_fabric_states)
 		return;
-
-	if (readl_poll_timeout(pf->fabric + MBU_GPU_FABRIC_TRIG_OFF,
-			       trig, trig == 0, 2, 10000)) {
-		dev_warn_ratelimited(pf->dev,
-				     "IRM fabric trigger busy (trig=%#x)\n",
-				     trig);
-		return;
-	}
 
 	idle = &pf->fabric_votes[pf->nr_fabric_states - 1];
 	if (!READ_ONCE(fabric_vote_enable)) {
@@ -327,6 +322,35 @@ static void mbu_gpu_write_fabric_vote(struct mbu_gpu_pf_state *pf, u8 level)
 	writel(0x1U, pf->fabric + MBU_GPU_FABRIC_TRIG_OFF);
 }
 
+static int mbu_gpu_pfsm_wait_idle(struct mbu_gpu_pf_state *pf, u32 *status_out)
+{
+	ktime_t deadline = ktime_add_us(ktime_get(), MBU_GPU_PFSM_TIMEOUT_US);
+	u32 last = 0;
+
+	for (;;) {
+		bool busy = false;
+
+		for (unsigned int i = 0; i < MBU_GPU_PFSM_IDLE_READS; i++) {
+			last = readl(pf->pfsm + MBU_GPU_PFSM_STATUS_OFF);
+			if (last & MBU_GPU_PFSM_BUSY_BIT) {
+				busy = true;
+				break;
+			}
+		}
+		if (!busy) {
+			if (status_out)
+				*status_out = last;
+			return 0;
+		}
+		if (ktime_after(ktime_get(), deadline)) {
+			if (status_out)
+				*status_out = last;
+			return -ETIMEDOUT;
+		}
+		udelay(1);
+	}
+}
+
 static int mbu_gpu_set_rate_hw(struct mbu_gpu_pf_state *pf, unsigned long rate)
 {
 	const struct mbu_gpu_opp *opp = mbu_gpu_find_by_rate(pf, rate);
@@ -338,7 +362,13 @@ static int mbu_gpu_set_rate_hw(struct mbu_gpu_pf_state *pf, unsigned long rate)
 
 	mutex_lock(&pf->lock);
 
-	status = readl(pf->pfsm + MBU_GPU_PFSM_STATUS_OFF);
+	ret = mbu_gpu_pfsm_wait_idle(pf, &status);
+	if (ret) {
+		dev_err(pf->dev, "PFSM busy before change (status=%#x)\n",
+			status);
+		goto out_unlock;
+	}
+
 	if ((status & MBU_GPU_PFSM_LEVEL_MASK) == opp->level) {
 		mbu_gpu_write_fabric_vote(pf, opp->level);
 		pf->saved_rate = rate;
@@ -351,6 +381,9 @@ static int mbu_gpu_set_rate_hw(struct mbu_gpu_pf_state *pf, unsigned long rate)
 		ret = -EIO;
 		goto out_unlock;
 	}
+
+	if (opp->level > (status & MBU_GPU_PFSM_LEVEL_MASK))
+		mbu_gpu_write_fabric_vote(pf, opp->level);
 
 	writel(((u32)opp->level << MBU_GPU_PFSM_LEVEL_SHIFT) | 0x1U,
 	       pf->pfsm + MBU_GPU_PFSM_CTRL_OFF);
@@ -365,6 +398,14 @@ static int mbu_gpu_set_rate_hw(struct mbu_gpu_pf_state *pf, unsigned long rate)
 			"PFSM transition to level %u timed out (status=%#x)\n",
 			opp->level, status);
 		ret = -ETIMEDOUT;
+		goto out_unlock;
+	}
+
+	ret = mbu_gpu_pfsm_wait_idle(pf, &status);
+	if (ret) {
+		dev_err(pf->dev,
+			"PFSM busy after transition to level %u (status=%#x)\n",
+			opp->level, status);
 		goto out_unlock;
 	}
 
@@ -550,10 +591,15 @@ static const struct dev_pm_ops mbu_gpu_pf_state_pm_ops = {
 static int mbu_gpu_pf_state_parse_fabric_votes(struct mbu_gpu_pf_state *pf)
 {
 	struct device_node *np = pf->dev->of_node;
+	const char *prop_name = "google,pf-state-rates";
 	u32 raw[MBU_GPU_FABRIC_MAX_STATES * 3];
 	int count, states, i, ret;
 
-	count = of_property_count_u32_elems(np, "google,pf-state-rates");
+	count = of_property_count_u32_elems(np, prop_name);
+	if (count == -EINVAL) {
+		prop_name = "pf_state_rates";
+		count = of_property_count_u32_elems(np, prop_name);
+	}
 	if (count == -EINVAL)
 		return 0;
 	if (count < 0)
@@ -565,7 +611,7 @@ static int mbu_gpu_pf_state_parse_fabric_votes(struct mbu_gpu_pf_state *pf)
 	if (states > MBU_GPU_FABRIC_MAX_STATES)
 		return -EINVAL;
 
-	ret = of_property_read_u32_array(np, "google,pf-state-rates", raw, count);
+	ret = of_property_read_u32_array(np, prop_name, raw, count);
 	if (ret)
 		return ret;
 
@@ -723,10 +769,33 @@ static void mbu_gpu_core_logic_remove_pd(void *data)
 	WARN_ON(pm_genpd_remove(data));
 }
 
+struct mbu_gpu_subdomain_link {
+	struct of_phandle_args parent;
+	struct device_node *child_np;
+};
+
+static void mbu_gpu_core_logic_del_subdomain(void *data)
+{
+	struct mbu_gpu_subdomain_link *sub = data;
+	struct of_phandle_args child = {
+		.np = sub->child_np,
+		.args_count = 0,
+	};
+
+	of_genpd_remove_subdomain(&sub->parent, &child);
+	of_node_put(sub->parent.np);
+}
+
 static int mbu_gpu_core_logic_pd_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct mbu_gpu_core_logic_pd *pd;
+	struct mbu_gpu_subdomain_link *sub;
+	struct of_phandle_args parent_args;
+	struct of_phandle_args child_args = {
+		.np = dev->of_node,
+		.args_count = 0,
+	};
 	int ret;
 
 	pd = devm_kzalloc(dev, sizeof(*pd), GFP_KERNEL);
@@ -762,8 +831,36 @@ static int mbu_gpu_core_logic_pd_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	return devm_add_action_or_reset(dev, mbu_gpu_core_logic_del_provider,
-					dev->of_node);
+	ret = devm_add_action_or_reset(dev, mbu_gpu_core_logic_del_provider,
+				       dev->of_node);
+	if (ret)
+		return ret;
+
+	ret = of_parse_phandle_with_args(dev->of_node, "power-domains",
+					 "#power-domain-cells", 0,
+					 &parent_args);
+	if (ret)
+		return dev_err_probe(dev, ret,
+				     "failed to parse parent power-domain\n");
+
+	ret = of_genpd_add_subdomain(&parent_args, &child_args);
+	if (ret) {
+		of_node_put(parent_args.np);
+		return dev_err_probe(dev, ret,
+				     "failed to attach gpu_core_logic_pd subdomain\n");
+	}
+
+	sub = devm_kzalloc(dev, sizeof(*sub), GFP_KERNEL);
+	if (!sub) {
+		of_genpd_remove_subdomain(&parent_args, &child_args);
+		of_node_put(parent_args.np);
+		return -ENOMEM;
+	}
+	sub->parent = parent_args;
+	sub->child_np = dev->of_node;
+
+	return devm_add_action_or_reset(dev, mbu_gpu_core_logic_del_subdomain,
+					sub);
 }
 
 static const struct of_device_id mbu_gpu_core_logic_pd_of_match[] = {
