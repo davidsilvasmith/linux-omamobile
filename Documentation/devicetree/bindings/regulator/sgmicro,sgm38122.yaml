@@ -20,7 +20,18 @@ properties:
   reg:
     maxItems: 1
 
+  enable-gpios:
+    maxItems: 1
+
   enable-supply: true
+
+  vio-supply: true
+
+  google,enable-pin-can-restart:
+    type: boolean
+    description:
+      Indicates that toggling the enable pin resets the PMIC register state so
+      active discharge settings must be restored before enabling outputs.
 
   regulators:
     type: object
