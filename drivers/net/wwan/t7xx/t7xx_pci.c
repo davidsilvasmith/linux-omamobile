@@ -485,7 +485,7 @@ static ssize_t a900a_gnss_ctrl_show(struct device *dev,
 		return sysfs_emit(buf, "unsupported\n");
 
 	gnss_ctrl = t7xx_dev->md->md_ctrl[CLDMA_ID_GNSS];
-	if (gnss_ctrl && t7xx_cldma_is_accessible(gnss_ctrl))
+	if (gnss_ctrl && t7xx_cldma_is_stage_accessible(gnss_ctrl))
 		peer_dl_sts = t7xx_cldma_hw_peer_dl_status(&gnss_ctrl->hw_info);
 
 	t7xx_a900a_format_cldma(t7xx_dev, CLDMA_ID_GNSS, c4, sizeof(c4));

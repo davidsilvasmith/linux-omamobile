@@ -1049,7 +1049,7 @@ int t7xx_fsm_gnss_enable_act(struct t7xx_modem *md)
 		return 0;
 	}
 
-	if (!t7xx_cldma_is_accessible(gnss_ctrl)) {
+	if (!t7xx_cldma_is_stage_accessible(gnss_ctrl)) {
 		mutex_unlock(&md->gnss_lock);
 		return -ENODEV;
 	}

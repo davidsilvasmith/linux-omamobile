@@ -147,6 +147,7 @@ void t7xx_cldma_set_raw_rx(struct cldma_ctrl *md_ctrl, unsigned int qno,
 void t7xx_cldma_poll_q0(struct cldma_ctrl *md_ctrl);
 void t7xx_cldma_diag_dump(struct cldma_ctrl *md_ctrl, u32 *l2risar0, u32 *l2rimr0,
 			  u32 *l2tisar0, u32 *l2timr0, u32 *ul_sts, u32 *dl_sts);
+bool t7xx_cldma_is_stage_accessible(struct cldma_ctrl *md_ctrl);
 bool t7xx_cldma_is_accessible(struct cldma_ctrl *md_ctrl);
 void t7xx_cldma_unmask_if_accessible(struct cldma_ctrl *md_ctrl);
 

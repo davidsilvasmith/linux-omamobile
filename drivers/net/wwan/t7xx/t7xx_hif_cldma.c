@@ -606,11 +606,12 @@ static u32 t7xx_cldma_dev_stage(struct cldma_ctrl *md_ctrl)
 			 ioread32(IREG_BASE(t7xx_dev) + T7XX_PCIE_MISC_DEV_STATUS));
 }
 
-/* On a900a, CLDMA1 (CLDMA_ID_MD) is only powered once the modem reaches the
- * Linux stage; poking its registers earlier raises PCIe AER Unsupported
- * Request. Report whether its registers may be touched.
+/* On a900a, CLDMA1 (CLDMA_ID_MD) and CLDMA4 (CLDMA_ID_GNSS) live behind
+ * stage-gated power domains; poking them before T7XX_DEV_STAGE_LINUX raises
+ * PCIe AER Unsupported Request. Report stage/PCIe readiness separately from
+ * runtime GNSS enablement so enable paths can inspect peer_dl_sts first.
  */
-static bool t7xx_cldma_hw_accessible(struct cldma_ctrl *md_ctrl)
+static bool t7xx_cldma_hw_stage_accessible(struct cldma_ctrl *md_ctrl)
 {
 	if (!md_ctrl->hw_info.is_m9xx)
 		return true;
@@ -621,12 +622,20 @@ static bool t7xx_cldma_hw_accessible(struct cldma_ctrl *md_ctrl)
 	if (!pci_device_is_present(md_ctrl->t7xx_dev->pdev))
 		return false;
 
-	if (md_ctrl->hif_id == CLDMA_ID_GNSS &&
+	return t7xx_cldma_dev_stage(md_ctrl) == T7XX_DEV_STAGE_LINUX;
+}
+
+static bool t7xx_cldma_hw_accessible(struct cldma_ctrl *md_ctrl)
+{
+	if (!t7xx_cldma_hw_stage_accessible(md_ctrl))
+		return false;
+
+	if (md_ctrl->hw_info.is_m9xx && md_ctrl->hif_id == CLDMA_ID_GNSS &&
 	    (!md_ctrl->t7xx_dev->md ||
 	     !READ_ONCE(md_ctrl->t7xx_dev->md->gnss_enabled)))
 		return false;
 
-	return t7xx_cldma_dev_stage(md_ctrl) == T7XX_DEV_STAGE_LINUX;
+	return true;
 }
 
 static void t7xx_cldma_irq_work_dispatch(struct cldma_ctrl *md_ctrl, bool ignore_mask)
@@ -724,6 +733,11 @@ void t7xx_cldma_poll_q0(struct cldma_ctrl *md_ctrl)
 	spin_lock_irqsave(&md_ctrl->irq_work_lock, flags);
 	t7xx_cldma_irq_work_dispatch(md_ctrl, true);
 	spin_unlock_irqrestore(&md_ctrl->irq_work_lock, flags);
+}
+
+bool t7xx_cldma_is_stage_accessible(struct cldma_ctrl *md_ctrl)
+{
+	return md_ctrl && t7xx_cldma_hw_stage_accessible(md_ctrl);
 }
 
 bool t7xx_cldma_is_accessible(struct cldma_ctrl *md_ctrl)
@@ -897,6 +911,7 @@ void t7xx_cldma_start(struct cldma_ctrl *md_ctrl)
 		struct t7xx_cldma_hw *hw_info = &md_ctrl->hw_info;
 		int i;
 
+		md_ctrl->irq_suppressed = false;
 		t7xx_cldma_enable_irq(md_ctrl);
 
 		for (i = 0; i < CLDMA_TXQ_NUM; i++) {
