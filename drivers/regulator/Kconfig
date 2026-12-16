@@ -1508,6 +1508,16 @@ config REGULATOR_SGM3804
 	help
 	  This driver supports SGMicro SGM3804 dual-output voltage regulator.
 
+config REGULATOR_SGM38122
+	tristate "SGMicro SGM38122 quad camera PMIC regulator"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  This driver supports the SGMicro SGM38122 quad-output camera PMIC
+	  controlled over I2C. It provides one low-voltage DVDD LDO and three
+	  analog AVDD LDOs with programmable output voltages, shared reference
+	  control, and active output discharge.
+
 config REGULATOR_SKY81452
 	tristate "Skyworks Solutions SKY81452 voltage regulator"
 	depends on MFD_SKY81452
