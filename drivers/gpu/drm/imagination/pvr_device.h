@@ -323,6 +323,16 @@ struct pvr_device {
 	bool lost;
 
 	/**
+	 * @unplug_lock: Serializes DRM unplug across pvr_device_lost() and pvr_remove().
+	 */
+	struct mutex unplug_lock;
+
+	/**
+	 * @unplugged: %true once drm_dev_unplug() has been executed for @base.
+	 */
+	bool unplugged;
+
+	/**
 	 * @reset_sem: Reset semaphore.
 	 *
 	 * GPU reset code will lock this for writing. Any code that submits commands to the firmware

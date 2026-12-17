@@ -31,6 +31,23 @@
 #define WATCHDOG_TIME_MS (500)
 
 /**
+ * pvr_drm_unplug() - Unplug the DRM device at most once
+ * @pvr_dev: Target PowerVR device.
+ */
+void
+pvr_drm_unplug(struct pvr_device *pvr_dev)
+{
+	struct drm_device *drm_dev = from_pvr_device(pvr_dev);
+
+	mutex_lock(&pvr_dev->unplug_lock);
+	if (!pvr_dev->unplugged && drm_dev->registered) {
+		pvr_dev->unplugged = true;
+		drm_dev_unplug(drm_dev);
+	}
+	mutex_unlock(&pvr_dev->unplug_lock);
+}
+
+/**
  * pvr_device_lost() - Mark GPU device as lost
  * @pvr_dev: Target PowerVR device.
  *
@@ -39,10 +56,8 @@
 void
 pvr_device_lost(struct pvr_device *pvr_dev)
 {
-	if (!pvr_dev->lost) {
-		pvr_dev->lost = true;
-		drm_dev_unplug(from_pvr_device(pvr_dev));
-	}
+	WRITE_ONCE(pvr_dev->lost, true);
+	pvr_drm_unplug(pvr_dev);
 }
 
 static int
