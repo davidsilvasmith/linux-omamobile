@@ -94,18 +94,32 @@ static int get_ctx_state_size(struct pvr_device *pvr_dev, enum drm_pvr_job_type 
 static u32 get_ctx_offset(struct pvr_device *pvr_dev, enum drm_pvr_job_type type)
 {
 	if (pvr_dev->laguna) {
+		bool v29 = pvr_laguna_use_abi_v29(pvr_dev);
+
 		switch (type) {
 		case DRM_PVR_JOB_TYPE_GEOMETRY:
-			return offsetof(struct pvr_laguna_fwif_fwrendercontext,
+			return v29 ?
+			       offsetof(struct pvr_laguna_fwif_fwrendercontext_v29,
+					geom_context) :
+			       offsetof(struct pvr_laguna_fwif_fwrendercontext,
 					geom_context);
 		case DRM_PVR_JOB_TYPE_FRAGMENT:
-			return offsetof(struct pvr_laguna_fwif_fwrendercontext,
+			return v29 ?
+			       offsetof(struct pvr_laguna_fwif_fwrendercontext_v29,
+					frag_context) :
+			       offsetof(struct pvr_laguna_fwif_fwrendercontext,
 					frag_context);
 		case DRM_PVR_JOB_TYPE_COMPUTE:
-			return offsetof(struct pvr_laguna_fwif_fwcomputecontext,
+			return v29 ?
+			       offsetof(struct pvr_laguna_fwif_fwcomputecontext_v29,
+					cdm_context) :
+			       offsetof(struct pvr_laguna_fwif_fwcomputecontext,
 					cdm_context);
 		case DRM_PVR_JOB_TYPE_TRANSFER_FRAG:
-			return offsetof(struct pvr_laguna_fwif_fwtransfercontext,
+			return v29 ?
+			       offsetof(struct pvr_laguna_fwif_fwtransfercontext_v29,
+					tdm_context) :
+			       offsetof(struct pvr_laguna_fwif_fwtransfercontext,
 					tdm_context);
 		}
 		return 0;
@@ -1399,7 +1413,7 @@ struct pvr_queue *pvr_queue_create(struct pvr_context *ctx,
 		goto err_free_queue;
 
 	err = pvr_fw_object_create(pvr_dev, ctx_state_size,
-				   pvr_dev->laguna ? 0 : PVR_BO_FW_FLAGS_DEVICE_UNCACHED,
+				   pvr_laguna_fw_bo_flags(pvr_dev),
 				   reg_state_init, queue, &queue->reg_state_obj);
 	if (err)
 		goto err_cccb_fini;

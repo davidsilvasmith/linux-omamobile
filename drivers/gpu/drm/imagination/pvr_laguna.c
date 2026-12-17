@@ -2742,6 +2742,14 @@ static u64 pvr_laguna_meta_uncached_flags(const struct pvr_device *pvr_dev)
 	return pvr_laguna_is_meta_fw(pvr_dev) ? PVR_BO_FW_FLAGS_DEVICE_UNCACHED : 0ULL;
 }
 
+u64 pvr_laguna_fw_bo_flags(const struct pvr_device *pvr_dev)
+{
+	if (pvr_dev && pvr_dev->laguna)
+		return pvr_laguna_meta_uncached_flags(pvr_dev);
+
+	return PVR_BO_FW_FLAGS_DEVICE_UNCACHED;
+}
+
 static int pvr_laguna_fwif_create_structures(struct pvr_device *pvr_dev)
 {
 	struct pvr_laguna_data *laguna = pvr_dev->laguna;

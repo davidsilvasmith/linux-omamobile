@@ -221,7 +221,7 @@ free_list_create_fw_structure(struct pvr_file *pvr_file,
 	size_t fw_size = pvr_dev->laguna ?
 			 sizeof(struct pvr_laguna_fwif_freelist) :
 			 sizeof(*free_list->fw_data);
-	u64 fw_flags = pvr_dev->laguna ? 0 : PVR_BO_FW_FLAGS_DEVICE_UNCACHED;
+	u64 fw_flags = pvr_laguna_fw_bo_flags(pvr_dev);
 
 	/*
 	 * Create and map the FW structure so we can initialise it. This is not

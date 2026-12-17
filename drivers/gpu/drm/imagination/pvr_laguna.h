@@ -263,6 +263,7 @@ extern const struct pvr_power_sequence_ops pvr_power_sequence_ops_laguna;
 
 bool pvr_laguna_use_abi_v29(const struct pvr_device *pvr_dev);
 bool pvr_laguna_is_meta_fw(const struct pvr_device *pvr_dev);
+u64 pvr_laguna_fw_bo_flags(const struct pvr_device *pvr_dev);
 int pvr_laguna_request_signed_firmware(struct pvr_device *pvr_dev);
 int pvr_laguna_fw_init(struct pvr_device *pvr_dev);
 void pvr_laguna_fw_fini(struct pvr_device *pvr_dev);
