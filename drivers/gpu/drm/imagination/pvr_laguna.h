@@ -233,10 +233,12 @@ struct pvr_laguna_data {
 	u32 *fwif_trace_data;
 	struct pvr_laguna_fwif_hwrinfobuf *fwif_hwrinfobuf;
 	struct pvr_laguna_fwif_ccb_ctl *kccb_ctl;
-	struct pvr_laguna_fwif_kccb_cmd *kccb;
+	u8 *kccb;
 	u32 *kccb_rtn;
 	struct pvr_laguna_fwif_ccb_ctl *fwccb_ctl;
-	struct pvr_laguna_fwif_fwccb_cmd *fwccb;
+	u8 *fwccb;
+	u32 kccb_cmd_size;
+	u32 fwccb_cmd_size;
 	u32 *power_sync;
 	u32 *mmucache_sync;
 	u32 mmucache_sync_seq;

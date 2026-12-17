@@ -1342,8 +1342,10 @@ void pvr_laguna_dump_fw_state(struct pvr_device *pvr_dev, const char *reason)
 	struct pvr_laguna_data *laguna = pvr_dev->laguna;
 	u32 k_woff = 0, k_roff = 0, fw_woff = 0, fw_roff = 0;
 	u32 exec = 0, irq_cnt = 0, pow_st = 0, faults = 0, hwr_flags = 0;
+	u32 fw_state = 0, os_state = 0, alive_fw = 0, alive_os = 0, os_id_st = 0;
 	u32 cr_poll_addr = 0, cr_poll_mask = 0;
 	u32 irq_os0 = 0, ev_stat = 0, scratch14 = 0, spu_en = 0;
+	u32 mts_intctx = 0, mts_bgctx = 0, dm4_en = 0, mba_itr = 0;
 	u64 mmu1 = 0, mmu2 = 0, mmu_meta = 0, clk_ctrl0 = 0;
 	bool regs_active;
 
@@ -1358,6 +1360,14 @@ void pvr_laguna_dump_fw_state(struct pvr_device *pvr_dev, const char *reason)
 		fw_woff = READ_ONCE(laguna->fwccb_ctl->write_offset);
 		fw_roff = READ_ONCE(laguna->fwccb_ctl->read_offset);
 	}
+	if (laguna->fwif_connection_ctl) {
+		fw_state = READ_ONCE(laguna->fwif_connection_ctl->connection_fw_state);
+		os_state = READ_ONCE(laguna->fwif_connection_ctl->connection_os_state);
+		alive_fw = READ_ONCE(laguna->fwif_connection_ctl->alive_fw_token);
+		alive_os = READ_ONCE(laguna->fwif_connection_ctl->alive_os_token);
+	}
+	if (laguna->fwif_runtime_cfg)
+		os_id_st = READ_ONCE(laguna->fwif_runtime_cfg->os_id_status);
 	if (laguna->fwif_osdata) {
 		exec = READ_ONCE(laguna->fwif_osdata->kccb_cmds_executed);
 		irq_cnt = READ_ONCE(laguna->fwif_osdata->interrupt_count);
@@ -1378,6 +1388,12 @@ void pvr_laguna_dump_fw_state(struct pvr_device *pvr_dev, const char *reason)
 		ev_stat = pvr_cr_read32(pvr_dev, VOLCANIC_CR_EVENT_STATUS);
 		scratch14 = pvr_cr_read32(pvr_dev, VOLCANIC_CR_SCRATCH14);
 		spu_en = pvr_cr_read32(pvr_dev, VOLCANIC_CR_SPU_ENABLE);
+		mts_intctx = pvr_cr_read32(pvr_dev, VOLCANIC_CR_MTS_INTCTX);
+		mts_bgctx = pvr_cr_read32(pvr_dev, VOLCANIC_CR_MTS_BGCTX);
+		dm4_en = pvr_cr_read32(pvr_dev, VOLCANIC_CR_MTS_DM4_INTERRUPT_ENABLE);
+		if (laguna->mba_glue &&
+		    laguna->mba_glue_size >= laguna->mba_glue_intr_off + sizeof(u32))
+			mba_itr = readl(laguna->mba_glue + laguna->mba_glue_intr_off);
 		clk_ctrl0 = pvr_cr_read64(pvr_dev, VOLCANIC_CR_CLK_CTRL0);
 		mmu1 = pvr_cr_read64(pvr_dev, VOLCANIC_CR_MMU_FAULT_STATUS1);
 		mmu2 = pvr_cr_read64(pvr_dev, VOLCANIC_CR_MMU_FAULT_STATUS2);
@@ -1385,11 +1401,14 @@ void pvr_laguna_dump_fw_state(struct pvr_device *pvr_dev, const char *reason)
 	}
 
 	drm_warn(drm_dev,
-		 "Laguna FW state [%s]: kccb=%u/%u fwccb=%u/%u exec=%u irq_cnt=%u pow=%u faults=%u hwr=%#x poll=%#x/%#x regs=%u irq=%#x ev=%#x s14=%u spu=%#x clk0=%#llx mmu=%#llx/%#llx/%#llx\n",
-		 reason, k_woff, k_roff, fw_woff, fw_roff, exec, irq_cnt,
+		 "Laguna FW state [%s]: kccb=%u/%u(sz=%u) fwccb=%u/%u(sz=%u) exec=%u irq_cnt=%u conn=%u/%u(tok=%u/%u os_id=%#x) pow=%u faults=%u hwr=%#x poll=%#x/%#x regs=%u irq=%#x ev=%#x mts=%#x/%#x dm4=%#x mba=%#x s14=%u spu=%#x clk0=%#llx mmu=%#llx/%#llx/%#llx\n",
+		 reason, k_woff, k_roff, laguna->kccb_cmd_size,
+		 fw_woff, fw_roff, laguna->fwccb_cmd_size, exec, irq_cnt,
+		 fw_state, os_state, alive_fw, alive_os, os_id_st,
 		 pow_st, faults, hwr_flags, cr_poll_addr, cr_poll_mask,
-		 regs_active ? 1U : 0U, irq_os0, ev_stat, scratch14,
-		 spu_en, clk_ctrl0, mmu1, mmu2, mmu_meta);
+		 regs_active ? 1U : 0U, irq_os0, ev_stat, mts_intctx,
+		 mts_bgctx, dm4_en, mba_itr, scratch14, spu_en,
+		 clk_ctrl0, mmu1, mmu2, mmu_meta);
 	if (regs_active) {
 		u64 cdm_cs_cr = pvr_cr_read64(pvr_dev, VOLCANIC_CR_CDM_CTRL_STREAM_BASE);
 		u32 cdm_csw = pvr_cr_read32(pvr_dev, VOLCANIC_CR_CDM_CONTEXT_STORE_STATUS);
@@ -1745,7 +1764,8 @@ void pvr_laguna_kccb_send_cmd_reserved_powered(struct pvr_device *pvr_dev,
 		goto out_unlock;
 
 	if (!laguna || READ_ONCE(laguna->fw_wedged) ||
-	    !laguna->kccb_ctl || !laguna->kccb || !laguna->kccb_rtn) {
+	    !laguna->kccb_ctl || !laguna->kccb || !laguna->kccb_rtn ||
+	    !laguna->kccb_cmd_size) {
 		pvr_dev->kccb.reserved_count--;
 		goto out_unlock;
 	}
@@ -1789,7 +1809,8 @@ void pvr_laguna_kccb_send_cmd_reserved_powered(struct pvr_device *pvr_dev,
 		   PVR_LAGUNA_KCCB_RTN_NO_RESPONSE);
 	if (kccb_slot)
 		*kccb_slot = old_woff;
-	memcpy(&laguna->kccb[old_woff], &fw_cmd, sizeof(fw_cmd));
+	memcpy(laguna->kccb + (size_t)old_woff * laguna->kccb_cmd_size,
+	       &fw_cmd, min_t(size_t, sizeof(fw_cmd), laguna->kccb_cmd_size));
 	/* Ensure command payload and return slot reset reach DRAM before woff. */
 	wmb();
 	WRITE_ONCE(ctrl->write_offset, new_woff);
@@ -1907,7 +1928,8 @@ void pvr_laguna_fwccb_process(struct pvr_device *pvr_dev)
 	struct pvr_laguna_data *laguna = pvr_dev->laguna;
 	struct pvr_laguna_fwif_ccb_ctl *ctrl;
 
-	if (!laguna || !laguna->fwccb_ctl || !laguna->fwccb)
+	if (!laguna || !laguna->fwccb_ctl || !laguna->fwccb ||
+	    !laguna->fwccb_cmd_size)
 		return;
 
 	ctrl = laguna->fwccb_ctl;
@@ -1929,7 +1951,10 @@ void pvr_laguna_fwccb_process(struct pvr_device *pvr_dev)
 			break;
 		}
 
-		cmd = laguna->fwccb[rd_offset];
+		memset(&cmd, 0, sizeof(cmd));
+		memcpy(&cmd,
+		       laguna->fwccb + (size_t)rd_offset * laguna->fwccb_cmd_size,
+		       min_t(size_t, sizeof(cmd), laguna->fwccb_cmd_size));
 
 		WRITE_ONCE(ctrl->read_offset,
 			   (rd_offset + 1U) & (PVR_LAGUNA_FWCCB_NUMCMDS - 1U));
@@ -2382,6 +2407,8 @@ static void pvr_laguna_runtime_cfg_init(void *cpu_ptr, void *priv)
 			       PVR_LAGUNA_RAC_UNITS_MASK;
 	cfg->hcs_deadline_ms = PVR_LAGUNA_HCS_DEFAULT_DEADLINE_MS;
 	cfg->wdg_period_us = PVR_LAGUNA_WDG_DEFAULT_PERIOD_US;
+	if (pvr_laguna_use_abi_v29(pvr_dev))
+		cfg->os_id_status = 1U;
 }
 
 static void pvr_laguna_tracebuf_init(void *cpu_ptr, void *priv)
@@ -2701,10 +2728,23 @@ static void pvr_laguna_fwif_destroy_structures(struct pvr_device *pvr_dev)
 	}
 }
 
+static u64 pvr_laguna_meta_uncached_flags(const struct pvr_device *pvr_dev)
+{
+	return pvr_laguna_is_meta_fw(pvr_dev) ? PVR_BO_FW_FLAGS_DEVICE_UNCACHED : 0ULL;
+}
+
 static int pvr_laguna_fwif_create_structures(struct pvr_device *pvr_dev)
 {
 	struct pvr_laguna_data *laguna = pvr_dev->laguna;
+	u64 meta_uncached = pvr_laguna_meta_uncached_flags(pvr_dev);
 	int err;
+
+	laguna->kccb_cmd_size = pvr_laguna_use_abi_v29(pvr_dev) ?
+				PVR_LAGUNA_KCCB_CMD_SIZE_V29 :
+				PVR_LAGUNA_KCCB_CMD_SIZE_V28;
+	laguna->fwccb_cmd_size = pvr_laguna_use_abi_v29(pvr_dev) ?
+				 PVR_LAGUNA_FWCCB_CMD_SIZE_V29 :
+				 PVR_LAGUNA_FWCCB_CMD_SIZE_V28;
 
 	laguna->power_sync = pvr_fw_object_create_and_map(pvr_dev, sizeof(u32),
 							  PVR_BO_FW_FLAGS_DEVICE_UNCACHED,
@@ -2753,7 +2793,7 @@ static int pvr_laguna_fwif_create_structures(struct pvr_device *pvr_dev)
 	}
 
 	err = pvr_fw_object_create(pvr_dev, PVR_LAGUNA_FWIF_GPU_UTIL_FW_SIZE,
-				   0, NULL, NULL,
+				   meta_uncached, NULL, NULL,
 				   &laguna->fwif_gpu_util_obj);
 	if (err)
 		goto err_destroy;
@@ -2842,8 +2882,7 @@ static int pvr_laguna_fwif_create_structures(struct pvr_device *pvr_dev)
 
 	laguna->kccb_ctl = pvr_fw_object_create_and_map(pvr_dev,
 							sizeof(*laguna->kccb_ctl),
-							pvr_laguna_is_meta_fw(pvr_dev) ?
-							0 : PVR_BO_FW_FLAGS_DEVICE_UNCACHED,
+							PVR_BO_FW_FLAGS_DEVICE_UNCACHED,
 							pvr_laguna_kccb_ctl_init, NULL,
 							&laguna->kccb_ctl_obj);
 	if (IS_ERR(laguna->kccb_ctl)) {
@@ -2854,8 +2893,8 @@ static int pvr_laguna_fwif_create_structures(struct pvr_device *pvr_dev)
 
 	laguna->kccb = pvr_fw_object_create_and_map(pvr_dev,
 						    PVR_LAGUNA_KCCB_NUMCMDS *
-						    sizeof(*laguna->kccb),
-						    0, NULL, NULL,
+						    laguna->kccb_cmd_size,
+						    meta_uncached, NULL, NULL,
 						    &laguna->kccb_obj);
 	if (IS_ERR(laguna->kccb)) {
 		err = PTR_ERR(laguna->kccb);
@@ -2888,7 +2927,7 @@ static int pvr_laguna_fwif_create_structures(struct pvr_device *pvr_dev)
 
 	laguna->fwccb = pvr_fw_object_create_and_map(pvr_dev,
 						     PVR_LAGUNA_FWCCB_NUMCMDS *
-						     sizeof(*laguna->fwccb),
+						     laguna->fwccb_cmd_size,
 						     PVR_BO_FW_FLAGS_DEVICE_UNCACHED,
 						     NULL, NULL, &laguna->fwccb_obj);
 	if (IS_ERR(laguna->fwccb)) {
@@ -2910,12 +2949,15 @@ static int pvr_laguna_fwif_create_structures(struct pvr_device *pvr_dev)
 		laguna->fwif_connection_ctl = NULL;
 		goto err_destroy;
 	}
+	laguna->fwif_connection_ctl->connection_os_state =
+		PVR_LAGUNA_FW_CONN_OS_READY;
 
 	laguna->fwif_osinit =
 		pvr_fw_object_create_and_map_offset(pvr_dev,
 						    PVR_LAGUNA_FW_OSINIT_OFF,
 						    sizeof(*laguna->fwif_osinit),
-						    0, pvr_laguna_osinit_init, pvr_dev,
+						    meta_uncached,
+						    pvr_laguna_osinit_init, pvr_dev,
 						    &laguna->fwif_osinit_obj);
 	if (IS_ERR(laguna->fwif_osinit)) {
 		err = PTR_ERR(laguna->fwif_osinit);
@@ -2927,7 +2969,8 @@ static int pvr_laguna_fwif_create_structures(struct pvr_device *pvr_dev)
 		pvr_fw_object_create_and_map_offset(pvr_dev,
 						    PVR_LAGUNA_FW_SYSINIT_OFF,
 						    sizeof(*laguna->fwif_sysinit),
-						    0, pvr_laguna_sysinit_init, pvr_dev,
+						    meta_uncached,
+						    pvr_laguna_sysinit_init, pvr_dev,
 						    &laguna->fwif_sysinit_obj);
 	if (IS_ERR(laguna->fwif_sysinit)) {
 		err = PTR_ERR(laguna->fwif_sysinit);
@@ -3140,10 +3183,25 @@ int pvr_laguna_fw_wait_boot(struct pvr_device *pvr_dev)
 	WRITE_ONCE(laguna->fw_kccb_ready, started);
 
 	if (started) {
+		u32 pre_irq_cnt = laguna->fwif_osdata ?
+			READ_ONCE(laguna->fwif_osdata->interrupt_count) : 0;
+		u32 pre_pow = laguna->fwif_sysdata ?
+			READ_ONCE(laguna->fwif_sysdata->pow_state) : 0;
+		u32 pre_hwr = laguna->fwif_sysdata ?
+			READ_ONCE(laguna->fwif_sysdata->hwr_state_flags) : 0;
+
+		if (laguna->fwif_connection_ctl) {
+			WRITE_ONCE(laguna->fwif_connection_ctl->connection_os_state,
+				   PVR_LAGUNA_FW_CONN_OS_ACTIVE);
+			wmb(); /* Publish OS_ACTIVE before first KCCB command. */
+		}
 		pvr_laguna_devfreq_set_active(laguna, true);
 		drm_info(drm_dev,
-			 "Volcanic FW boot handshake succeeded (stage=%u, fw_state=%u, faults=%u, ts=%u, pfsm=%#x)\n",
-			 stage, fw_state, faults,
+			 "Volcanic FW boot handshake succeeded (stage=%u, fw_state=%u, os_state=%u->%u, irq_cnt=%u, pow=%u, hwr=%#x, faults=%u, ts=%u, pfsm=%#x)\n",
+			 stage, fw_state, os_state,
+			 laguna->fwif_connection_ctl ?
+			 READ_ONCE(laguna->fwif_connection_ctl->connection_os_state) : 0,
+			 pre_irq_cnt, pre_pow, pre_hwr, faults,
 			 READ_ONCE(laguna->fwif_sysinit->firmware_started_timestamp),
 			 pfsm_sts);
 		if (!pvr_dev->irq)
@@ -3207,6 +3265,9 @@ int pvr_laguna_fw_stop(struct pvr_device *pvr_dev)
 	}
 
 	WRITE_ONCE(laguna->fw_running, false);
+	if (laguna->fwif_connection_ctl)
+		WRITE_ONCE(laguna->fwif_connection_ctl->connection_os_state,
+			   PVR_LAGUNA_FW_CONN_OS_OFFLINE);
 	if (laguna->fwif_sysinit)
 		WRITE_ONCE(laguna->fwif_sysinit->firmware_started, 0);
 	if (laguna->kccb_ctl) {
