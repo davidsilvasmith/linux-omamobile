@@ -40,6 +40,7 @@
 #include <linux/firmware.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/ioport.h>
 #include <linux/jiffies.h>
 #include <linux/ktime.h>
 #include <linux/mm.h>
@@ -485,6 +486,7 @@ again:
 	mutex_unlock(&tz->rsp_lock);
 
 	reinit_completion(&tz->reply);
+	tz->msg_sent = true;
 	ret = tipc_chan_queue_msg(tz->chan, txbuf);
 	if (ret < 0) {
 		tipc_chan_put_txbuf(tz->chan, txbuf);
@@ -1046,6 +1048,9 @@ static int pvr_laguna_fw_auth(struct pvr_device *pvr_dev)
 	if (laguna->fw_authenticated)
 		return 0;
 
+	if (!laguna->tz_carveout_res)
+		return -EBUSY;
+
 	/*
 	 * Stage and authenticate once per boot: Trusty locks the 2 MiB secure
 	 * carveout, populates the FW page tables in FW_PT_HEAP, and invokes
@@ -1055,7 +1060,11 @@ static int pvr_laguna_fw_auth(struct pvr_device *pvr_dev)
 	if (err)
 		return err;
 
-	return pvr_laguna_trusty_send_fw(pvr_dev);
+	err = pvr_laguna_trusty_send_fw(pvr_dev);
+	if (laguna->tz.msg_sent || !err)
+		laguna->tz_carveout_locked = true;
+
+	return err;
 }
 
 int pvr_laguna_fw_start(struct pvr_device *pvr_dev)
@@ -3119,7 +3128,18 @@ void pvr_laguna_fw_health_check_irq(struct pvr_device *pvr_dev)
 		 READ_ONCE(laguna->fwif_osdata->interrupt_count));
 }
 
-int pvr_laguna_wait_pow_off(struct pvr_device *pvr_dev)
+u32 pvr_laguna_pow_state(const struct pvr_device *pvr_dev)
+{
+	const struct pvr_laguna_data *laguna = pvr_dev ? pvr_dev->laguna : NULL;
+
+	if (!laguna || !laguna->fwif_sysdata)
+		return ROGUE_FWIF_POW_OFF;
+
+	return READ_ONCE(laguna->fwif_sysdata->pow_state);
+}
+
+static int pvr_laguna_wait_pow_state(struct pvr_device *pvr_dev, u32 state_a,
+				     u32 state_b, u32 timeout_us)
 {
 	struct pvr_laguna_data *laguna = pvr_dev->laguna;
 	ktime_t deadline;
@@ -3127,14 +3147,30 @@ int pvr_laguna_wait_pow_off(struct pvr_device *pvr_dev)
 	if (!laguna || !laguna->fwif_sysdata)
 		return 0;
 
-	deadline = ktime_add_us(ktime_get(), PVR_LAGUNA_FW_POW_OFF_TIMEOUT_US);
+	deadline = ktime_add_us(ktime_get(), timeout_us);
 	while (ktime_before(ktime_get(), deadline)) {
-		if (READ_ONCE(laguna->fwif_sysdata->pow_state) == ROGUE_FWIF_POW_OFF)
+		u32 cur = READ_ONCE(laguna->fwif_sysdata->pow_state);
+
+		if (cur == state_a || cur == state_b)
 			return 0;
 		usleep_range(200, 500);
 	}
 
 	return -ETIMEDOUT;
+}
+
+int pvr_laguna_wait_forced_idle(struct pvr_device *pvr_dev)
+{
+	return pvr_laguna_wait_pow_state(pvr_dev, ROGUE_FWIF_POW_FORCED_IDLE,
+					 ROGUE_FWIF_POW_IDLE,
+					 PVR_LAGUNA_FW_POW_OFF_TIMEOUT_US);
+}
+
+int pvr_laguna_wait_pow_off(struct pvr_device *pvr_dev)
+{
+	return pvr_laguna_wait_pow_state(pvr_dev, ROGUE_FWIF_POW_OFF,
+					 ROGUE_FWIF_POW_OFF,
+					 PVR_LAGUNA_FW_POW_OFF_TIMEOUT_US);
 }
 
 static void pvr_laguna_devfreq_set_active(struct pvr_laguna_data *laguna,
@@ -3596,6 +3632,54 @@ static void pvr_laguna_put_pf_state_dev(void *data)
 	}
 }
 
+static void pvr_laguna_release_tz_carveout(void *data)
+{
+	struct pvr_laguna_data *laguna = data;
+
+	if (!laguna->tz_carveout_res || laguna->tz_carveout_locked)
+		return;
+
+	release_mem_region(laguna->fw_carveout_phys,
+			   PVR_LAGUNA_SECURE_FW_MEM_SIZE);
+	laguna->tz_carveout_res = NULL;
+	kfree(laguna->tz_carveout_name);
+	laguna->tz_carveout_name = NULL;
+}
+
+/*
+ * Reserve the 2 MiB Trusty-authenticated secure FW carveout in vmlinux
+ * iomem_resource without releasing it once Trusty SEND_FIRMWARE_IMAGE runs.
+ * That lock persists for the remainder of the cold boot even after rmmod, so
+ * a 2nd insmod fails closed before memremap/memset can hit TZ_OWNER memory
+ * and trigger AC FW CLIENT ERROR 0x24600000 (DER Event 8).
+ */
+static int pvr_laguna_claim_tz_carveout(struct device *dev,
+					struct pvr_laguna_data *laguna)
+{
+	const char *name;
+	struct resource *res;
+
+	name = kstrdup("pvr-laguna-tz-fw", GFP_KERNEL);
+	if (!name)
+		return -ENOMEM;
+
+	res = request_mem_region(laguna->fw_carveout_phys,
+				 PVR_LAGUNA_SECURE_FW_MEM_SIZE, name);
+	if (!res) {
+		kfree(name);
+		dev_err(dev,
+			"Laguna secure FW carveout %pa (+%#llx) is already TZ-reserved this boot; failing closed before touching secure memory (cold reboot required to reload)\n",
+			&laguna->fw_carveout_phys,
+			PVR_LAGUNA_SECURE_FW_MEM_SIZE);
+		return -EBUSY;
+	}
+
+	laguna->tz_carveout_name = name;
+	laguna->tz_carveout_res = res;
+	return devm_add_action_or_reset(dev, pvr_laguna_release_tz_carveout,
+					laguna);
+}
+
 static int pvr_laguna_power_init(struct pvr_device *pvr_dev)
 {
 	struct drm_device *drm_dev = from_pvr_device(pvr_dev);
@@ -3615,6 +3699,13 @@ static int pvr_laguna_power_init(struct pvr_device *pvr_dev)
 		return -ENOMEM;
 
 	laguna->pvr_dev = pvr_dev;
+	err = pvr_laguna_parse_fw_carveout(dev, laguna);
+	if (err)
+		return err;
+
+	err = pvr_laguna_claim_tz_carveout(dev, laguna);
+	if (err)
+		return err;
 	laguna->is_malibu = is_malibu;
 	if (is_malibu) {
 		laguna->fw_code_heap_size = PVR_MALIBU_FW_CODE_HEAP_SIZE;
@@ -3743,10 +3834,6 @@ static int pvr_laguna_power_init(struct pvr_device *pvr_dev)
 	if (IS_ERR(laguna->dts))
 		return dev_err_probe(dev, PTR_ERR(laguna->dts),
 				     "failed to map dts registers\n");
-
-	err = pvr_laguna_parse_fw_carveout(dev, laguna);
-	if (err)
-		return err;
 
 	pvr_laguna_tz_init(&laguna->tz, dev);
 	pvr_dev->laguna = laguna;

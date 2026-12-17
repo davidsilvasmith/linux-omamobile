@@ -105,6 +105,51 @@ pvr_power_request_pwr_off(struct pvr_device *pvr_dev)
 	return pvr_power_send_command(pvr_dev, &pow_cmd);
 }
 
+static void
+pvr_power_laguna_fw_disable(struct pvr_device *pvr_dev)
+{
+	u32 pow_state = pvr_laguna_pow_state(pvr_dev);
+	int err;
+
+	if (pow_state != ROGUE_FWIF_POW_OFF &&
+	    pow_state != ROGUE_FWIF_POW_FORCED_IDLE) {
+		err = pvr_power_request_idle(pvr_dev);
+		if (err) {
+			drm_warn(from_pvr_device(pvr_dev),
+				 "Laguna FW forced-idle ack timed out (%d); proceeding\n",
+				 err);
+		} else {
+			err = pvr_laguna_wait_forced_idle(pvr_dev);
+			if (err) {
+				drm_warn(from_pvr_device(pvr_dev),
+					 "Laguna FW did not reach FORCED_IDLE (%d); proceeding\n",
+					 err);
+				pvr_laguna_dump_fw_state(pvr_dev, "forced-idle-timeout");
+			}
+		}
+		pow_state = pvr_laguna_pow_state(pvr_dev);
+	}
+
+	if (pow_state == ROGUE_FWIF_POW_OFF)
+		return;
+
+	err = pvr_power_request_pwr_off(pvr_dev);
+	if (err) {
+		drm_warn(from_pvr_device(pvr_dev),
+			 "Laguna FW pow-off ack timed out (%d); proceeding with STOP\n",
+			 err);
+		return;
+	}
+
+	err = pvr_laguna_wait_pow_off(pvr_dev);
+	if (err) {
+		drm_warn(from_pvr_device(pvr_dev),
+			 "Laguna FW did not reach POW_OFF (%d); proceeding with STOP\n",
+			 err);
+		pvr_laguna_dump_fw_state(pvr_dev, "pow-off-timeout");
+	}
+}
+
 static int
 pvr_power_fw_disable(struct pvr_device *pvr_dev, bool hard_reset, bool rpm_suspend)
 {
@@ -116,18 +161,7 @@ pvr_power_fw_disable(struct pvr_device *pvr_dev, bool hard_reset, bool rpm_suspe
 		if (pvr_dev->fw_dev.power_sync &&
 		    (!pvr_dev->laguna || pvr_laguna_kccb_ready(pvr_dev))) {
 			if (pvr_dev->laguna) {
-				err = pvr_power_request_pwr_off(pvr_dev);
-				if (err) {
-					drm_warn(from_pvr_device(pvr_dev),
-						 "Laguna FW pow-off ack timed out (%d); proceeding with STOP\n",
-						 err);
-				} else {
-					err = pvr_laguna_wait_pow_off(pvr_dev);
-					if (err)
-						drm_warn(from_pvr_device(pvr_dev),
-							 "Laguna FW did not reach POW_OFF (%d); proceeding with STOP\n",
-							 err);
-				}
+				pvr_power_laguna_fw_disable(pvr_dev);
 			} else {
 				err = pvr_power_request_idle(pvr_dev);
 				if (err)

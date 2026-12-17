@@ -132,6 +132,7 @@ struct pvr_laguna_tz {
 	size_t rsp_size;
 	int rsp_res;
 	int last_event;
+	bool msg_sent;
 };
 
 /**
@@ -173,6 +174,9 @@ struct pvr_laguna_data {
 	/* Reserved memory carveout (gpu_fw@b9f00000, no-map). */
 	phys_addr_t fw_carveout_phys;
 	size_t fw_carveout_size;
+	struct resource *tz_carveout_res;
+	const char *tz_carveout_name;
+	bool tz_carveout_locked;
 
 	/* Parsed signed firmware entry & carveout staging metadata. */
 	u32 fw_hdr_file_off;
@@ -266,6 +270,8 @@ int pvr_laguna_fw_start(struct pvr_device *pvr_dev);
 int pvr_laguna_fw_stop(struct pvr_device *pvr_dev);
 int pvr_laguna_fw_wait_boot(struct pvr_device *pvr_dev);
 void pvr_laguna_fw_health_check_irq(struct pvr_device *pvr_dev);
+u32 pvr_laguna_pow_state(const struct pvr_device *pvr_dev);
+int pvr_laguna_wait_forced_idle(struct pvr_device *pvr_dev);
 int pvr_laguna_wait_pow_off(struct pvr_device *pvr_dev);
 void pvr_laguna_slc_program_lut(struct pvr_device *pvr_dev);
 int pvr_laguna_mba_send_msg(struct pvr_device *pvr_dev, u32 client_idx, u32 msg);
