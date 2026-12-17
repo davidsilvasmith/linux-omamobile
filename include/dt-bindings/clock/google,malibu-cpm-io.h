@@ -66,5 +66,6 @@
 #define MALIBU_CPM_PD_PCIE_TOP		17
 #define MALIBU_CPM_PD_AURDSP		18
 #define MALIBU_CPM_PD_PCIE_CTRL0	19
+#define MALIBU_CPM_PD_GPU		20
 
 #endif

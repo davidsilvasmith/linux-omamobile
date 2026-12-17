@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-2-Clause
+/*
+ * Clean-room opt-in Slot-B RO GPU/Trusty prerequisite probe overlay for Pixel 11
+ * Pro XL (kodiak). Enables Trusty SMC/IRQ/Log/Virtio ("android,trusty-virtio-v1")
+ * so the resident com.android.trusty.pixel_gpu TIPC service and
+ * gpu-fw@b9f00000 carveout can be probed alongside c415 powervr.ko under
+ * Layer-4 auto-fastboot recovery and read-only UFS guards.
+ *
+ * Base malibu-kodiak.dts keeps trusty disabled and omits google,mbu-gpu /
+ * google,lga-gpu until MALIBU_CPM_PD_GPU, gpu_smmu@34c00000, and clean-room
+ * 70.3.2448.1042 / SLC LUT support are wired.
+ */
+/dts-v1/;
+/plugin/;
+
+&trusty {
+	status = "okay";
+};

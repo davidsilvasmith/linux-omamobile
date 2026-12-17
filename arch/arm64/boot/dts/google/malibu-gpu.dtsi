@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+
+#include <dt-bindings/clock/google,malibu-cpm-io.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+
+/ {
+	gpu_smmu: iommu@34c00000 {
+		compatible = "arm,smmu-v3";
+		reg = <0x0 0x34c00000 0x0 0x20000>;
+		#iommu-cells = <1>;
+		dma-coherent;
+		power-domains = <&cpm MALIBU_CPM_PD_GPU>;
+		status = "disabled";
+	};
+
+	gpu_core_logic_pd: power-controller@3480a004 {
+		compatible = "google,mbu-gpu-core-logic-pd";
+		reg = <0x0 0x3480a004 0x0 0x04>;
+		reg-names = "gpu_control";
+		#power-domain-cells = <0>;
+		power-domains = <&cpm MALIBU_CPM_PD_GPU>;
+		status = "disabled";
+	};
+
+	gpu_pf_state: clock-controller@34812000 {
+		compatible = "google,mbu-gpu-pf-state";
+		reg = <0x0 0x34812000 0x0 0x0c>,
+		      <0x0 0x0eb61500 0x0 0x28>;
+		reg-names = "pfsm-ns", "fabric_vote";
+		#clock-cells = <0>;
+		power-domains = <&cpm MALIBU_CPM_PD_GPU>;
+		google,domain-name = "gpu";
+		google,pf-state-rates = <0 0 0>, <1 1 1>, <2 1 2>, <3 2 3>, <3 2 4>,
+					<3 3 5>, <4 3 6>, <4 4 7>, <4 4 8>, <5 5 9>,
+					<5 5 10>, <6 6 11>, <7 7 13>, <7 7 13>, <7 7 13>;
+		status = "disabled";
+	};
+
+	sswrp_gpu: bus@34800000 {
+		compatible = "simple-bus";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges = <0x0 0x0 0x34800000 0x800000>;
+
+		gpu0: gpu@700000 {
+			compatible = "google,mbu-gpu", "img,gpu";
+			reg = <0x700000 0x100000>,
+			      <0x640000 0x54>,
+			      <0x6a0000 0x4000>;
+			reg-names = "rgx", "mba_glue", "mba_client";
+			interrupts = <GIC_SPI 0x145 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&gpu_pf_state>;
+			clock-names = "gpu_pf_state";
+			power-domains = <&cpm MALIBU_CPM_PD_GPU>,
+					<&gpu_core_logic_pd>;
+			iommus = <&gpu_smmu 0>, <&gpu_smmu 1>;
+			iommu-idmapped;
+			init-frequency-hz = <300000000>;
+			memory-region = <&gpu_fw_rmem>;
+			#cooling-cells = <2>;
+			status = "disabled";
+		};
+	};
+};

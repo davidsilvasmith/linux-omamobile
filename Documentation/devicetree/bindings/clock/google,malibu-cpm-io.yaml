@@ -58,7 +58,9 @@ properties:
       domain 15 is the PCIe subsystem wrapper (pcie.v), domain 16 is
       PCIe controller 1 (child of domain 17), domain 17 is the PCIe
       top/PHY domain (PcieTop.v, child of domain 15), and domain 18 is
-      the AoC/AURDSP subsystem power domain (aurdsp.v).
+      the AoC/AURDSP subsystem power domain (aurdsp.v). Domain 19 is
+      PCIe controller 0 (child of domain 17), and domain 20 is the
+      GPU subsystem power domain (gpu.v).
 
   regulators:
     type: object

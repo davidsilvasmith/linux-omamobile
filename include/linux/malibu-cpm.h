@@ -46,6 +46,7 @@ int malibu_cpm_rtc_xfer(struct device *supplier, enum malibu_cpm_rtc_op op,
 			unsigned int enabled);
 int malibu_cpm_gpio_xfer(struct device *supplier, enum malibu_cpm_gpio_op op,
 			 u16 pin, u32 arg, u32 *reply);
+int malibu_cpm_pwrblk_xfer(struct device *supplier, u32 cmd, u32 *reply);
 #else
 static inline int malibu_cpm_check_be_csr(struct device *supplier)
 {
@@ -70,6 +71,12 @@ static inline int malibu_cpm_rtc_xfer(struct device *supplier,
 static inline int malibu_cpm_gpio_xfer(struct device *supplier,
 				       enum malibu_cpm_gpio_op op, u16 pin,
 				       u32 arg, u32 *reply)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int malibu_cpm_pwrblk_xfer(struct device *supplier, u32 cmd,
+					 u32 *reply)
 {
 	return -EOPNOTSUPP;
 }
