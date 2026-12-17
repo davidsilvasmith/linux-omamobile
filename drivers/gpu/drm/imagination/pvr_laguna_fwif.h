@@ -31,10 +31,12 @@
 #define PVR_LAGUNA_KCCB_NUMCMDS			((u32)BIT(PVR_LAGUNA_KCCB_NUMCMDS_LOG2))
 #define PVR_LAGUNA_KCCB_CMD_SIZE_V28		112U
 #define PVR_LAGUNA_KCCB_CMD_SIZE_V29		104U
+#define PVR_LAGUNA_KCCB_SLOT_STRIDE		112U
 #define PVR_LAGUNA_FWCCB_NUMCMDS_LOG2		5U
 #define PVR_LAGUNA_FWCCB_NUMCMDS		((u32)BIT(PVR_LAGUNA_FWCCB_NUMCMDS_LOG2))
 #define PVR_LAGUNA_FWCCB_CMD_SIZE_V28		96U
 #define PVR_LAGUNA_FWCCB_CMD_SIZE_V29		88U
+#define PVR_LAGUNA_FWCCB_SLOT_STRIDE		112U
 
 #define PVR_LAGUNA_CMD_MAGIC_SHIFTED		0x2abc0000U
 #define PVR_LAGUNA_KCCB_CMD_KICK		(101U | PVR_LAGUNA_CMD_MAGIC_SHIFTED)
@@ -687,7 +689,7 @@ struct pvr_laguna_fwif_kccb_cmd {
 		u8 raw[104];
 	} data __aligned(8);
 } __aligned(8);
-static_assert(sizeof(struct pvr_laguna_fwif_kccb_cmd) == PVR_LAGUNA_KCCB_CMD_SIZE_V28);
+static_assert(sizeof(struct pvr_laguna_fwif_kccb_cmd) == PVR_LAGUNA_KCCB_SLOT_STRIDE);
 static_assert(offsetof(struct pvr_laguna_fwif_kccb_cmd, data) == 8);
 static_assert(offsetof(struct pvr_laguna_fwif_kccb_cmd, data) +
 	      sizeof(struct pvr_laguna_kccb_cmd_kick) <= PVR_LAGUNA_KCCB_CMD_SIZE_V29);
@@ -752,7 +754,7 @@ struct pvr_laguna_fwif_fwccb_cmd {
 		u8 raw[104];
 	} data __aligned(8);
 } __aligned(8);
-static_assert(sizeof(struct pvr_laguna_fwif_fwccb_cmd) == 112);
+static_assert(sizeof(struct pvr_laguna_fwif_fwccb_cmd) == PVR_LAGUNA_FWCCB_SLOT_STRIDE);
 static_assert(offsetof(struct pvr_laguna_fwif_fwccb_cmd, data) == 8);
 static_assert(sizeof(struct pvr_laguna_fwif_fwccb_cmd) >= PVR_LAGUNA_FWCCB_CMD_SIZE_V29);
 static_assert(offsetof(struct pvr_laguna_fwif_fwccb_cmd, data) +

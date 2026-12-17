@@ -2739,12 +2739,14 @@ static int pvr_laguna_fwif_create_structures(struct pvr_device *pvr_dev)
 	u64 meta_uncached = pvr_laguna_meta_uncached_flags(pvr_dev);
 	int err;
 
-	laguna->kccb_cmd_size = pvr_laguna_use_abi_v29(pvr_dev) ?
-				PVR_LAGUNA_KCCB_CMD_SIZE_V29 :
-				PVR_LAGUNA_KCCB_CMD_SIZE_V28;
-	laguna->fwccb_cmd_size = pvr_laguna_use_abi_v29(pvr_dev) ?
-				 PVR_LAGUNA_FWCCB_CMD_SIZE_V29 :
-				 PVR_LAGUNA_FWCCB_CMD_SIZE_V28;
+	/*
+	 * DDK 26.1 (abi=0x29) reports sizeof(RGXFWIF_KCCB_CMD)=104 and
+	 * sizeof(RGXFWIF_FWCCB_CMD)=88 in align_checks, but RGXSetupCCB,
+	 * RGXSendCommandRaw, RGXCheckFirmwareCCB, and rgxfw_kernel_ccb.c
+	 * index both KCCB and FWCCB ring slots with a 0x70 (112 B) stride.
+	 */
+	laguna->kccb_cmd_size = PVR_LAGUNA_KCCB_SLOT_STRIDE;
+	laguna->fwccb_cmd_size = PVR_LAGUNA_FWCCB_SLOT_STRIDE;
 
 	laguna->power_sync = pvr_fw_object_create_and_map(pvr_dev, sizeof(u32),
 							  PVR_BO_FW_FLAGS_DEVICE_UNCACHED,
