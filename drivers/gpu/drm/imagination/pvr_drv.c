@@ -607,30 +607,6 @@ copy_out:
 	return 0;
 }
 
-static int
-pvr_dev_query_fw_info_get(struct pvr_device *pvr_dev,
-			  struct drm_pvr_ioctl_dev_query_args *args)
-{
-	struct drm_pvr_dev_query_fw_info fw_info = {0};
-	int err;
-
-	if (!args->pointer) {
-		args->size = sizeof(struct drm_pvr_dev_query_fw_info);
-		return 0;
-	}
-
-	fw_info.major_version = pvr_dev->fw_version.major;
-	fw_info.minor_version = pvr_dev->fw_version.minor;
-
-	err = PVR_UOBJ_SET(args->pointer, args->size, fw_info);
-	if (err < 0)
-		return err;
-
-	if (args->size > sizeof(fw_info))
-		args->size = sizeof(fw_info);
-	return 0;
-}
-
 /**
  * pvr_ioctl_dev_query() - IOCTL to copy information about a device
  * @drm_dev: [IN] DRM device.
@@ -686,10 +662,6 @@ pvr_ioctl_dev_query(struct drm_device *drm_dev, void *raw_args,
 
 	case DRM_PVR_DEV_QUERY_STATIC_DATA_AREAS_GET:
 		ret = pvr_static_data_areas_get(pvr_dev, args);
-		break;
-
-	case DRM_PVR_DEV_QUERY_FW_INFO_GET:
-		ret = pvr_dev_query_fw_info_get(pvr_dev, args);
 		break;
 	}
 
