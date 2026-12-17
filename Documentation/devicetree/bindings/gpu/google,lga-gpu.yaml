@@ -9,6 +9,14 @@ title: Google Tensor G5 (Laguna) Imagination PowerVR Volcanic GPU
 maintainers:
   - saariuslystoned <159389674+saariuslystoned@users.noreply.github.com>
 
+select:
+  properties:
+    compatible:
+      contains:
+        const: google,lga-gpu
+  required:
+    - compatible
+
 properties:
   compatible:
     items:
@@ -16,8 +24,8 @@ properties:
       - const: img,img-volcanic
 
   reg:
-    minItems: 8
-    maxItems: 12
+    minItems: 16
+    maxItems: 24
 
   reg-names:
     oneOf:
