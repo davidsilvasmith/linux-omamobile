@@ -12,6 +12,7 @@
 #include <uapi/drm/pvr_drm.h>
 
 #include "pvr_device.h"
+#include "pvr_laguna_fwif.h"
 #include "pvr_rogue_fwif_shared.h"
 
 /* Forward declaration from pvr_free_list.h. */
@@ -29,6 +30,9 @@ struct pvr_hwrt_data {
 
 	/** @data: Local copy of FW-side structure. */
 	struct rogue_fwif_hwrtdata data;
+
+	/** @data_v29: Local copy of Volcanic abi=0x29 FW-side structure. */
+	struct pvr_laguna_fwif_hwrtdata_v29 data_v29;
 
 	/** @freelist_node: List node connecting this HWRT to the local freelist. */
 	struct list_head freelist_node;

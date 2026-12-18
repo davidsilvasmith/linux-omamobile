@@ -29,6 +29,9 @@ static int get_xfer_ctx_state_size(struct pvr_device *pvr_dev)
 {
 	u32 num_isp_store_registers;
 
+	if (pvr_laguna_use_abi_v29(pvr_dev))
+		return pvr_laguna_frag_ctx_state_size(pvr_dev);
+
 	if (PVR_HAS_FEATURE(pvr_dev, xe_memory_hierarchy)) {
 		num_isp_store_registers = 1;
 	} else {
@@ -47,6 +50,9 @@ static int get_frag_ctx_state_size(struct pvr_device *pvr_dev)
 {
 	u32 num_isp_store_registers;
 	int err;
+
+	if (pvr_laguna_use_abi_v29(pvr_dev))
+		return pvr_laguna_frag_ctx_state_size(pvr_dev);
 
 	if (PVR_HAS_FEATURE(pvr_dev, xe_memory_hierarchy)) {
 		err = PVR_FEATURE_VALUE(pvr_dev, num_raster_pipes, &num_isp_store_registers);
@@ -76,6 +82,8 @@ static int get_ctx_state_size(struct pvr_device *pvr_dev, enum drm_pvr_job_type 
 {
 	switch (type) {
 	case DRM_PVR_JOB_TYPE_GEOMETRY:
+		if (pvr_laguna_use_abi_v29(pvr_dev))
+			return sizeof(struct pvr_laguna_fwif_geomctx_state_v29);
 		return sizeof(struct rogue_fwif_geom_ctx_state);
 	case DRM_PVR_JOB_TYPE_FRAGMENT:
 		return get_frag_ctx_state_size(pvr_dev);
@@ -754,14 +762,21 @@ static void pvr_queue_submit_job_to_cccb(struct pvr_job *job)
 	}
 
 	if (job->type == DRM_PVR_JOB_TYPE_GEOMETRY && job->paired_job) {
-		struct rogue_fwif_cmd_geom *cmd = job->cmd;
+		u32 pr_ufo_addr;
 
 		/* Reference value for the partial render test is the current queue fence
 		 * seqno minus one.
 		 */
-		pvr_fw_object_get_fw_addr(queue->timeline_ufo.fw_obj,
-					  &cmd->partial_render_geom_frag_fence.addr);
-		cmd->partial_render_geom_frag_fence.value = job->done_fence->seqno - 1;
+		pvr_fw_object_get_fw_addr(queue->timeline_ufo.fw_obj, &pr_ufo_addr);
+		if (job->pvr_dev->laguna) {
+			pvr_laguna_set_geom_pr_fence(job, pr_ufo_addr,
+						     job->done_fence->seqno - 1);
+		} else {
+			struct rogue_fwif_cmd_geom *cmd = job->cmd;
+
+			cmd->partial_render_geom_frag_fence.addr = pr_ufo_addr;
+			cmd->partial_render_geom_frag_fence.value = job->done_fence->seqno - 1;
+		}
 	}
 
 	/* Submit job to FW */
@@ -1306,10 +1321,17 @@ static void reg_state_init(void *cpu_ptr, void *priv)
 	struct pvr_queue *queue = priv;
 
 	if (queue->type == DRM_PVR_JOB_TYPE_GEOMETRY) {
-		struct rogue_fwif_geom_ctx_state *geom_ctx_state_fw = cpu_ptr;
+		if (pvr_laguna_use_abi_v29(queue->ctx->pvr_dev)) {
+			struct pvr_laguna_fwif_geomctx_state_v29 *geom_ctx_state_fw = cpu_ptr;
 
-		geom_ctx_state_fw->geom_core[0].geom_reg_vdm_call_stack_pointer_init =
-			queue->callstack_addr;
+			geom_ctx_state_fw->vdm_call_stack_pointer_init =
+				queue->callstack_addr;
+		} else {
+			struct rogue_fwif_geom_ctx_state *geom_ctx_state_fw = cpu_ptr;
+
+			geom_ctx_state_fw->geom_core[0].geom_reg_vdm_call_stack_pointer_init =
+				queue->callstack_addr;
+		}
 	}
 }
 

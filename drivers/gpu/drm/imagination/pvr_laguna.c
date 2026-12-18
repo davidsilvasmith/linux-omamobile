@@ -7,8 +7,10 @@
 #include "pvr_ccb.h"
 #include "pvr_context.h"
 #include "pvr_device.h"
+#include "pvr_free_list.h"
 #include "pvr_fw.h"
 #include "pvr_gem.h"
+#include "pvr_hwrt.h"
 #include "pvr_job.h"
 #include "pvr_laguna.h"
 #include "pvr_power.h"
@@ -1648,6 +1650,20 @@ u32 pvr_laguna_translate_cccb_cmd_type(u32 rogue_cmd_type)
 	}
 }
 
+static void
+pvr_laguna_copy_kick_data(struct pvr_laguna_kccb_cmd_kick *dst,
+			  const struct rogue_fwif_kccb_cmd_kick_data *src)
+{
+	u32 count = min_t(u32, src->num_cleanup_ctl, ARRAY_SIZE(dst->cleanup_ctl));
+
+	dst->context_fw_addr = src->context_fw_addr;
+	dst->cwoff_update = src->client_woff_update;
+	dst->cwrap_mask_update = src->client_wrap_mask_update;
+	dst->num_cleanup_ctl = count;
+	for (u32 i = 0; i < count; i++)
+		dst->cleanup_ctl[i] = src->cleanup_ctl_fw_addr[i];
+}
+
 static int pvr_laguna_translate_kccb_cmd(const struct rogue_fwif_kccb_cmd *in,
 					 struct pvr_laguna_fwif_kccb_cmd *out)
 {
@@ -1655,19 +1671,47 @@ static int pvr_laguna_translate_kccb_cmd(const struct rogue_fwif_kccb_cmd *in,
 	out->kccb_flags = in->kccb_flags;
 
 	switch (in->cmd_type) {
-	case ROGUE_FWIF_KCCB_CMD_KICK: {
-		const struct rogue_fwif_kccb_cmd_kick_data *src =
-			&in->cmd_data.cmd_kick_data;
-		u32 count = min_t(u32, src->num_cleanup_ctl,
-				  ARRAY_SIZE(out->data.kick.cleanup_ctl));
-
+	case ROGUE_FWIF_KCCB_CMD_KICK:
 		out->cmd_type = PVR_LAGUNA_KCCB_CMD_KICK;
-		out->data.kick.context_fw_addr = src->context_fw_addr;
-		out->data.kick.cwoff_update = src->client_woff_update;
-		out->data.kick.cwrap_mask_update = src->client_wrap_mask_update;
-		out->data.kick.num_cleanup_ctl = count;
+		pvr_laguna_copy_kick_data(&out->data.kick,
+					  &in->cmd_data.cmd_kick_data);
+		return 0;
+
+	case ROGUE_FWIF_KCCB_CMD_COMBINED_GEOM_FRAG_KICK: {
+		const struct rogue_fwif_kccb_cmd_combined_geom_frag_kick_data *src =
+			&in->cmd_data.combined_geom_frag_cmd_kick_data;
+
+		out->cmd_type = PVR_LAGUNA_KCCB_CMD_COMBINED_TA_3D_KICK;
+		pvr_laguna_copy_kick_data(&out->data.combined_kick.geom,
+					  &src->geom_cmd_kick_data);
+		pvr_laguna_copy_kick_data(&out->data.combined_kick.frag,
+					  &src->frag_cmd_kick_data);
+		return 0;
+	}
+
+	case ROGUE_FWIF_KCCB_CMD_FREELIST_GROW_UPDATE: {
+		const struct rogue_fwif_freelist_gs_data *src =
+			&in->cmd_data.free_list_gs_data;
+
+		out->cmd_type = PVR_LAGUNA_KCCB_CMD_FREELIST_GROW_UPDATE;
+		out->data.freelist_gs.freelist_fw_addr = src->freelist_fw_addr;
+		out->data.freelist_gs.delta_pages = src->delta_pages;
+		out->data.freelist_gs.new_pages = src->new_pages;
+		out->data.freelist_gs.ready_pages = src->ready_pages;
+		return 0;
+	}
+
+	case ROGUE_FWIF_KCCB_CMD_FREELISTS_RECONSTRUCTION_UPDATE: {
+		const struct rogue_fwif_freelists_reconstruction_data *src =
+			&in->cmd_data.free_lists_reconstruction_data;
+		u32 count = min_t(u32, src->freelist_count,
+				  ARRAY_SIZE(out->data.fl_reconstruct.freelist_ids));
+
+		out->cmd_type = PVR_LAGUNA_KCCB_CMD_FREELISTS_RECONSTRUCTION_UPDATE;
+		out->data.fl_reconstruct.freelist_count = count;
 		for (u32 i = 0; i < count; i++)
-			out->data.kick.cleanup_ctl[i] = src->cleanup_ctl_fw_addr[i];
+			out->data.fl_reconstruct.freelist_ids[i] =
+				src->freelist_ids[i];
 		return 0;
 	}
 
@@ -1982,16 +2026,37 @@ void pvr_laguna_fwccb_process(struct pvr_device *pvr_dev)
 				"Laguna FWCCB ZSBUFFER_UNBACKING (id=%u)\n",
 				cmd.data.zsbuf.zs_buffer_id);
 			break;
-		case PVR_LAGUNA_FWCCB_CMD_FREELIST_GROW:
+		case PVR_LAGUNA_FWCCB_CMD_FREELIST_GROW: {
+			struct rogue_fwif_fwccb_cmd_freelist_gs_data req = {
+				.freelist_id = (u32)cmd.data.fl_grow.freelist_id,
+			};
+
 			drm_dbg(from_pvr_device(pvr_dev),
 				"Laguna FWCCB FREELIST_GROW (id=%u)\n",
-				cmd.data.fl_grow.freelist_id);
+				req.freelist_id);
+			pvr_free_list_process_grow_req(pvr_dev, &req);
 			break;
-		case PVR_LAGUNA_FWCCB_CMD_FREELISTS_RECONSTRUCT:
+		}
+		case PVR_LAGUNA_FWCCB_CMD_FREELISTS_RECONSTRUCT: {
+			struct rogue_fwif_fwccb_cmd_freelists_reconstruction_data req = { 0 };
+			u32 count = min_t(u32,
+					  cmd.data.fl_reconstruct.freelist_count,
+					  min_t(u32,
+						ARRAY_SIZE(cmd.data.fl_reconstruct.freelist_ids),
+						ARRAY_SIZE(req.freelist_ids)));
+
+			req.freelist_count = count;
+			for (u32 i = 0; i < count; i++)
+				req.freelist_ids[i] =
+					(u32)(cmd.data.fl_reconstruct.freelist_ids[i] &
+					      GENMASK_ULL(31, 0));
+
 			drm_warn(from_pvr_device(pvr_dev),
 				 "Laguna FWCCB FREELISTS_RECONSTRUCT (count=%u)\n",
-				 cmd.data.fl_reconstruct.freelist_count);
+				 req.freelist_count);
+			pvr_free_list_process_reconstruct_req(pvr_dev, &req);
 			break;
+		}
 		case PVR_LAGUNA_FWCCB_CMD_CONTEXT_RESET:
 			pvr_laguna_handle_context_reset(pvr_dev,
 							&cmd.data.ctx_reset);
@@ -2043,7 +2108,7 @@ static u32 pvr_laguna_dm_from_job_type(enum drm_pvr_job_type type)
 	case DRM_PVR_JOB_TYPE_COMPUTE:
 		return PVR_LAGUNA_DM_CDM;
 	case DRM_PVR_JOB_TYPE_TRANSFER_FRAG:
-		return PVR_LAGUNA_DM_TDM;
+		return PVR_LAGUNA_DM_3D;
 	}
 
 	return PVR_LAGUNA_DM_GP;
@@ -2136,6 +2201,253 @@ void pvr_laguna_copy_cdm_cswitch_regs(const struct pvr_device *pvr_dev,
 	dst->cdm_resume_pds0 = src->cdmreg_cdm_resume_pds0;
 	dst->cdm_context_pds0_b = src->cdmreg_cdm_context_pds0_b;
 	dst->cdm_resume_pds0_b = src->cdmreg_cdm_resume_pds0_b;
+}
+
+void pvr_laguna_copy_geom_cswitch_regs(const struct pvr_device *pvr_dev,
+				       void *fw_ctx_map,
+				       const struct rogue_fwif_geom_registers_caswitch *src)
+{
+	struct pvr_laguna_fwif_geom_regs_cswitch *dst;
+
+	if (pvr_laguna_use_abi_v29(pvr_dev)) {
+		struct pvr_laguna_fwif_fwrendercontext_v29 *fw_ren_v29 =
+			fw_ctx_map;
+
+		dst = &fw_ren_v29->geom_context.dm_specific.geom.ctxswitch_regs;
+	} else {
+		struct pvr_laguna_fwif_fwrendercontext *fw_ren = fw_ctx_map;
+
+		dst = &fw_ren->geom_context.dm_specific.geom.ctxswitch_regs;
+	}
+
+	dst->vdm_context_state_base_addr = src->geom_reg_vdm_context_state_base_addr;
+	dst->vdm_context_state_resume_addr = src->geom_reg_vdm_context_state_resume_addr;
+	dst->ta_context_state_base_addr = src->geom_reg_ta_context_state_base_addr;
+	for (u32 i = 0; i < ARRAY_SIZE(dst->geom_state); i++) {
+		dst->geom_state[i].vdm_context_store_task0 =
+			src->geom_state[i].geom_reg_vdm_context_store_task0;
+		dst->geom_state[i].vdm_context_store_task1 =
+			src->geom_state[i].geom_reg_vdm_context_store_task1;
+		dst->geom_state[i].vdm_context_store_task2 =
+			src->geom_state[i].geom_reg_vdm_context_store_task2;
+		dst->geom_state[i].vdm_context_resume_task0 =
+			src->geom_state[i].geom_reg_vdm_context_resume_task0;
+		dst->geom_state[i].vdm_context_resume_task1 =
+			src->geom_state[i].geom_reg_vdm_context_resume_task1;
+		dst->geom_state[i].vdm_context_resume_task2 =
+			src->geom_state[i].geom_reg_vdm_context_resume_task2;
+		dst->geom_state[i].vdm_context_store_task3 =
+			src->geom_state[i].geom_reg_vdm_context_store_task3;
+		dst->geom_state[i].vdm_context_store_task4 =
+			src->geom_state[i].geom_reg_vdm_context_store_task4;
+		dst->geom_state[i].vdm_context_resume_task3 =
+			src->geom_state[i].geom_reg_vdm_context_resume_task3;
+		dst->geom_state[i].vdm_context_resume_task4 =
+			src->geom_state[i].geom_reg_vdm_context_resume_task4;
+	}
+}
+
+int pvr_laguna_frag_ctx_state_size(struct pvr_device *pvr_dev)
+{
+	u32 num_spus;
+	u32 num_pbes_per_spu;
+	u32 total_pbes;
+	int err;
+
+	err = PVR_FEATURE_VALUE(pvr_dev, num_spus, &num_spus);
+	if (err)
+		return err;
+
+	/*
+	 * Stock-D1 _Create3DContext sizes Fw3DContextState as
+	 * 16 + (num_spus * num_pbes_per_spu) * 16, where DXT/CXTP-48-1536 has
+	 * 2 PBEs per SPU (total capped at 24).
+	 */
+	num_pbes_per_spu = 2U;
+	total_pbes = num_spus * num_pbes_per_spu;
+	if (!total_pbes || total_pbes > PVR_LAGUNA_3D_CTX_STATE_MAX_PBES)
+		return -EINVAL;
+
+	return PVR_LAGUNA_3D_CTX_STATE_HDR_SIZE +
+	       total_pbes * PVR_LAGUNA_3D_CTX_STATE_ENTRY_SIZE;
+}
+
+int pvr_laguna_translate_cmd_geom(struct pvr_job *job)
+{
+	struct pvr_laguna_data *laguna = job->pvr_dev->laguna;
+	const struct rogue_fwif_cmd_geom *src = job->cmd;
+	struct pvr_laguna_fwif_cmd_geom *dst;
+	u32 flags;
+
+	if (!laguna || !src || !job->hwrt || !job->hwrt->fw_obj ||
+	    job->cmd_len < sizeof(*src))
+		return -EINVAL;
+
+	dst = kzalloc_obj(*dst, GFP_KERNEL);
+	if (!dst)
+		return -ENOMEM;
+
+	dst->cmd_shared = src->cmd_shared;
+	dst->regs.vdm_ctrl_stream_base = src->regs.vdm_ctrl_stream_base;
+	dst->regs.tpu_border_colour_table = src->regs.tpu_border_colour_table;
+	dst->regs.vdm_draw_indirect0 = src->regs.vdm_draw_indirect0;
+	dst->regs.vdm_draw_indirect1 = src->regs.vdm_draw_indirect1;
+	dst->regs.ppp_ctrl = src->regs.ppp_ctrl;
+	dst->regs.te_psg = src->regs.te_psg;
+	dst->regs.tpu = src->regs.tpu;
+	dst->regs.vdm_context_resume_task0_size =
+		src->regs.vdm_context_resume_task0_size;
+	dst->regs.vdm_context_resume_task3_size =
+		src->regs.vdm_context_resume_task3_size;
+	dst->regs.view_idx = src->regs.view_idx;
+	dst->regs.pds_coeff_free_prog = src->regs.pds_coeff_free_prog;
+
+	flags = src->flags;
+	if (!PVR_HAS_FEATURE(job->pvr_dev, gpu_multicore_support))
+		flags &= ~ROGUE_GEOM_FLAGS_SINGLE_CORE;
+	dst->flags = flags;
+	dst->partial_render_geom_frag_fence = src->partial_render_geom_frag_fence;
+	dst->te_psgregion_addr = src->dummy_rgnhdr_init_geom_regs.te_psgregion_addr;
+	dst->brn61484_66333_live_rt = src->brn61484_66333_live_rt;
+
+	kfree(job->cmd);
+	job->cmd = dst;
+	job->cmd_len = sizeof(*dst);
+
+	return 0;
+}
+
+void pvr_laguna_set_geom_pr_fence(struct pvr_job *job, u32 ufo_fw_addr, u32 seqno)
+{
+	struct pvr_laguna_fwif_cmd_geom *cmd = job->cmd;
+
+	if (WARN_ON(!cmd || job->cmd_len < sizeof(*cmd)))
+		return;
+
+	cmd->partial_render_geom_frag_fence.addr = ufo_fw_addr;
+	cmd->partial_render_geom_frag_fence.value = seqno;
+}
+
+int pvr_laguna_translate_cmd_frag(struct pvr_job *job)
+{
+	struct pvr_laguna_data *laguna = job->pvr_dev->laguna;
+	const struct rogue_fwif_cmd_frag *src = job->cmd;
+	struct pvr_laguna_fwif_cmd_frag *dst;
+	u32 flags;
+
+	if (!laguna || !src || !job->hwrt || !job->hwrt->fw_obj ||
+	    job->cmd_len < sizeof(*src))
+		return -EINVAL;
+
+	dst = kzalloc_obj(*dst, GFP_KERNEL);
+	if (!dst)
+		return -ENOMEM;
+
+	dst->cmd_shared = src->cmd_shared;
+	dst->regs.usc_pixel_output_ctrl = src->regs.usc_pixel_output_ctrl;
+	memcpy(dst->regs.usc_clear_register, src->regs.usc_clear_register,
+	       sizeof(dst->regs.usc_clear_register));
+	dst->regs.isp_bgobjdepth = src->regs.isp_bgobjdepth;
+	dst->regs.isp_bgobjvals = src->regs.isp_bgobjvals;
+	dst->regs.isp_aa = src->regs.isp_aa;
+	dst->regs.isp_xtp_pipe_enable = src->regs.isp_xtp_pipe_enable;
+	dst->regs.isp_ctl = src->regs.isp_ctl;
+	dst->regs.tpu = src->regs.tpu;
+	dst->regs.event_pixel_pds_info = src->regs.event_pixel_pds_info;
+	dst->regs.pixel_phantom = src->regs.pixel_phantom;
+	dst->regs.view_idx = src->regs.view_idx;
+	dst->regs.event_pixel_pds_data = src->regs.event_pixel_pds_data;
+	dst->regs.brn65101_event_pixel_pds_data =
+		src->regs.brn65101_event_pixel_pds_data;
+	dst->regs.isp_oclqry_stride = src->regs.isp_oclqry_stride;
+	dst->regs.isp_zls_pixels = src->regs.isp_zls_pixels;
+	dst->regs.rgx_cr_blackpearl_fix = src->regs.rgx_cr_blackpearl_fix;
+	dst->regs.isp_scissor_base = src->regs.isp_scissor_base;
+	dst->regs.isp_dbias_base = src->regs.isp_dbias_base;
+	dst->regs.isp_oclqry_base = src->regs.isp_oclqry_base;
+	dst->regs.isp_zlsctl = src->regs.isp_zlsctl;
+	dst->regs.isp_zload_store_base = src->regs.isp_zload_store_base;
+	dst->regs.isp_stencil_load_store_base = src->regs.isp_stencil_load_store_base;
+	dst->regs.fb_cdc_zls = src->regs.fb_cdc_zls;
+	memcpy(dst->regs.pbe_word, src->regs.pbe_word,
+	       sizeof(dst->regs.pbe_word));
+	dst->regs.tpu_border_colour_table = src->regs.tpu_border_colour_table;
+	memcpy(dst->regs.pds_bgnd, src->regs.pds_bgnd,
+	       sizeof(dst->regs.pds_bgnd));
+	memcpy(dst->regs.pds_bgnd_brn65101, src->regs.pds_bgnd_brn65101,
+	       sizeof(dst->regs.pds_bgnd_brn65101));
+	memcpy(dst->regs.pds_pr_bgnd, src->regs.pds_pr_bgnd,
+	       sizeof(dst->regs.pds_pr_bgnd));
+	dst->regs.isp_dummy_stencil_store_base =
+		src->regs.isp_dummy_stencil_store_base;
+	dst->regs.isp_dummy_depth_store_base =
+		src->regs.isp_dummy_depth_store_base;
+	dst->regs.rgnhdr_single_rt_size = src->regs.rgnhdr_single_rt_size;
+	dst->regs.rgnhdr_scratch_offset = src->regs.rgnhdr_scratch_offset;
+
+	flags = src->flags;
+	if (!PVR_HAS_FEATURE(job->pvr_dev, gpu_multicore_support))
+		flags &= ~ROGUE_FRAG_FLAGS_SINGLE_CORE;
+	dst->flags = flags;
+	dst->zls_stride = src->zls_stride;
+	dst->sls_stride = src->sls_stride;
+
+	kfree(job->cmd);
+	job->cmd = dst;
+	job->cmd_len = sizeof(*dst);
+
+	return 0;
+}
+
+int pvr_laguna_translate_cmd_transfer(struct pvr_job *job)
+{
+	struct pvr_laguna_data *laguna = job->pvr_dev->laguna;
+	const struct rogue_fwif_cmd_transfer *src = job->cmd;
+	struct pvr_laguna_fwif_cmd_transfer *dst;
+	u32 flags;
+
+	if (!laguna || !src || job->cmd_len < sizeof(*src))
+		return -EINVAL;
+
+	dst = kzalloc_obj(*dst, GFP_KERNEL);
+	if (!dst)
+		return -ENOMEM;
+
+	dst->common = src->common;
+	dst->regs.isp_bgobjvals = src->regs.isp_bgobjvals;
+	dst->regs.usc_pixel_output_ctrl = src->regs.usc_pixel_output_ctrl;
+	dst->regs.usc_clear_register[0] = src->regs.usc_clear_register0;
+	dst->regs.usc_clear_register[1] = src->regs.usc_clear_register1;
+	dst->regs.usc_clear_register[2] = src->regs.usc_clear_register2;
+	dst->regs.usc_clear_register[3] = src->regs.usc_clear_register3;
+	dst->regs.isp_mtile_size = src->regs.isp_mtile_size;
+	dst->regs.isp_render_origin = src->regs.isp_render_origin;
+	dst->regs.isp_ctl = src->regs.isp_ctl;
+	dst->regs.isp_xtp_pipe_enable = src->regs.isp_xtp_pipe_enable;
+	dst->regs.isp_aa = src->regs.isp_aa;
+	dst->regs.event_pixel_pds_info = src->regs.event_pixel_pds_info;
+	dst->regs.event_pixel_pds_code = src->regs.event_pixel_pds_code;
+	dst->regs.event_pixel_pds_data = src->regs.event_pixel_pds_data;
+	dst->regs.isp_render = src->regs.isp_render;
+	dst->regs.isp_rgn = src->regs.isp_rgn;
+	dst->regs.frag_screen = src->regs.frag_screen;
+	dst->regs.pds_bgnd0_base = src->regs.pds_bgnd0_base;
+	dst->regs.pds_bgnd1_base = src->regs.pds_bgnd1_base;
+	dst->regs.pds_bgnd3_sizeinfo = src->regs.pds_bgnd3_sizeinfo;
+	dst->regs.isp_mtile_base = src->regs.isp_mtile_base;
+	memcpy(dst->regs.pbe_wordx_mrty, src->regs.pbe_wordx_mrty,
+	       sizeof(dst->regs.pbe_wordx_mrty));
+
+	flags = src->flags;
+	if (!PVR_HAS_FEATURE(job->pvr_dev, gpu_multicore_support))
+		flags &= ~ROGUE_TRANSFER_FLAGS_SINGLE_CORE;
+	dst->flags = flags;
+
+	kfree(job->cmd);
+	job->cmd = dst;
+	job->cmd_len = sizeof(*dst);
+
+	return 0;
 }
 
 int pvr_laguna_translate_cmd_compute(struct pvr_job *job)

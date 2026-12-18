@@ -226,7 +226,8 @@ pvr_cccb_write_command_with_header(struct pvr_cccb *pvr_cccb, u32 cmd_type, u32 
 	pvr_cccb->write_offset += sz_with_hdr;
 }
 
-static void fill_cmd_kick_data(struct pvr_cccb *cccb, u32 ctx_fw_addr,
+static void fill_cmd_kick_data(struct pvr_device *pvr_dev,
+			       struct pvr_cccb *cccb, u32 ctx_fw_addr,
 			       struct pvr_hwrt_data *hwrt,
 			       struct rogue_fwif_kccb_cmd_kick_data *k)
 {
@@ -235,7 +236,9 @@ static void fill_cmd_kick_data(struct pvr_cccb *cccb, u32 ctx_fw_addr,
 	k->client_wrap_mask_update = cccb->wrap_mask;
 
 	if (hwrt) {
-		u32 cleanup_state_offset = offsetof(struct rogue_fwif_hwrtdata, cleanup_state);
+		u32 cleanup_state_offset = pvr_laguna_use_abi_v29(pvr_dev) ?
+					   PVR_LAGUNA_HWRTDATA_CLEANUP_OFFSET_V29 :
+					   offsetof(struct rogue_fwif_hwrtdata, cleanup_state);
 
 		pvr_fw_object_get_fw_addr_offset(hwrt->fw_obj, cleanup_state_offset,
 						 &k->cleanup_ctl_fw_addr[k->num_cleanup_ctl++]);
@@ -262,7 +265,8 @@ pvr_cccb_send_kccb_kick(struct pvr_device *pvr_dev,
 		.cmd_type = ROGUE_FWIF_KCCB_CMD_KICK,
 	};
 
-	fill_cmd_kick_data(pvr_cccb, cctx_fw_addr, hwrt, &cmd_kick.cmd_data.cmd_kick_data);
+	fill_cmd_kick_data(pvr_dev, pvr_cccb, cctx_fw_addr, hwrt,
+			   &cmd_kick.cmd_data.cmd_kick_data);
 
 	/* Make sure the writes to the CCCB are flushed before sending the KICK. */
 	wmb();
@@ -283,13 +287,13 @@ pvr_cccb_send_kccb_combined_kick(struct pvr_device *pvr_dev,
 		.cmd_type = ROGUE_FWIF_KCCB_CMD_COMBINED_GEOM_FRAG_KICK,
 	};
 
-	fill_cmd_kick_data(geom_cccb, geom_ctx_fw_addr, hwrt,
+	fill_cmd_kick_data(pvr_dev, geom_cccb, geom_ctx_fw_addr, hwrt,
 			   &cmd_kick.cmd_data.combined_geom_frag_cmd_kick_data.geom_cmd_kick_data);
 
 	/* If this is a partial-render job, we don't attach resources to cleanup-ctl array,
 	 * because the resources are already retained by the geometry job.
 	 */
-	fill_cmd_kick_data(frag_cccb, frag_ctx_fw_addr, frag_is_pr ? NULL : hwrt,
+	fill_cmd_kick_data(pvr_dev, frag_cccb, frag_ctx_fw_addr, frag_is_pr ? NULL : hwrt,
 			   &cmd_kick.cmd_data.combined_geom_frag_cmd_kick_data.frag_cmd_kick_data);
 
 	/* Make sure the writes to the CCCB are flushed before sending the KICK. */

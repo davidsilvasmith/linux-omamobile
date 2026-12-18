@@ -4,6 +4,7 @@
 #include "pvr_free_list.h"
 #include "pvr_hwrt.h"
 #include "pvr_gem.h"
+#include "pvr_laguna.h"
 #include "pvr_rogue_cr_defs_client.h"
 #include "pvr_rogue_fwif.h"
 
@@ -336,7 +337,8 @@ hwrt_init_common_fw_structure(struct pvr_file *pvr_file,
 	hwrt->common.rgn_header_size = args->region_header_size;
 
 	err = pvr_fw_object_create(pvr_dev, sizeof(struct rogue_fwif_hwrtdata_common),
-				   PVR_BO_FW_FLAGS_DEVICE_UNCACHED, hwrtdata_common_init, hwrt,
+				   pvr_laguna_fw_bo_flags(pvr_dev),
+				   hwrtdata_common_init, hwrt,
 				   &hwrt->common_fw_obj);
 
 	return err;
@@ -346,8 +348,12 @@ static void
 hwrt_fw_data_init(void *cpu_ptr, void *priv)
 {
 	struct pvr_hwrt_data *hwrt_data = priv;
+	struct pvr_device *pvr_dev = hwrt_data->hwrt_dataset->pvr_dev;
 
-	memcpy(cpu_ptr, &hwrt_data->data, sizeof(hwrt_data->data));
+	if (pvr_laguna_use_abi_v29(pvr_dev))
+		memcpy(cpu_ptr, &hwrt_data->data_v29, sizeof(hwrt_data->data_v29));
+	else
+		memcpy(cpu_ptr, &hwrt_data->data, sizeof(hwrt_data->data));
 }
 
 static int
@@ -359,53 +365,76 @@ hwrt_data_init_fw_structure(struct pvr_file *pvr_file,
 {
 	struct drm_pvr_create_hwrt_geom_data_args *geom_data_args = &args->geom_data_args;
 	struct pvr_device *pvr_dev = pvr_file->pvr_dev;
-	struct rogue_fwif_rta_ctl *rta_ctl;
+	bool v29 = pvr_laguna_use_abi_v29(pvr_dev);
+	u64 fw_flags = pvr_laguna_fw_bo_flags(pvr_dev);
+	u32 valid_rts_fw_addr = 0;
+	u32 raa_fw_addr = 0;
+	size_t fw_size;
 	int err;
-
-	pvr_fw_object_get_fw_addr(hwrt->common_fw_obj,
-				  &hwrt_data->data.hwrt_data_common_fw_addr);
-
-	for (int free_list_i = 0; free_list_i < ARRAY_SIZE(hwrt->free_lists); free_list_i++) {
-		pvr_fw_object_get_fw_addr(hwrt->free_lists[free_list_i]->fw_obj,
-					  &hwrt_data->data.freelists_fw_addr[free_list_i]);
-	}
-
-	hwrt_data->data.tail_ptrs_dev_addr = geom_data_args->tpc_dev_addr;
-	hwrt_data->data.vheap_table_dev_addr = geom_data_args->vheap_table_dev_addr;
-	hwrt_data->data.rtc_dev_addr = geom_data_args->rtc_dev_addr;
-
-	hwrt_data->data.pm_mlist_dev_addr = rt_data_args->pm_mlist_dev_addr;
-	hwrt_data->data.macrotile_array_dev_addr = rt_data_args->macrotile_array_dev_addr;
-	hwrt_data->data.rgn_header_dev_addr = rt_data_args->region_header_dev_addr;
-
-	rta_ctl = &hwrt_data->data.rta_ctl;
-
-	rta_ctl->render_target_index = 0;
-	rta_ctl->active_render_targets = 0;
-	rta_ctl->valid_render_targets_fw_addr = 0;
-	rta_ctl->rta_num_partial_renders_fw_addr = 0;
-	rta_ctl->max_rts = args->layers;
 
 	if (args->layers > 1) {
 		err = pvr_fw_object_create(pvr_dev, args->layers * SRTC_ENTRY_SIZE,
-					   PVR_BO_FW_FLAGS_DEVICE_UNCACHED,
-					   NULL, NULL, &hwrt_data->srtc_obj);
+					   fw_flags, NULL, NULL,
+					   &hwrt_data->srtc_obj);
 		if (err)
 			return err;
 		pvr_fw_object_get_fw_addr(hwrt_data->srtc_obj,
-					  &rta_ctl->valid_render_targets_fw_addr);
+					  &valid_rts_fw_addr);
 
 		err = pvr_fw_object_create(pvr_dev, args->layers * RAA_ENTRY_SIZE,
-					   PVR_BO_FW_FLAGS_DEVICE_UNCACHED,
-					   NULL, NULL, &hwrt_data->raa_obj);
+					   fw_flags, NULL, NULL,
+					   &hwrt_data->raa_obj);
 		if (err)
 			goto err_put_shadow_rt_cache;
 		pvr_fw_object_get_fw_addr(hwrt_data->raa_obj,
-					  &rta_ctl->rta_num_partial_renders_fw_addr);
+					  &raa_fw_addr);
 	}
 
-	err = pvr_fw_object_create(pvr_dev, sizeof(struct rogue_fwif_hwrtdata),
-				   PVR_BO_FW_FLAGS_DEVICE_UNCACHED,
+	if (v29) {
+		struct pvr_laguna_fwif_hwrtdata_v29 *data_v29 = &hwrt_data->data_v29;
+
+		memset(data_v29, 0, sizeof(*data_v29));
+		data_v29->pm_mlist_dev_addr = rt_data_args->pm_mlist_dev_addr;
+		for (int i = 0; i < ARRAY_SIZE(hwrt->free_lists); i++) {
+			pvr_fw_object_get_fw_addr(hwrt->free_lists[i]->fw_obj,
+						  &data_v29->freelists_fw_addr[i]);
+		}
+		data_v29->hwrt_data_flags = PVR_LAGUNA_HWRTDATA_FLAG_V29_INIT;
+		data_v29->rta_ctl.valid_render_targets_fw_addr = valid_rts_fw_addr;
+		data_v29->rta_ctl.rta_num_partial_renders_fw_addr = raa_fw_addr;
+		data_v29->rta_ctl.max_rts = args->layers;
+		data_v29->vheap_table_dev_addr = geom_data_args->vheap_table_dev_addr;
+		fw_size = sizeof(*data_v29);
+	} else {
+		struct rogue_fwif_rta_ctl *rta_ctl = &hwrt_data->data.rta_ctl;
+
+		pvr_fw_object_get_fw_addr(hwrt->common_fw_obj,
+					  &hwrt_data->data.hwrt_data_common_fw_addr);
+
+		for (int i = 0; i < ARRAY_SIZE(hwrt->free_lists); i++) {
+			pvr_fw_object_get_fw_addr(hwrt->free_lists[i]->fw_obj,
+						  &hwrt_data->data.freelists_fw_addr[i]);
+		}
+
+		hwrt_data->data.tail_ptrs_dev_addr = geom_data_args->tpc_dev_addr;
+		hwrt_data->data.vheap_table_dev_addr = geom_data_args->vheap_table_dev_addr;
+		hwrt_data->data.rtc_dev_addr = geom_data_args->rtc_dev_addr;
+
+		hwrt_data->data.pm_mlist_dev_addr = rt_data_args->pm_mlist_dev_addr;
+		hwrt_data->data.macrotile_array_dev_addr = rt_data_args->macrotile_array_dev_addr;
+		hwrt_data->data.rgn_header_dev_addr = rt_data_args->region_header_dev_addr;
+
+		rta_ctl->render_target_index = 0;
+		rta_ctl->active_render_targets = 0;
+		rta_ctl->valid_render_targets_fw_addr = valid_rts_fw_addr;
+		rta_ctl->rta_num_partial_renders_fw_addr = raa_fw_addr;
+		rta_ctl->max_rts = args->layers;
+		fw_size = sizeof(struct rogue_fwif_hwrtdata);
+	}
+
+	/* hwrt_fw_data_init reads hwrt_data->hwrt_dataset->pvr_dev. */
+	hwrt_data->hwrt_dataset = hwrt;
+	err = pvr_fw_object_create(pvr_dev, fw_size, fw_flags,
 				   hwrt_fw_data_init, hwrt_data, &hwrt_data->fw_obj);
 	if (err)
 		goto err_put_raa_obj;

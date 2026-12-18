@@ -166,6 +166,9 @@ pvr_geom_job_fw_cmd_init(struct pvr_job *job,
 	cmd->cmd_shared.cmn.frame_num = 0;
 	cmd->flags = convert_geom_flags(args->flags);
 	pvr_fw_object_get_fw_addr(job->hwrt->fw_obj, &cmd->cmd_shared.hwrt_data_fw_addr);
+	if (job->pvr_dev->laguna)
+		return pvr_laguna_translate_cmd_geom(job);
+
 	return 0;
 }
 
@@ -197,6 +200,9 @@ pvr_frag_job_fw_cmd_init(struct pvr_job *job,
 	cmd->cmd_shared.cmn.frame_num = 0;
 	cmd->flags = convert_frag_flags(args->flags);
 	pvr_fw_object_get_fw_addr(job->hwrt->fw_obj, &cmd->cmd_shared.hwrt_data_fw_addr);
+	if (job->pvr_dev->laguna)
+		return pvr_laguna_translate_cmd_frag(job);
+
 	return 0;
 }
 
@@ -274,6 +280,9 @@ pvr_transfer_job_fw_cmd_init(struct pvr_job *job,
 	cmd = job->cmd;
 	cmd->common.frame_num = 0;
 	cmd->flags = convert_transfer_flags(args->flags);
+	if (job->pvr_dev->laguna)
+		return pvr_laguna_translate_cmd_transfer(job);
+
 	return 0;
 }
 

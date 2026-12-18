@@ -299,6 +299,14 @@ void pvr_laguna_init_fw_common_context(struct pvr_queue *queue, void *fw_ctx_map
 void pvr_laguna_copy_cdm_cswitch_regs(const struct pvr_device *pvr_dev,
 				      void *fw_ctx_map,
 				      const struct rogue_fwif_cdm_registers_cswitch *src);
+void pvr_laguna_copy_geom_cswitch_regs(const struct pvr_device *pvr_dev,
+				       void *fw_ctx_map,
+				       const struct rogue_fwif_geom_registers_caswitch *src);
+int pvr_laguna_frag_ctx_state_size(struct pvr_device *pvr_dev);
 int pvr_laguna_translate_cmd_compute(struct pvr_job *job);
+int pvr_laguna_translate_cmd_geom(struct pvr_job *job);
+void pvr_laguna_set_geom_pr_fence(struct pvr_job *job, u32 ufo_fw_addr, u32 seqno);
+int pvr_laguna_translate_cmd_frag(struct pvr_job *job);
+int pvr_laguna_translate_cmd_transfer(struct pvr_job *job);
 
 #endif /* PVR_LAGUNA_H */
