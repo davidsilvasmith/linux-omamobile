@@ -7871,11 +7871,14 @@ swap_unlock:
 	return ret;
 }
 
-static void tcpm_init(struct tcpm_port *port)
+static int tcpm_init(struct tcpm_port *port)
 {
 	enum typec_cc_status cc1, cc2;
+	int ret;
 
-	port->tcpc->init(port->tcpc);
+	ret = port->tcpc->init(port->tcpc);
+	if (ret < 0)
+		return ret;
 
 	tcpm_reset_port(port);
 
@@ -7916,6 +7919,7 @@ static void tcpm_init(struct tcpm_port *port)
 	 * otherwise. So do not try to be fancy and force a clean disconnect.
 	 */
 	tcpm_set_state(port, PORT_RESET, 0);
+	return 0;
 }
 
 static int tcpm_port_type_set(struct typec_port *p, enum typec_port_type type)
@@ -8069,10 +8073,14 @@ static const struct typec_operations tcpm_ops = {
 
 void tcpm_tcpc_reset(struct tcpm_port *port)
 {
+	int ret;
+
 	mutex_lock(&port->lock);
 	/* XXX: Maintain PD connection if possible? */
-	tcpm_init(port);
+	ret = tcpm_init(port);
 	mutex_unlock(&port->lock);
+	if (ret < 0)
+		dev_err(port->dev, "TCPC initialization failed after reset: %d\n", ret);
 }
 EXPORT_SYMBOL_GPL(tcpm_tcpc_reset);
 
@@ -8860,6 +8868,8 @@ static enum hrtimer_restart vdm_discovery_timer_handler(struct hrtimer *timer)
 	return HRTIMER_NORESTART;
 }
 
+static void tcpm_unregister_port_internal(struct tcpm_port *port, bool reset);
+
 struct tcpm_port *tcpm_register_port(struct device *dev, struct tcpc_dev *tcpc)
 {
 	struct tcpm_port *port;
@@ -8968,8 +8978,13 @@ struct tcpm_port *tcpm_register_port(struct device *dev, struct tcpc_dev *tcpc)
 	port->registered = true;
 
 	mutex_lock(&port->lock);
-	tcpm_init(port);
+	err = tcpm_init(port);
 	mutex_unlock(&port->lock);
+	if (err < 0) {
+		dev_err(dev, "TCPC initialization failed: %d\n", err);
+		tcpm_unregister_port_internal(port, false);
+		return ERR_PTR(err);
+	}
 
 	tcpm_log(port, "%s: registered", dev_name(dev));
 	return port;
@@ -8985,7 +9000,7 @@ out_destroy_wq:
 }
 EXPORT_SYMBOL_GPL(tcpm_register_port);
 
-void tcpm_unregister_port(struct tcpm_port *port)
+static void tcpm_unregister_port_internal(struct tcpm_port *port, bool reset)
 {
 	int i;
 
@@ -8999,7 +9014,8 @@ void tcpm_unregister_port(struct tcpm_port *port)
 	hrtimer_cancel(&port->state_machine_timer);
 
 	power_supply_put_system_batteries(port->fixed_batt, port->fixed_batt_cnt);
-	tcpm_reset_port(port);
+	if (reset)
+		tcpm_reset_port(port);
 
 	tcpm_port_unregister_pd(port);
 
@@ -9008,6 +9024,11 @@ void tcpm_unregister_port(struct tcpm_port *port)
 	typec_unregister_port(port->typec_port);
 	usb_role_switch_put(port->role_sw);
 	tcpm_debugfs_exit(port);
+}
+
+void tcpm_unregister_port(struct tcpm_port *port)
+{
+	tcpm_unregister_port_internal(port, true);
 }
 EXPORT_SYMBOL_GPL(tcpm_unregister_port);
 
