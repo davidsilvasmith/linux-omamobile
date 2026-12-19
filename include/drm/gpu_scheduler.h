@@ -322,6 +322,11 @@ struct drm_sched_fence {
          * belongs to.
          */
 	struct drm_gpu_scheduler	*sched;
+	/**
+	 * @name: cached scheduler timeline name, so that
+	 * &dma_fence_ops.get_timeline_name never dereferences @sched.
+	 */
+	const char			*name;
         /**
          * @lock: the lock used by the scheduled and the finished fences.
          */

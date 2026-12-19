@@ -913,10 +913,86 @@ static struct kunit_suite drm_sched_credits = {
 	.test_cases = drm_sched_credits_tests,
 };
 
+static void drm_sched_fence_timeline_name_test(struct kunit *test)
+{
+	struct drm_mock_scheduler *sched;
+	struct drm_mock_sched_entity *entity;
+	struct drm_mock_sched_job *job;
+	struct drm_sched_fence *s_fence;
+	const struct dma_fence_ops *ops;
+	const char __rcu *timeline;
+	const char *expected_name;
+	bool done;
+
+	/*
+	 * A signaled sched fence can outlive its scheduler, while the timeline
+	 * name callback is also invoked on the signaling path by tracepoints.
+	 * Verify that it reports the scheduler name without dereferencing
+	 * fence->sched after signaling and scheduler teardown.
+	 */
+	sched = drm_mock_sched_new(test, MAX_SCHEDULE_TIMEOUT);
+	entity = drm_mock_sched_entity_new(test, DRM_SCHED_PRIORITY_NORMAL,
+					   sched);
+	job = drm_mock_sched_job_new(test, entity);
+
+	drm_mock_sched_job_submit(job);
+
+	s_fence = job->base.s_fence;
+	KUNIT_ASSERT_NOT_NULL(test, s_fence);
+	KUNIT_ASSERT_NOT_NULL(test, s_fence->sched);
+	expected_name = s_fence->sched->name;
+	dma_fence_get(&s_fence->finished);
+
+	done = drm_mock_sched_job_wait_scheduled(job, HZ);
+	KUNIT_ASSERT_TRUE(test, done);
+
+	KUNIT_ASSERT_EQ(test, drm_mock_sched_advance(sched, 1), 1);
+
+	done = drm_mock_sched_job_wait_finished(job, HZ);
+	KUNIT_ASSERT_TRUE(test, done);
+
+	/*
+	 * The signaling tracepoint invokes the ops callback directly after
+	 * setting DMA_FENCE_FLAG_SIGNALED_BIT and expects the real name.
+	 */
+	ops = rcu_dereference_protected(s_fence->finished.ops, true);
+	KUNIT_EXPECT_STREQ(test, ops->get_timeline_name(&s_fence->finished),
+			   expected_name);
+
+	drm_mock_sched_entity_free(entity);
+	drm_mock_sched_fini(sched);
+
+	/* Simulate the scheduler being freed before the fence is released. */
+	s_fence->sched = NULL;
+
+	KUNIT_EXPECT_STREQ(test, ops->get_timeline_name(&s_fence->finished),
+			   expected_name);
+
+	/* The generic helper keeps returning the signaled placeholder. */
+	rcu_read_lock();
+	timeline = dma_fence_timeline_name(&s_fence->finished);
+	KUNIT_EXPECT_STREQ(test, rcu_dereference(timeline),
+			   "signaled-timeline");
+	rcu_read_unlock();
+
+	dma_fence_put(&s_fence->finished);
+}
+
+static struct kunit_case drm_sched_fence_tests[] = {
+	KUNIT_CASE(drm_sched_fence_timeline_name_test),
+	{}
+};
+
+static struct kunit_suite drm_sched_fence = {
+	.name = "drm_sched_fence_tests",
+	.test_cases = drm_sched_fence_tests,
+};
+
 kunit_test_suites(&drm_sched_basic,
 		  &drm_sched_concurrent,
 		  &drm_sched_timeout,
 		  &drm_sched_cancel,
 		  &drm_sched_priority,
 		  &drm_sched_modify_sched,
-		  &drm_sched_credits);
+		  &drm_sched_credits,
+		  &drm_sched_fence);
