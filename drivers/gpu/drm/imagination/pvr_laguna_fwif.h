@@ -693,14 +693,14 @@ struct pvr_laguna_kccb_cmd_freelist_gs {
 
 static_assert(sizeof(struct pvr_laguna_kccb_cmd_freelist_gs) == 16);
 
-#define PVR_LAGUNA_KCCB_MAX_FL_RECONSTRUCT_V29	11U
+#define PVR_LAGUNA_KCCB_MAX_FL_RECONSTRUCT_V29	12U
 #define PVR_LAGUNA_FWCCB_MAX_FL_RECONSTRUCT_V29	9U
 #define PVR_LAGUNA_FL_RECONSTRUCT_FAIL_BIT	BIT_ULL(63)
 
 /*
  * DDK 26.1 abi=0x29 freelist reconstruction ack (109 | 0x2abc0000).
- * Stack layout in RGXProcessRequestFreelistsReconstruction places count at +0x08
- * and u64 freelist IDs at +0x10 (up to 11 fit within 104-byte v29 cmd limit).
+ * RGXProcessRequestFreelistsReconstruction places count at +0x08 and up to
+ * 12 u64 freelist IDs at +0x10..+0x6f within the 112-byte KCCB slot stride.
  */
 struct pvr_laguna_kccb_cmd_fl_reconstruct {
 	u32 freelist_count;
@@ -708,7 +708,7 @@ struct pvr_laguna_kccb_cmd_fl_reconstruct {
 	u64 freelist_ids[PVR_LAGUNA_KCCB_MAX_FL_RECONSTRUCT_V29];
 } __aligned(8);
 
-static_assert(sizeof(struct pvr_laguna_kccb_cmd_fl_reconstruct) == 96);
+static_assert(sizeof(struct pvr_laguna_kccb_cmd_fl_reconstruct) == 104);
 
 struct pvr_laguna_kccb_cmd_mmucache {
 	u32 cache_flags;
@@ -752,7 +752,7 @@ static_assert(offsetof(struct pvr_laguna_fwif_kccb_cmd, data) +
 static_assert(offsetof(struct pvr_laguna_fwif_kccb_cmd, data) +
 	      sizeof(struct pvr_laguna_kccb_cmd_freelist_gs) <= PVR_LAGUNA_KCCB_CMD_SIZE_V29);
 static_assert(offsetof(struct pvr_laguna_fwif_kccb_cmd, data) +
-	      sizeof(struct pvr_laguna_kccb_cmd_fl_reconstruct) <= PVR_LAGUNA_KCCB_CMD_SIZE_V29);
+	      sizeof(struct pvr_laguna_kccb_cmd_fl_reconstruct) <= PVR_LAGUNA_KCCB_SLOT_STRIDE);
 static_assert(offsetof(struct pvr_laguna_fwif_kccb_cmd, data) +
 	      sizeof(struct pvr_laguna_kccb_cmd_mmucache) <= PVR_LAGUNA_KCCB_CMD_SIZE_V29);
 static_assert(offsetof(struct pvr_laguna_fwif_kccb_cmd, data) +

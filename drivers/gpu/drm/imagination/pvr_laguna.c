@@ -1709,9 +1709,14 @@ static int pvr_laguna_translate_kccb_cmd(const struct rogue_fwif_kccb_cmd *in,
 
 		out->cmd_type = PVR_LAGUNA_KCCB_CMD_FREELISTS_RECONSTRUCTION_UPDATE;
 		out->data.fl_reconstruct.freelist_count = count;
-		for (u32 i = 0; i < count; i++)
-			out->data.fl_reconstruct.freelist_ids[i] =
-				src->freelist_ids[i];
+		for (u32 i = 0; i < count; i++) {
+			u32 id = src->freelist_ids[i];
+			u64 v29_id = id & ~ROGUE_FWIF_FREELISTS_RECONSTRUCTION_FAILED_FLAG;
+
+			if (id & ROGUE_FWIF_FREELISTS_RECONSTRUCTION_FAILED_FLAG)
+				v29_id |= PVR_LAGUNA_FL_RECONSTRUCT_FAIL_BIT;
+			out->data.fl_reconstruct.freelist_ids[i] = v29_id;
+		}
 		return 0;
 	}
 
