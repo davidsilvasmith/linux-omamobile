@@ -50,6 +50,7 @@
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/of_platform.h>
+#include <linux/overflow.h>
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_opp.h>
@@ -2462,9 +2463,31 @@ int pvr_laguna_translate_cmd_compute(struct pvr_job *job)
 	struct pvr_laguna_data *laguna = job->pvr_dev->laguna;
 	const struct rogue_fwif_cmd_compute *src = job->cmd;
 	struct pvr_laguna_fwif_cmd_cdm *dst;
+	u64 ctrl_stream_base;
 	u32 local_mem_bytes;
 
 	if (!laguna || !src || job->cmd_len < sizeof(*src))
+		return -EINVAL;
+
+	/*
+	 * On Volcanic cores where cdm_control_stream_format is in [2, 4]
+	 * (e.g. Kodiak CXTP-48-1536, format 4), pvr_device_has_feature() reports
+	 * PVR_FEATURE_CDM_USER_MODE_QUEUE, so pvr_stream_defs.c populates
+	 * regs.cdm_cb_base and stream_start_offset instead of
+	 * regs.cdm_ctrl_stream_base.
+	 */
+	ctrl_stream_base = src->regs.cdm_ctrl_stream_base;
+	if (!ctrl_stream_base &&
+	    pvr_device_has_feature(job->pvr_dev,
+				   PVR_FEATURE_CDM_USER_MODE_QUEUE) &&
+	    src->regs.cdm_cb_base) {
+		if (check_add_overflow(src->regs.cdm_cb_base,
+				       (u64)src->stream_start_offset,
+				       &ctrl_stream_base))
+			return -EINVAL;
+	}
+	if (!ctrl_stream_base || !IS_ALIGNED(ctrl_stream_base, 4) ||
+	    ctrl_stream_base >= PVR_LAGUNA_PM_VA_LIMIT)
 		return -EINVAL;
 
 	dst = kzalloc_obj(*dst, GFP_KERNEL);
@@ -2476,7 +2499,7 @@ int pvr_laguna_translate_cmd_compute(struct pvr_job *job)
 	dst->regs.tpu_tag_cdm_ctrl = src->regs.tpu_tag_cdm_ctrl;
 	if (!dst->regs.tpu_tag_cdm_ctrl)
 		dst->regs.tpu_tag_cdm_ctrl = PVR_LAGUNA_TPU_TAG_CDM_CTRL_DEFAULT;
-	dst->regs.cdm_ctrl_stream_base = src->regs.cdm_ctrl_stream_base;
+	dst->regs.cdm_ctrl_stream_base = ctrl_stream_base;
 	dst->regs.cdm_resume_pds1 = src->regs.cdm_resume_pds1;
 	dst->regs.cdm_context_state_base_addr =
 		src->regs.cdm_context_state_base_addr;
