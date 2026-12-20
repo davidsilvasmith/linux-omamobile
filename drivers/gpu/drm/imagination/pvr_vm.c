@@ -1115,8 +1115,8 @@ static const struct drm_pvr_heap pvr_heaps[] = {
 		.page_size_log2 = PVR_DEVICE_PAGE_SHIFT,
 	},
 	[DRM_PVR_HEAP_PDS_INDIRECT] = {
-		.base = 0,
-		.size = 0,
+		.base = LAGUNA_PDS_INDIRECT_HEAP_BASE,
+		.size = LAGUNA_PDS_INDIRECT_HEAP_SIZE,
 		.flags = 0,
 		.page_size_log2 = PVR_DEVICE_PAGE_SHIFT,
 	},
@@ -1127,8 +1127,8 @@ static const struct drm_pvr_heap pvr_heaps[] = {
 		.page_size_log2 = PVR_DEVICE_PAGE_SHIFT,
 	},
 	[DRM_PVR_HEAP_TEXTURE_STATE] = {
-		.base = 0,
-		.size = 0,
+		.base = LAGUNA_TEXTURE_STATE_HEAP_BASE,
+		.size = LAGUNA_TEXTURE_STATE_HEAP_SIZE,
 		.flags = 0,
 		.page_size_log2 = PVR_DEVICE_PAGE_SHIFT,
 	},
@@ -1201,7 +1201,8 @@ pvr_heap_info_get(const struct pvr_device *pvr_dev,
 
 	/*
 	 * Region header heap is only present if BRN63142 is present.
-	 * VDM/DCE component stream heap is only present on Laguna GPUs.
+	 * Volcanic indirect PDS, VDM/DCE component stream, and indirect
+	 * texture state heaps are only present on Laguna GPUs.
 	 */
 	dest = query.heaps.array;
 	for (size_t i = 0; i < query.heaps.count; i++) {
@@ -1209,7 +1210,10 @@ pvr_heap_info_get(const struct pvr_device *pvr_dev,
 
 		if (i == DRM_PVR_HEAP_RGNHDR && !PVR_HAS_QUIRK(pvr_dev, 63142))
 			heap.size = 0;
-		if (i == DRM_PVR_HEAP_VDM_DCE && !pvr_dev->laguna)
+		if ((i == DRM_PVR_HEAP_PDS_INDIRECT ||
+		     i == DRM_PVR_HEAP_VDM_DCE ||
+		     i == DRM_PVR_HEAP_TEXTURE_STATE) &&
+		    !pvr_dev->laguna)
 			heap.size = 0;
 
 		err = PVR_UOBJ_SET(dest, query.heaps.stride, heap);
@@ -1277,10 +1281,10 @@ pvr_find_heap_containing(struct pvr_device *pvr_dev, u64 start, u64 size)
 		    !PVR_HAS_QUIRK(pvr_dev, 63142)) {
 			continue;
 		}
-		if (heap_id == DRM_PVR_HEAP_VDM_DCE && !pvr_dev->laguna)
-			continue;
-		if (heap_id == DRM_PVR_HEAP_PDS_INDIRECT ||
-		    heap_id == DRM_PVR_HEAP_TEXTURE_STATE)
+		if ((heap_id == DRM_PVR_HEAP_PDS_INDIRECT ||
+		     heap_id == DRM_PVR_HEAP_VDM_DCE ||
+		     heap_id == DRM_PVR_HEAP_TEXTURE_STATE) &&
+		    !pvr_dev->laguna)
 			continue;
 
 		if (pvr_heap_contains_range(&pvr_heaps[heap_id], start, end))
