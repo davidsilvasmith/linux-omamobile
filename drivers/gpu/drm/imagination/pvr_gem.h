@@ -118,6 +118,8 @@ static_assert(offsetof(struct pvr_gem_object, base) == 0,
 /* Functions defined in pvr_gem.c */
 
 struct drm_gem_object *pvr_gem_create_object(struct drm_device *drm_dev, size_t size);
+struct drm_gem_object *pvr_gem_prime_import(struct drm_device *drm_dev,
+					    struct dma_buf *dma_buf);
 
 struct pvr_gem_object *pvr_gem_object_create(struct pvr_device *pvr_dev,
 					     size_t size, u64 flags);

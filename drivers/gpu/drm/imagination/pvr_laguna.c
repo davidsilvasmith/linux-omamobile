@@ -2768,6 +2768,82 @@ int pvr_laguna_translate_cmd_transfer(struct pvr_job *job)
 	return 0;
 }
 
+#define PVR_LAGUNA_DIRECT_CDM_MIN_LEN	36U
+#define PVR_LAGUNA_DIRECT_CDM_MAX_LEN	48U
+
+/*
+ * Accept Mesa FreePVR's compact non-UMQ Volcanic compute stream
+ * (hdr(8) + tpu_border(8) + cdm_ctrl_stream_base(8) + cdm_ctx_state_base(8) +
+ * cdm_resume_pds1(4) + optional cdm_item(4) / compute_cluster(4) /
+ * tpu_tag_cdm_ctrl(4)) on CDM_USER_MODE_QUEUE cores such as CXTP-48-1536
+ * (cdm_control_stream_format=4, e.g. freesilicon/mesa@3a58c1afc fw_len=44).
+ */
+int pvr_laguna_parse_direct_compute_stream(struct pvr_job *job,
+					   u64 stream_userptr, u32 stream_len)
+{
+	struct rogue_fwif_cmd_compute *cmd;
+	u32 main_stream_len;
+	u32 padding;
+	u32 off = 0;
+	u8 *stream;
+	int err = 0;
+
+	if (stream_len < PVR_LAGUNA_DIRECT_CDM_MIN_LEN ||
+	    stream_len > PVR_LAGUNA_DIRECT_CDM_MAX_LEN ||
+	    !IS_ALIGNED(stream_len, sizeof(u32)))
+		return -EINVAL;
+
+	stream = memdup_user(u64_to_user_ptr(stream_userptr), stream_len);
+	if (IS_ERR(stream))
+		return PTR_ERR(stream);
+
+	memcpy(&main_stream_len, stream + 0, sizeof(main_stream_len));
+	memcpy(&padding, stream + 4, sizeof(padding));
+	if (main_stream_len != stream_len || padding != 0) {
+		err = -EINVAL;
+		goto out_free;
+	}
+
+	cmd = kzalloc_obj(*cmd, GFP_KERNEL);
+	if (!cmd) {
+		err = -ENOMEM;
+		goto out_free;
+	}
+
+	off = 8;
+	memcpy(&cmd->regs.tpu_border_colour_table, stream + off, sizeof(u64));
+	off += sizeof(u64);
+	memcpy(&cmd->regs.cdm_ctrl_stream_base, stream + off, sizeof(u64));
+	off += sizeof(u64);
+	memcpy(&cmd->regs.cdm_context_state_base_addr, stream + off,
+	       sizeof(u64));
+	off += sizeof(u64);
+	memcpy(&cmd->regs.cdm_resume_pds1, stream + off, sizeof(u32));
+	off += sizeof(u32);
+	if (off < stream_len) {
+		memcpy(&cmd->regs.cdm_item, stream + off, sizeof(u32));
+		off += sizeof(u32);
+	}
+	if (off < stream_len) {
+		memcpy(&cmd->regs.compute_cluster, stream + off, sizeof(u32));
+		off += sizeof(u32);
+	}
+	if (off < stream_len) {
+		memcpy(&cmd->regs.tpu_tag_cdm_ctrl, stream + off, sizeof(u32));
+		off += sizeof(u32);
+	}
+
+	job->cmd = cmd;
+	job->cmd_len = sizeof(*cmd);
+	drm_info_once(from_pvr_device(job->pvr_dev),
+		      "Laguna accepted compact direct Volcanic compute stream (len=%u)\n",
+		      stream_len);
+
+out_free:
+	kfree(stream);
+	return err;
+}
+
 static int pvr_laguna_translate_cmd_compute_csf4(struct pvr_job *job,
 						 u64 ctrl_stream_base)
 {
@@ -2784,6 +2860,10 @@ static int pvr_laguna_translate_cmd_compute_csf4(struct pvr_job *job,
 	u32 max_temp = src->num_temp_regions;
 	u32 stride = 0;
 	bool use_v2;
+
+	if (!cb_queue && src->regs.cdm_ctrl_stream_base &&
+	    ctx_state_va && IS_ALIGNED(ctx_state_va, SZ_4K))
+		cb_queue = ctx_state_va;
 
 	if (!cb_queue || !IS_ALIGNED(cb_queue, 256) ||
 	    cb_queue >= PVR_LAGUNA_PM_VA_LIMIT ||

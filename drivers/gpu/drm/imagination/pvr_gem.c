@@ -7,6 +7,7 @@
 
 #include <drm/drm_gem.h>
 #include <drm/drm_prime.h>
+#include <drm/drm_print.h>
 
 #include <linux/compiler.h>
 #include <linux/compiler_attributes.h>
@@ -15,6 +16,7 @@
 #include <linux/dma-mapping.h>
 #include <linux/err.h>
 #include <linux/gfp.h>
+#include <linux/iommu.h>
 #include <linux/iosys-map.h>
 #include <linux/log2.h>
 #include <linux/mutex.h>
@@ -325,6 +327,37 @@ struct drm_gem_object *pvr_gem_create_object(struct drm_device *drm_dev, size_t 
 	gem_obj->funcs = &pvr_gem_object_funcs;
 
 	return gem_obj;
+}
+
+/**
+ * pvr_gem_prime_import() - Import a DMA-BUF into a PowerVR GEM object
+ * @drm_dev: DRM device importing the buffer.
+ * @dma_buf: DMA-BUF to import.
+ *
+ * Thin wrapper around drm_gem_prime_import() that logs DMA/IOMMU context once
+ * if import fails (e.g. Direction B dc9x00 -> powervr EINVAL diagnosis).
+ *
+ * Return:
+ *  * The imported GEM object on success, or
+ *  * An ERR_PTR()-encoded negative error code on failure.
+ */
+struct drm_gem_object *pvr_gem_prime_import(struct drm_device *drm_dev,
+					    struct dma_buf *dma_buf)
+{
+	struct drm_gem_object *obj = drm_gem_prime_import(drm_dev, dma_buf);
+
+	if (IS_ERR(obj)) {
+		struct iommu_domain *dom = iommu_get_domain_for_dev(drm_dev->dev);
+
+		drm_warn_once(drm_dev,
+			      "PRIME import failed (%ld): size=%zu dma_mask=0x%llx dma_attr=%d iommu_dom=%d\n",
+			      PTR_ERR(obj), dma_buf->size,
+			      dma_get_mask(drm_dev->dev),
+			      (int)device_get_dma_attr(drm_dev->dev),
+			      dom ? (int)dom->type : -1);
+	}
+
+	return obj;
 }
 
 /**

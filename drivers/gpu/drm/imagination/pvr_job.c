@@ -233,8 +233,17 @@ pvr_compute_job_fw_cmd_init(struct pvr_job *job,
 		return -EINVAL;
 
 	job->fw_ccb_cmd_type = ROGUE_FWIF_CCB_CMD_TYPE_CDM;
-	err = pvr_fw_cmd_init(job->pvr_dev, job, &pvr_cmd_compute_stream,
-			      args->cmd_stream, args->cmd_stream_len);
+	if (job->pvr_dev->laguna &&
+	    pvr_device_has_feature(job->pvr_dev,
+				   PVR_FEATURE_CDM_USER_MODE_QUEUE) &&
+	    args->cmd_stream_len >= 36U && args->cmd_stream_len <= 48U) {
+		err = pvr_laguna_parse_direct_compute_stream(job,
+							     args->cmd_stream,
+							     args->cmd_stream_len);
+	} else {
+		err = pvr_fw_cmd_init(job->pvr_dev, job, &pvr_cmd_compute_stream,
+				      args->cmd_stream, args->cmd_stream_len);
+	}
 	if (err)
 		return err;
 
