@@ -376,9 +376,16 @@ hwrt_v29_init_pm_render_state(struct pvr_hwrt_dataset *hwrt,
 {
 	struct pvr_device *pvr_dev = hwrt->pvr_dev;
 	struct pvr_laguna_pm_render_state hdr = {};
+	struct pvr_gem_object *mlist_obj = NULL;
 	struct pvr_gem_object *mta_obj;
 	struct pvr_vm_context *vm_ctx;
+	u64 mlist_va = rt_data_args->pm_mlist_dev_addr;
+	u64 vheap_va = args->geom_data_args.vheap_table_dev_addr;
 	u64 mta_va = rt_data_args->macrotile_array_dev_addr;
+	u64 mlist_range;
+	u64 mlist_off;
+	u64 mlist_rem;
+	u64 mlist_size;
 	u64 mta_range;
 	u64 mta_off;
 	u64 mta_rem;
@@ -389,12 +396,40 @@ hwrt_v29_init_pm_render_state(struct pvr_hwrt_dataset *hwrt,
 	if (!mta_va || !IS_ALIGNED(mta_va, PVR_LAGUNA_PM_RENDER_STATE_ALIGN_BYTES))
 		return -EINVAL;
 
+	if (vheap_va &&
+	    (vheap_va >= PVR_LAGUNA_PM_VA_LIMIT ||
+	     !IS_ALIGNED(vheap_va, PVR_LAGUNA_VHEAP_TABLE_ALIGN_BYTES)))
+		return -EINVAL;
+
 	if (slice_idx > 0 && mta_va == args->rt_data_args[0].macrotile_array_dev_addr)
 		return -EINVAL;
 
 	vm_ctx = hwrt->free_lists[0]->vm_ctx;
 	if (!vm_ctx)
 		return -EINVAL;
+
+	if (mlist_va) {
+		if (mlist_va >= PVR_LAGUNA_PM_VA_LIMIT ||
+		    !IS_ALIGNED(mlist_va, PVR_LAGUNA_PM_MLIST_ALIGN_BYTES))
+			return -EINVAL;
+
+		mlist_obj = pvr_vm_find_gem_object_at(vm_ctx, mlist_va,
+						      &mlist_off, &mlist_rem,
+						      &mlist_range);
+		if (!mlist_obj)
+			return -EINVAL;
+
+		mlist_size = pvr_gem_object_size(mlist_obj);
+		if ((mlist_obj->flags & DRM_PVR_BO_ALLOW_CPU_USERSPACE_ACCESS) ||
+		    !(mlist_obj->flags & DRM_PVR_BO_PM_FW_PROTECT) ||
+		    mlist_rem < PVR_LAGUNA_PM_MLIST_MIN_SIZE ||
+		    mlist_off > mlist_size ||
+		    mlist_size - mlist_off < PVR_LAGUNA_PM_MLIST_MIN_SIZE) {
+			pvr_gem_object_put(mlist_obj);
+			return -EINVAL;
+		}
+		pvr_gem_object_put(mlist_obj);
+	}
 
 	mta_obj = pvr_vm_find_gem_object_at(vm_ctx, mta_va, &mta_off,
 					    &mta_rem, &mta_range);
@@ -478,6 +513,7 @@ hwrt_data_init_fw_structure(struct pvr_file *pvr_file,
 			goto err_put_raa_obj;
 
 		memset(data_v29, 0, sizeof(*data_v29));
+		hwrt_data->data.rgn_header_dev_addr = rt_data_args->region_header_dev_addr;
 		data_v29->pm_mlist_dev_addr = rt_data_args->macrotile_array_dev_addr;
 		for (int i = 0; i < ARRAY_SIZE(hwrt->free_lists); i++) {
 			pvr_fw_object_get_fw_addr(hwrt->free_lists[i]->fw_obj,

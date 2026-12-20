@@ -2313,6 +2313,8 @@ int pvr_laguna_translate_cmd_geom(struct pvr_job *job)
 	dst->flags = flags;
 	dst->partial_render_geom_frag_fence = src->partial_render_geom_frag_fence;
 	dst->te_psgregion_addr = src->dummy_rgnhdr_init_geom_regs.te_psgregion_addr;
+	if (!dst->te_psgregion_addr && pvr_laguna_use_abi_v29(job->pvr_dev))
+		dst->te_psgregion_addr = job->hwrt->data.rgn_header_dev_addr;
 	dst->brn61484_66333_live_rt = src->brn61484_66333_live_rt;
 
 	kfree(job->cmd);
