@@ -242,9 +242,31 @@ static int pvr_vm_bind_op_exec(struct pvr_vm_bind_op *bind_op)
 	return -EINVAL;
 }
 
+static void pvr_vm_bind_op_put_gpuvm_bo(struct pvr_vm_bind_op *bind_op)
+{
+	struct drm_gpuvm_bo *vm_bo = bind_op->gpuvm_bo;
+	struct drm_gem_object *obj;
+
+	if (!vm_bo)
+		return;
+
+	bind_op->gpuvm_bo = NULL;
+	obj = vm_bo->obj;
+
+	/*
+	 * Keep @obj alive across dma_resv_unlock() in case drm_gpuvm_bo_put()
+	 * drops the last reference to @vm_bo and frees @obj (and its resv).
+	 */
+	drm_gem_object_get(obj);
+	dma_resv_lock(obj->resv, NULL);
+	drm_gpuvm_bo_put(vm_bo);
+	dma_resv_unlock(obj->resv);
+	drm_gem_object_put(obj);
+}
+
 static void pvr_vm_bind_op_fini(struct pvr_vm_bind_op *bind_op)
 {
-	drm_gpuvm_bo_put(bind_op->gpuvm_bo);
+	pvr_vm_bind_op_put_gpuvm_bo(bind_op);
 
 	kfree(bind_op->new_va);
 	kfree(bind_op->prev_va);
@@ -405,6 +427,7 @@ pvr_vm_gpuva_map(struct drm_gpuva_op *op, void *op_ctx)
 
 	drm_gpuva_map(&ctx->vm_ctx->gpuvm_mgr, &ctx->new_va->base, &op->map);
 	drm_gpuva_link(&ctx->new_va->base, ctx->gpuvm_bo);
+	drm_gpuvm_bo_extobj_add(ctx->gpuvm_bo);
 	ctx->new_va = NULL;
 
 	return 0;
@@ -808,6 +831,9 @@ pvr_vm_map_common(struct pvr_vm_context *vm_ctx, struct pvr_gem_object *pvr_obj,
 		goto err_cleanup;
 
 	err = pvr_vm_bind_op_exec(&bind_op);
+
+	drm_gpuvm_bo_put(bind_op.gpuvm_bo);
+	bind_op.gpuvm_bo = NULL;
 
 	drm_gpuvm_exec_unlock(&vm_exec);
 
