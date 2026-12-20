@@ -2844,6 +2844,117 @@ out_free:
 	return err;
 }
 
+#define PVR_LAGUNA_DIRECT_FRAG_LEN	392U
+
+/*
+ * Accept Mesa FreePVR's 392-byte Volcanic CXTP-48-1536 FRAG stream
+ * (cxtp-48-1536.h sets has_cluster_grouping and has_gpu_multicore_support,
+ * inserting pixel_phantom at +0x16c, isp_oclqry_stride at +0x178, and
+ * execute_count at +0x184) without altering the 380-byte pvr_cmd_frag_stream
+ * layout used by existing harnesses.
+ */
+int pvr_laguna_parse_direct_frag_stream(struct pvr_job *job,
+					u64 stream_userptr, u32 stream_len)
+{
+	struct rogue_fwif_cmd_frag *cmd;
+	u32 main_stream_len;
+	u32 padding;
+	u32 off = 0;
+	u8 *stream;
+	int err = 0;
+
+	if (stream_len != PVR_LAGUNA_DIRECT_FRAG_LEN)
+		return -EINVAL;
+
+	stream = memdup_user(u64_to_user_ptr(stream_userptr), stream_len);
+	if (IS_ERR(stream))
+		return PTR_ERR(stream);
+
+	memcpy(&main_stream_len, stream + 0, sizeof(main_stream_len));
+	memcpy(&padding, stream + 4, sizeof(padding));
+	if (main_stream_len != stream_len || padding != 0) {
+		err = -EINVAL;
+		goto out_free;
+	}
+
+	cmd = kzalloc_obj(*cmd, GFP_KERNEL);
+	if (!cmd) {
+		err = -ENOMEM;
+		goto out_free;
+	}
+
+	off = 8;
+	memcpy(&cmd->regs.isp_scissor_base, stream + off, sizeof(u64));
+	off += sizeof(u64);
+	memcpy(&cmd->regs.isp_dbias_base, stream + off, sizeof(u64));
+	off += sizeof(u64);
+	memcpy(&cmd->regs.isp_oclqry_base, stream + off, sizeof(u64));
+	off += sizeof(u64);
+	memcpy(&cmd->regs.isp_zlsctl, stream + off, sizeof(u64));
+	off += sizeof(u64);
+	memcpy(&cmd->regs.isp_zload_store_base, stream + off, sizeof(u64));
+	off += sizeof(u64);
+	memcpy(&cmd->regs.isp_stencil_load_store_base, stream + off,
+	       sizeof(u64));
+	off += sizeof(u64);
+	memcpy(cmd->regs.pbe_word, stream + off, sizeof(cmd->regs.pbe_word));
+	off += sizeof(cmd->regs.pbe_word);
+	memcpy(&cmd->regs.tpu_border_colour_table, stream + off, sizeof(u64));
+	off += sizeof(u64);
+	memcpy(cmd->regs.pds_bgnd, stream + off, sizeof(cmd->regs.pds_bgnd));
+	off += sizeof(cmd->regs.pds_bgnd);
+	memcpy(cmd->regs.pds_pr_bgnd, stream + off,
+	       sizeof(cmd->regs.pds_pr_bgnd));
+	off += sizeof(cmd->regs.pds_pr_bgnd);
+	memcpy(cmd->regs.usc_clear_register, stream + off,
+	       sizeof(cmd->regs.usc_clear_register));
+	off += sizeof(cmd->regs.usc_clear_register);
+	memcpy(&cmd->regs.usc_pixel_output_ctrl, stream + off, sizeof(u32));
+	off += sizeof(u32);
+	memcpy(&cmd->regs.isp_bgobjdepth, stream + off, sizeof(u32));
+	off += sizeof(u32);
+	memcpy(&cmd->regs.isp_bgobjvals, stream + off, sizeof(u32));
+	off += sizeof(u32);
+	memcpy(&cmd->regs.isp_aa, stream + off, sizeof(u32));
+	off += sizeof(u32);
+	memcpy(&cmd->regs.isp_xtp_pipe_enable, stream + off, sizeof(u32));
+	off += sizeof(u32);
+	memcpy(&cmd->regs.isp_ctl, stream + off, sizeof(u32));
+	off += sizeof(u32);
+	memcpy(&cmd->regs.event_pixel_pds_info, stream + off, sizeof(u32));
+	off += sizeof(u32);
+	memcpy(&cmd->regs.pixel_phantom, stream + off, sizeof(u32));
+	off += sizeof(u32);
+	memcpy(&cmd->regs.view_idx, stream + off, sizeof(u32));
+	off += sizeof(u32);
+	memcpy(&cmd->regs.event_pixel_pds_data, stream + off, sizeof(u32));
+	off += sizeof(u32);
+	memcpy(&cmd->regs.isp_oclqry_stride, stream + off, sizeof(u32));
+	off += sizeof(u32);
+	memcpy(&cmd->zls_stride, stream + off, sizeof(u32));
+	off += sizeof(u32);
+	memcpy(&cmd->sls_stride, stream + off, sizeof(u32));
+	off += sizeof(u32);
+	memcpy(&cmd->execute_count, stream + off, sizeof(u32));
+	off += sizeof(u32);
+
+	if (WARN_ON_ONCE(off != PVR_LAGUNA_DIRECT_FRAG_LEN)) {
+		kfree(cmd);
+		err = -EINVAL;
+		goto out_free;
+	}
+
+	job->cmd = cmd;
+	job->cmd_len = sizeof(*cmd);
+	drm_info_once(from_pvr_device(job->pvr_dev),
+		      "Laguna accepted 392 B Mesa FRAG stream (isp_ctl=0x%x eot_pds=0x%x)\n",
+		      cmd->regs.isp_ctl, cmd->regs.event_pixel_pds_data);
+
+out_free:
+	kfree(stream);
+	return err;
+}
+
 static int pvr_laguna_translate_cmd_compute_csf4(struct pvr_job *job,
 						 u64 ctrl_stream_base)
 {
@@ -2852,6 +2963,7 @@ static int pvr_laguna_translate_cmd_compute_csf4(struct pvr_job *job,
 	u32 layout = READ_ONCE(laguna_cdm_csf4_layout);
 	u64 cb_queue = src->regs.cdm_cb_queue;
 	u64 ctx_state_va = src->regs.cdm_context_state_base_addr & ~0x7fULL;
+	u64 yuv_csc;
 	u64 stack_state;
 	u32 cdm_cb = src->regs.cdm_cb ? (u32)src->regs.cdm_cb :
 		     PVR_LAGUNA_CDM_CSF4_CB_DIRECT;
@@ -2861,11 +2973,19 @@ static int pvr_laguna_translate_cmd_compute_csf4(struct pvr_job *job,
 	u32 stride = 0;
 	bool use_v2;
 
-	if (!cb_queue && src->regs.cdm_ctrl_stream_base &&
-	    ctx_state_va && IS_ALIGNED(ctx_state_va, SZ_4K))
-		cb_queue = ctx_state_va;
+	/*
+	 * Do not alias cb_queue onto cdm_context_state_base_addr: CSF4 expects
+	 * a separate 4 KiB UMQ control page with UINT64_MAX ring slots at
+	 * +0x000..+0x180, rr_init=0 at +0x400, and zeroed stack_state at
+	 * +0x800. Mesa's context_state_bo is only 128 B logical (zeroed).
+	 */
+	if (!cb_queue) {
+		drm_warn_once(from_pvr_device(job->pvr_dev),
+			      "Laguna CSF4 compute requires explicit cdm_cb_queue (4 KiB UMQ page); refusing unsafe ctx_state aliasing\n");
+		return -EOPNOTSUPP;
+	}
 
-	if (!cb_queue || !IS_ALIGNED(cb_queue, 256) ||
+	if (!IS_ALIGNED(cb_queue, 256) ||
 	    cb_queue >= PVR_LAGUNA_PM_VA_LIMIT ||
 	    check_add_overflow(cb_queue, PVR_LAGUNA_CDM_STACK_STATE_OFFSET,
 			       &stack_state) ||
@@ -2892,6 +3012,11 @@ static int pvr_laguna_translate_cmd_compute_csf4(struct pvr_job *job,
 			   min_t(u32, 61U, 16384U / local_mem_bytes);
 	}
 
+	yuv_csc = src->regs.tpu_border_colour_table ?
+		  ((src->regs.tpu_border_colour_table >> 2) +
+		   PVR_VOLCANIC_YUV_CSC_BORDER_OFFSET) :
+		  0ULL;
+
 	if (use_v2) {
 		struct pvr_laguna_fwif_cmd_cdm_csf4_v2 *dst;
 
@@ -2902,7 +3027,7 @@ static int pvr_laguna_translate_cmd_compute_csf4(struct pvr_job *job,
 		dst->frame_num = src->common.frame_num;
 		dst->regs.tpu_border_colour_table =
 			src->regs.tpu_border_colour_table >> 2;
-		dst->regs.tpu_yuv_csc_coeff = PVR_LAGUNA_TPU_TAG_CDM_CTRL_DEFAULT;
+		dst->regs.tpu_yuv_csc_coeff = yuv_csc;
 		dst->regs.cdm_cb_queue = cb_queue;
 		dst->regs.cdm_cb_base = ctrl_stream_base;
 		dst->regs.cdm_cb = cdm_cb;
@@ -2938,7 +3063,7 @@ static int pvr_laguna_translate_cmd_compute_csf4(struct pvr_job *job,
 		dst->frame_num = src->common.frame_num;
 		dst->regs.tpu_border_colour_table =
 			src->regs.tpu_border_colour_table >> 2;
-		dst->regs.tpu_yuv_csc_coeff = PVR_LAGUNA_TPU_TAG_CDM_CTRL_DEFAULT;
+		dst->regs.tpu_yuv_csc_coeff = yuv_csc;
 		dst->regs.cdm_cb_queue = cb_queue;
 		dst->regs.cdm_cb_base = ctrl_stream_base;
 		dst->regs.cdm_cb = cdm_cb;

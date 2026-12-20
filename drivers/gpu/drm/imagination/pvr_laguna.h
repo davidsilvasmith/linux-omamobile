@@ -311,6 +311,8 @@ void pvr_laguna_copy_geom_cswitch_regs(const struct pvr_device *pvr_dev,
 int pvr_laguna_frag_ctx_state_size(struct pvr_device *pvr_dev);
 int pvr_laguna_parse_direct_compute_stream(struct pvr_job *job,
 					   u64 stream_userptr, u32 stream_len);
+int pvr_laguna_parse_direct_frag_stream(struct pvr_job *job,
+					u64 stream_userptr, u32 stream_len);
 int pvr_laguna_translate_cmd_compute(struct pvr_job *job);
 int pvr_laguna_translate_cmd_geom(struct pvr_job *job);
 void pvr_laguna_set_geom_pr_fence(struct pvr_job *job, u32 ufo_fw_addr, u32 seqno);

@@ -237,6 +237,9 @@ pvr_stream_process(struct pvr_device *pvr_dev, const struct pvr_stream_cmd_defs 
 	if (err)
 		return err;
 
+	if (stream_offset != main_stream_len)
+		return -EINVAL;
+
 	if (stream_offset < stream_size) {
 		err = pvr_stream_process_ext_stream(pvr_dev, cmd_defs, stream, stream_offset,
 						    stream_size, dest_out);

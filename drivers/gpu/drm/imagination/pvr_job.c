@@ -191,8 +191,16 @@ pvr_frag_job_fw_cmd_init(struct pvr_job *job,
 	job->fw_ccb_cmd_type = (args->flags & DRM_PVR_SUBMIT_JOB_FRAG_CMD_PARTIAL_RENDER) ?
 			       ROGUE_FWIF_CCB_CMD_TYPE_FRAG_PR :
 			       ROGUE_FWIF_CCB_CMD_TYPE_FRAG;
-	err = pvr_fw_cmd_init(job->pvr_dev, job, &pvr_cmd_frag_stream,
-			      args->cmd_stream, args->cmd_stream_len);
+	if (job->pvr_dev->laguna &&
+	    pvr_laguna_use_abi_v29(job->pvr_dev) &&
+	    args->cmd_stream_len == 392U) {
+		err = pvr_laguna_parse_direct_frag_stream(job,
+							  args->cmd_stream,
+							  args->cmd_stream_len);
+	} else {
+		err = pvr_fw_cmd_init(job->pvr_dev, job, &pvr_cmd_frag_stream,
+				      args->cmd_stream, args->cmd_stream_len);
+	}
 	if (err)
 		return err;
 
