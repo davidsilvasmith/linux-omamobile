@@ -10,6 +10,7 @@
 
 #include <drm/drm_gem.h>
 #include <drm/drm_print.h>
+#include <linux/math64.h>
 #include <linux/slab.h>
 #include <linux/xarray.h>
 #include <uapi/drm/pvr_drm.h>
@@ -52,6 +53,9 @@ free_list_create_kernel_structure(struct pvr_file *pvr_file,
 				  struct drm_pvr_ioctl_create_free_list_args *args,
 				  struct pvr_free_list *free_list)
 {
+	struct pvr_device *pvr_dev = pvr_file->pvr_dev;
+	u32 align_mask = pvr_dev->laguna ?
+			 PVR_LAGUNA_FREELIST_ALIGNMENT : FREE_LIST_ALIGNMENT;
 	struct pvr_gem_object *free_list_obj;
 	struct pvr_vm_context *vm_ctx;
 	u64 free_list_size;
@@ -65,10 +69,24 @@ free_list_create_kernel_structure(struct pvr_file *pvr_file,
 	    (args->initial_num_pages == args->max_num_pages && args->grow_num_pages))
 		return -EINVAL;
 
-	if ((args->initial_num_pages & FREE_LIST_ALIGNMENT) ||
-	    (args->max_num_pages & FREE_LIST_ALIGNMENT) ||
-	    (args->grow_num_pages & FREE_LIST_ALIGNMENT))
+	if ((args->initial_num_pages & align_mask) ||
+	    (args->max_num_pages & align_mask) ||
+	    (args->grow_num_pages & align_mask))
 		return -EINVAL;
+
+	if (pvr_dev->laguna) {
+		u32 ready_pages;
+
+		if (args->grow_num_pages > args->max_num_pages - args->initial_num_pages)
+			return -EINVAL;
+
+		ready_pages = div_u64(mul_u32_u32(args->initial_num_pages,
+						  args->grow_threshold), 100);
+		ready_pages = min(ready_pages, args->grow_num_pages);
+		ready_pages &= ~align_mask;
+		if (args->initial_num_pages <= ready_pages)
+			return -EINVAL;
+	}
 
 	vm_ctx = pvr_vm_context_lookup(pvr_file, args->vm_context_handle);
 	if (!vm_ctx)
@@ -332,7 +350,8 @@ pvr_free_list_grow(struct pvr_free_list *free_list, u32 num_pages)
 
 	mutex_lock(&free_list->lock);
 
-	if (num_pages & FREE_LIST_ALIGNMENT) {
+	if (num_pages & (pvr_dev->laguna ?
+			 PVR_LAGUNA_FREELIST_ALIGNMENT : FREE_LIST_ALIGNMENT)) {
 		err = -EINVAL;
 		goto err_unlock;
 	}
