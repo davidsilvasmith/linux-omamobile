@@ -275,6 +275,11 @@ enum drm_pvr_heap_id {
 	DRM_PVR_HEAP_VIS_TEST,
 	/** @DRM_PVR_HEAP_TRANSFER_FRAG: Transfer fragment heap. */
 	DRM_PVR_HEAP_TRANSFER_FRAG,
+	/**
+	 * @DRM_PVR_HEAP_VDM_DCE: Volcanic VDM/DCE component stream heap
+	 * (base 0xEB_0000_0000, 4 GiB). Size is 0 on non-Laguna devices.
+	 */
+	DRM_PVR_HEAP_VDM_DCE,
 
 	/**
 	 * @DRM_PVR_HEAP_COUNT: The number of heaps returned by

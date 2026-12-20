@@ -1025,6 +1025,12 @@ static const struct drm_pvr_heap pvr_heaps[] = {
 		.flags = 0,
 		.page_size_log2 = PVR_DEVICE_PAGE_SHIFT,
 	},
+	[DRM_PVR_HEAP_VDM_DCE] = {
+		.base = LAGUNA_VDM_DCE_HEAP_BASE,
+		.size = LAGUNA_VDM_DCE_HEAP_SIZE,
+		.flags = 0,
+		.page_size_log2 = PVR_DEVICE_PAGE_SHIFT,
+	},
 };
 
 int
@@ -1092,12 +1098,17 @@ pvr_heap_info_get(const struct pvr_device *pvr_dev,
 	if (query.heaps.count > ARRAY_SIZE(pvr_heaps))
 		query.heaps.count = ARRAY_SIZE(pvr_heaps);
 
-	/* Region header heap is only present if BRN63142 is present. */
+	/*
+	 * Region header heap is only present if BRN63142 is present.
+	 * VDM/DCE component stream heap is only present on Laguna GPUs.
+	 */
 	dest = query.heaps.array;
 	for (size_t i = 0; i < query.heaps.count; i++) {
 		struct drm_pvr_heap heap = pvr_heaps[i];
 
 		if (i == DRM_PVR_HEAP_RGNHDR && !PVR_HAS_QUIRK(pvr_dev, 63142))
+			heap.size = 0;
+		if (i == DRM_PVR_HEAP_VDM_DCE && !pvr_dev->laguna)
 			heap.size = 0;
 
 		err = PVR_UOBJ_SET(dest, query.heaps.stride, heap);
@@ -1160,11 +1171,13 @@ pvr_find_heap_containing(struct pvr_device *pvr_dev, u64 start, u64 size)
 	 * range completely encompasses the given range.
 	 */
 	for (u32 heap_id = 0; heap_id < ARRAY_SIZE(pvr_heaps); heap_id++) {
-		/* Filter heaps that present only with an associated quirk */
+		/* Filter heaps that present only with an associated quirk or device */
 		if (heap_id == DRM_PVR_HEAP_RGNHDR &&
 		    !PVR_HAS_QUIRK(pvr_dev, 63142)) {
 			continue;
 		}
+		if (heap_id == DRM_PVR_HEAP_VDM_DCE && !pvr_dev->laguna)
+			continue;
 
 		if (pvr_heap_contains_range(&pvr_heaps[heap_id], start, end))
 			return &pvr_heaps[heap_id];
