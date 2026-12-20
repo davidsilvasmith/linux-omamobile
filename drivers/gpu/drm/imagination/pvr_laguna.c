@@ -4290,18 +4290,115 @@ int pvr_laguna_wait_pow_off(struct pvr_device *pvr_dev)
 					 PVR_LAGUNA_FW_POW_OFF_TIMEOUT_US);
 }
 
+static void pvr_laguna_devfreq_acc_locked(struct pvr_laguna_data *laguna,
+					  u64 now_ns)
+{
+	u64 delta;
+
+	lockdep_assert_held(&laguna->devfreq_lock);
+
+	if (!laguna->devfreq_is_busy)
+		return;
+
+	if (now_ns > laguna->devfreq_active_since_ns) {
+		delta = now_ns - laguna->devfreq_active_since_ns;
+		if (U64_MAX - laguna->devfreq_busy_ns < delta)
+			laguna->devfreq_busy_ns = U64_MAX;
+		else
+			laguna->devfreq_busy_ns += delta;
+	}
+	laguna->devfreq_active_since_ns = now_ns;
+}
+
+void pvr_laguna_devfreq_job_begin(struct pvr_device *pvr_dev)
+{
+	struct pvr_laguna_data *laguna = pvr_dev->laguna;
+	unsigned long flags;
+	u64 now_ns;
+
+	if (!laguna)
+		return;
+
+	spin_lock_irqsave(&laguna->devfreq_lock, flags);
+	now_ns = ktime_get_ns();
+	if (!laguna->devfreq_active_jobs && !laguna->devfreq_is_busy) {
+		laguna->devfreq_is_busy = true;
+		laguna->devfreq_active_since_ns = now_ns;
+	}
+	if (laguna->devfreq_active_jobs < U32_MAX)
+		laguna->devfreq_active_jobs++;
+	spin_unlock_irqrestore(&laguna->devfreq_lock, flags);
+}
+
+void pvr_laguna_devfreq_job_end(struct pvr_device *pvr_dev)
+{
+	struct pvr_laguna_data *laguna = pvr_dev->laguna;
+	unsigned long flags;
+	u64 now_ns;
+
+	if (!laguna)
+		return;
+
+	spin_lock_irqsave(&laguna->devfreq_lock, flags);
+	now_ns = ktime_get_ns();
+	if (WARN_ON_ONCE(!laguna->devfreq_active_jobs)) {
+		spin_unlock_irqrestore(&laguna->devfreq_lock, flags);
+		return;
+	}
+	laguna->devfreq_active_jobs--;
+	if (!laguna->devfreq_active_jobs && laguna->devfreq_is_busy) {
+		pvr_laguna_devfreq_acc_locked(laguna, now_ns);
+		laguna->devfreq_is_busy = false;
+	}
+	spin_unlock_irqrestore(&laguna->devfreq_lock, flags);
+}
+
 static void pvr_laguna_devfreq_set_active(struct pvr_laguna_data *laguna,
 					  bool active)
 {
-	if (!laguna || !laguna->devfreq || laguna->devfreq_active == active)
+	unsigned long flags;
+	u64 now_ns;
+
+	if (!laguna || !laguna->devfreq)
 		return;
 
-	if (active)
-		devfreq_resume_device(laguna->devfreq);
-	else
-		devfreq_suspend_device(laguna->devfreq);
+	mutex_lock(&laguna->devfreq_pm_lock);
+	if (READ_ONCE(laguna->devfreq_active) == active) {
+		mutex_unlock(&laguna->devfreq_pm_lock);
+		return;
+	}
 
-	laguna->devfreq_active = active;
+	if (active) {
+		spin_lock_irqsave(&laguna->devfreq_lock, flags);
+		now_ns = ktime_get_ns();
+		laguna->devfreq_last_poll_ns = now_ns;
+		laguna->devfreq_busy_ns = 0;
+		if (laguna->devfreq_active_jobs) {
+			laguna->devfreq_is_busy = true;
+			laguna->devfreq_active_since_ns = now_ns;
+		} else {
+			laguna->devfreq_is_busy = false;
+		}
+		spin_unlock_irqrestore(&laguna->devfreq_lock, flags);
+		WRITE_ONCE(laguna->devfreq_active, true);
+		devfreq_resume_device(laguna->devfreq);
+	} else {
+		/*
+		 * Mark inactive before devfreq_suspend_device() so its final
+		 * devfreq_update_status() and any concurrent target() skip
+		 * clock/KCCB access and avoid false booting-busy spikes.
+		 */
+		WRITE_ONCE(laguna->devfreq_active, false);
+		devfreq_suspend_device(laguna->devfreq);
+		spin_lock_irqsave(&laguna->devfreq_lock, flags);
+		now_ns = ktime_get_ns();
+		pvr_laguna_devfreq_acc_locked(laguna, now_ns);
+		laguna->devfreq_is_busy = false;
+		laguna->devfreq_last_poll_ns = now_ns;
+		laguna->devfreq_busy_ns = 0;
+		spin_unlock_irqrestore(&laguna->devfreq_lock, flags);
+	}
+	mutex_unlock(&laguna->devfreq_pm_lock);
 }
 
 int pvr_laguna_fw_wait_boot(struct pvr_device *pvr_dev)
@@ -4618,7 +4715,8 @@ static int pvr_laguna_devfreq_target(struct device *dev, unsigned long *freq,
 	struct pvr_laguna_data *laguna = pvr_dev->laguna;
 	struct dev_pm_opp *opp;
 	unsigned long target_freq;
-	int err;
+	int rpm_ret;
+	int err = 0;
 
 	if (!laguna || !laguna->pf_state_clk)
 		return -ENODEV;
@@ -4630,11 +4728,28 @@ static int pvr_laguna_devfreq_target(struct device *dev, unsigned long *freq,
 	target_freq = dev_pm_opp_get_freq(opp);
 	dev_pm_opp_put(opp);
 
+	rpm_ret = pm_runtime_get_if_active(dev);
+	if (rpm_ret <= 0 || !READ_ONCE(laguna->devfreq_active)) {
+		unsigned long cached = READ_ONCE(laguna->core_freq_hz);
+
+		if (rpm_ret > 0)
+			pm_runtime_put_noidle(dev);
+		/*
+		 * Return 0 with cached rate rather than -EAGAIN/-EBUSY so
+		 * devfreq_monitor() does not spam dev_err() and
+		 * devfreq_update_status() does not record a phantom transition
+		 * to target_freq while inactive or suspending.
+		 */
+		*freq = cached ? cached : PVR_LAGUNA_GPU_INIT_FREQ_HZ;
+		return 0;
+	}
+
 	err = clk_set_rate(laguna->pf_state_clk, target_freq);
+	pm_runtime_put_noidle(dev);
 	if (err)
 		return err;
 
-	laguna->core_freq_hz = target_freq;
+	WRITE_ONCE(laguna->core_freq_hz, target_freq);
 	*freq = target_freq;
 	return 0;
 }
@@ -4657,13 +4772,89 @@ static int pvr_laguna_devfreq_get_dev_status(struct device *dev,
 	struct drm_device *drm_dev = platform_get_drvdata(pdev);
 	struct pvr_device *pvr_dev = to_pvr_device(drm_dev);
 	struct pvr_laguna_data *laguna = pvr_dev->laguna;
-	bool booting = laguna && READ_ONCE(laguna->fw_running) &&
-		       !READ_ONCE(laguna->fw_kccb_ready);
+	unsigned long flags;
+	u64 now_ns, total_ns, busy_ns;
+	u64 total_us, busy_us;
+	bool booting;
+	int rpm_ret;
+
+	if (!laguna) {
+		stat->current_frequency = PVR_LAGUNA_GPU_INIT_FREQ_HZ;
+		stat->total_time = 100U;
+		stat->busy_time = 0U;
+		return 0;
+	}
+
+	if (!READ_ONCE(laguna->devfreq_active)) {
+		unsigned long cached = READ_ONCE(laguna->core_freq_hz);
+
+		stat->current_frequency = cached ? cached :
+					  PVR_LAGUNA_GPU_INIT_FREQ_HZ;
+		stat->total_time = 100U;
+		stat->busy_time = 0U;
+		return 0;
+	}
+
+	rpm_ret = pm_runtime_get_if_active(dev);
+	if (rpm_ret <= 0) {
+		unsigned long cached = READ_ONCE(laguna->core_freq_hz);
+
+		stat->current_frequency = cached ? cached :
+					  PVR_LAGUNA_GPU_INIT_FREQ_HZ;
+		stat->total_time = 100U;
+		stat->busy_time = 0U;
+		return 0;
+	}
 
 	stat->current_frequency = pvr_laguna_get_core_clk_rate(pvr_dev);
-	stat->total_time = 100U;
-	stat->busy_time = (booting || !pvr_laguna_power_is_idle(pvr_dev)) ?
-			  100U : 0U;
+	pm_runtime_put_noidle(dev);
+
+	booting = READ_ONCE(laguna->fw_running) &&
+		  !READ_ONCE(laguna->fw_kccb_ready);
+
+	spin_lock_irqsave(&laguna->devfreq_lock, flags);
+	now_ns = ktime_get_ns();
+	if (!laguna->devfreq_last_poll_ns ||
+	    now_ns <= laguna->devfreq_last_poll_ns) {
+		laguna->devfreq_last_poll_ns = now_ns;
+		laguna->devfreq_busy_ns = 0;
+		if (laguna->devfreq_is_busy)
+			laguna->devfreq_active_since_ns = now_ns;
+		spin_unlock_irqrestore(&laguna->devfreq_lock, flags);
+		stat->total_time = 100U;
+		stat->busy_time = booting ? 100U : 0U;
+		return 0;
+	}
+
+	total_ns = now_ns - laguna->devfreq_last_poll_ns;
+	pvr_laguna_devfreq_acc_locked(laguna, now_ns);
+	busy_ns = laguna->devfreq_busy_ns;
+	laguna->devfreq_busy_ns = 0;
+	laguna->devfreq_last_poll_ns = now_ns;
+	spin_unlock_irqrestore(&laguna->devfreq_lock, flags);
+
+	if (booting || busy_ns > total_ns)
+		busy_ns = total_ns;
+
+	total_us = div_u64(total_ns, NSEC_PER_USEC);
+	if (!total_us) {
+		stat->total_time = 100U;
+		stat->busy_time = booting ? 100U : 0U;
+		return 0;
+	}
+
+	busy_us = div_u64(busy_ns, NSEC_PER_USEC);
+	if (busy_us > total_us)
+		busy_us = total_us;
+
+	/* Keep values below simple_ondemand's (1 << 24) pre-shift bound. */
+	while (total_us >= BIT_ULL(24)) {
+		total_us >>= 1;
+		busy_us >>= 1;
+	}
+
+	stat->total_time = (unsigned long)total_us;
+	stat->busy_time = (unsigned long)busy_us;
 	return 0;
 }
 
@@ -4675,8 +4866,8 @@ static struct devfreq_dev_profile pvr_laguna_devfreq_profile = {
 };
 
 static struct devfreq_simple_ondemand_data pvr_laguna_ondemand_data = {
-	.upthreshold = 45,
-	.downdifferential = 5,
+	.upthreshold = 75,
+	.downdifferential = 10,
 };
 
 static void pvr_laguna_devfreq_cooling_unregister(void *data)
@@ -4847,6 +5038,8 @@ static int pvr_laguna_power_init(struct pvr_device *pvr_dev)
 		laguna->mba_glue_intr_off = PVR_LAGUNA_MBA_GLUE_INTR_ITR_OFF;
 	}
 	spin_lock_init(&laguna->restart_lock);
+	spin_lock_init(&laguna->devfreq_lock);
+	mutex_init(&laguna->devfreq_pm_lock);
 	INIT_WORK(&laguna->restart_work, pvr_laguna_restart_worker);
 	if (!of_property_read_u32(dev->of_node, "init-frequency-hz",
 				  &init_freq_hz) &&

@@ -168,6 +168,15 @@ struct pvr_laguna_data {
 	struct devfreq *devfreq;
 	struct thermal_cooling_device *cooling;
 	bool devfreq_active;
+	/* Serializes devfreq suspend/resume transitions. */
+	struct mutex devfreq_pm_lock;
+	/* Protects devfreq busy-time window accumulation state. */
+	spinlock_t devfreq_lock;
+	u64 devfreq_busy_ns;
+	u64 devfreq_active_since_ns;
+	u64 devfreq_last_poll_ns;
+	u32 devfreq_active_jobs;
+	bool devfreq_is_busy;
 
 	/* SoC-parameterized secure FW carveout layout & MBA glue offset. */
 	bool is_malibu;
@@ -308,6 +317,8 @@ bool pvr_laguna_kccb_is_idle(struct pvr_device *pvr_dev);
 void pvr_laguna_fwccb_process(struct pvr_device *pvr_dev);
 void pvr_laguna_record_job_completed(struct pvr_device *pvr_dev, u32 job_type,
 				     u32 seqno, u32 ufo_val);
+void pvr_laguna_devfreq_job_begin(struct pvr_device *pvr_dev);
+void pvr_laguna_devfreq_job_end(struct pvr_device *pvr_dev);
 void pvr_laguna_init_fw_common_context(struct pvr_queue *queue, void *fw_ctx_map);
 void pvr_laguna_copy_cdm_cswitch_regs(const struct pvr_device *pvr_dev,
 				      void *fw_ctx_map,

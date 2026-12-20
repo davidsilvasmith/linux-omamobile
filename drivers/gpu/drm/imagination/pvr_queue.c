@@ -736,6 +736,8 @@ static void pvr_queue_submit_job_to_cccb(struct pvr_job *job)
 	 * happened on this queue.
 	 */
 	atomic_inc(&queue->in_flight_job_count);
+	if (queue->ctx->pvr_dev->laguna)
+		pvr_laguna_devfreq_job_begin(queue->ctx->pvr_dev);
 	pvr_queue_update_active_state(queue);
 
 	xa_for_each(&job->base.dependencies, index, fence) {
@@ -992,6 +994,7 @@ pvr_queue_timedout_job(struct drm_sched_job *s_job)
 				dma_fence_signal(job->done_fence);
 				pvr_job_release_pm_ref(job);
 				atomic_dec(&queue->in_flight_job_count);
+				pvr_laguna_devfreq_job_end(pvr_dev);
 			}
 			job->base.s_fence->parent = dma_fence_get(job->done_fence);
 		}
@@ -1113,6 +1116,8 @@ pvr_queue_signal_done_fences(struct pvr_queue *queue)
 			}
 			pvr_job_release_pm_ref(job);
 			atomic_dec(&queue->in_flight_job_count);
+			if (queue->ctx->pvr_dev->laguna)
+				pvr_laguna_devfreq_job_end(queue->ctx->pvr_dev);
 		}
 
 		if (queue->last_umq_done_fence == job->done_fence) {
@@ -1618,6 +1623,14 @@ void pvr_queue_destroy(struct pvr_queue *queue, bool cleanup_queue_entity)
 	drm_sched_fini(&queue->scheduler);
 	if (cleanup_queue_entity)
 		drm_sched_entity_fini(&queue->entity);
+
+	if (queue->ctx->pvr_dev->laguna) {
+		int remaining = atomic_xchg(&queue->in_flight_job_count, 0);
+
+		WARN_ON_ONCE(remaining < 0);
+		while (remaining-- > 0)
+			pvr_laguna_devfreq_job_end(queue->ctx->pvr_dev);
+	}
 
 	if (WARN_ON(queue->last_queued_job_scheduled_fence))
 		dma_fence_put(queue->last_queued_job_scheduled_fence);
