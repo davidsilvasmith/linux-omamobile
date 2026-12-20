@@ -147,8 +147,10 @@ calculate_free_list_ready_pages_locked(struct pvr_free_list *free_list, u32 page
 
 	/*
 	 * The number of pages must be a multiple of the free list align size.
+	 * Volcanic/Laguna DDK 26.1 aligns ready_pages to 8 pages (32 bytes).
 	 */
-	ready_pages &= ~FREE_LIST_ALIGNMENT;
+	ready_pages &= ~(free_list->pvr_dev->laguna ?
+			 PVR_LAGUNA_FREELIST_ALIGNMENT : FREE_LIST_ALIGNMENT);
 
 	return ready_pages;
 }
@@ -192,7 +194,7 @@ free_list_fw_init(void *cpu_ptr, void *priv)
 			(fw_data->freelist_dev_addr +
 			 ((u64)(fw_data->max_pages - fw_data->current_pages) *
 			  FREE_LIST_ENTRY_SIZE)) &
-			~((u64)ROGUE_BIF_PM_FREELIST_BASE_ADDR_ALIGNSIZE - 1);
+			~((u64)PVR_LAGUNA_FREELIST_BASE_ALIGN_BYTES - 1);
 	} else {
 		struct rogue_fwif_freelist *fw_data = cpu_ptr;
 
@@ -305,7 +307,9 @@ pvr_free_list_insert_node_locked(struct pvr_free_list_node *free_list_node)
 	start_page = free_list->max_pages - free_list->current_pages -
 		     free_list_node->num_pages;
 	offset = (start_page * FREE_LIST_ENTRY_SIZE) &
-		  ~((u64)ROGUE_BIF_PM_FREELIST_BASE_ADDR_ALIGNSIZE - 1);
+		  ~((u64)(free_list->pvr_dev->laguna ?
+			  PVR_LAGUNA_FREELIST_BASE_ALIGN_BYTES :
+			  ROGUE_BIF_PM_FREELIST_BASE_ADDR_ALIGNSIZE) - 1);
 
 	sgt = drm_gem_shmem_get_pages_sgt(&free_list_node->mem_obj->base);
 	if (WARN_ON(IS_ERR(sgt)))

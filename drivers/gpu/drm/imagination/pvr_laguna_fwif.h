@@ -621,6 +621,11 @@ static_assert(offsetof(struct pvr_laguna_fwif_hwrinfobuf, dm_overrun_cnt) ==
 static_assert(offsetof(struct pvr_laguna_fwif_hwrinfobuf, dm_rejected_cnt) ==
 	      PVR_LAGUNA_HWRINFOBUF_REJECTED_OFF);
 
+/* DDK 26.1 Volcanic freelist base alignment (32 B = 8 x 4 B entries). */
+#define PVR_LAGUNA_FREELIST_BASE_ALIGN_BYTES	32U
+#define PVR_LAGUNA_FREELIST_ALIGNMENT		\
+	((PVR_LAGUNA_FREELIST_BASE_ALIGN_BYTES / sizeof(u32)) - 1U)
+
 /* DDK 25.3 Volcanic RGXFWIF_FREELIST (72 bytes, verified against RGXCreateFreeList). */
 struct pvr_laguna_fwif_freelist {
 	u64 freelist_dev_addr;
