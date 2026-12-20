@@ -88,6 +88,8 @@
 #define MALIBU_MBFS_DESTINATION		0x14
 #define MALIBU_MBFS_TIMEOUT_MS		10000
 #define MALIBU_MBFS_TRANSITION_MS	3000
+#define MALIBU_MBFS_OPCODE		GENMASK(31, 28)
+#define MALIBU_MBFS_MAX_RO_OPCODE	0x7U
 #define MALIBU_MBFS_STATUS		GENMASK(31, 29)
 #define MALIBU_MBFS_HANDLE		GENMASK(27, 0)
 #define MALIBU_MBFS_DEFERRED		5
@@ -1394,6 +1396,38 @@ static int malibu_mbfs_request(struct malibu_cpm *cpm, const u32 *payload, u32 *
 	return malibu_cpm_request(cpm, MALIBU_MBFS_DESTINATION, payload,
 				  MALIBU_MBFS_TIMEOUT_MS, 0, reply);
 }
+
+/**
+ * malibu_cpm_mbfs_ro_xfer - send a read-only MBFS query (opcodes 0x0..0x7)
+ * @supplier: parent CPM device (google,malibu-cpm-io)
+ * @payload: 3-word MBFS request payload (opcode in bits [31:28])
+ * @reply: caller buffer receiving 3 u32 reply payload words
+ *
+ * Rejects write opcode 0x8 (and any opcode > 0x7) with -EPERM.
+ *
+ * Return: 0 on success or negative errno on failure.
+ */
+int malibu_cpm_mbfs_ro_xfer(struct device *supplier, const u32 payload[3],
+			    u32 reply[3])
+{
+	struct malibu_cpm *cpm;
+
+	if (!supplier || !payload || !reply)
+		return -EINVAL;
+	if (FIELD_GET(MALIBU_MBFS_OPCODE, payload[0]) > MALIBU_MBFS_MAX_RO_OPCODE)
+		return -EPERM;
+
+	guard(device)(supplier);
+	if (supplier->driver != &malibu_cpm_driver.driver)
+		return -EPROBE_DEFER;
+
+	cpm = dev_get_drvdata(supplier);
+	if (!cpm)
+		return -EPROBE_DEFER;
+
+	return malibu_mbfs_request(cpm, payload, reply);
+}
+EXPORT_SYMBOL_GPL(malibu_cpm_mbfs_ro_xfer);
 
 static int malibu_mbfs_lookup(struct malibu_cpm *cpm, u32 parent, const char *name, u32 *handle)
 {
