@@ -127,6 +127,13 @@
 #define VOLCANIC_DXT_48_1536_NUM_USCS			6U
 #define VOLCANIC_DXT_48_1536_JONES_BIF_ID		8U
 
+/* Volcanic CXTP-48-1536 (Malibu/Kodiak) topology (3 SPUs, Jones bank 12). */
+#define VOLCANIC_CXTP_48_1536_NUM_SPUS			3U
+#define VOLCANIC_CXTP_48_1536_JONES_BIF_ID		12U
+
+/* MMU_FAULT_STATUS2[11:0] sideband tag mask. */
+#define VOLCANIC_CR_MMU_FAULT_STATUS2_TAG_SB_MASK	GENMASK_ULL(11, 0)
+
 /*
  * Volcanic MMUv4 (MMU_VERSION = 4) L0 page table entry AXCACHE attribute bits.
  * Retains 40-bit VA (PC[39:30], PD[29:21], PT[20:12]) and 40-bit PA, adding

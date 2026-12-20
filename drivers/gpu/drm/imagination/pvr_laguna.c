@@ -76,6 +76,11 @@ static unsigned int laguna_cdm_tasks_stride;
 module_param_named(cdm_tasks_stride, laguna_cdm_tasks_stride, uint, 0644);
 MODULE_PARM_DESC(cdm_tasks_stride,
 		 "Volcanic CDM per-workgroup local/common-store task stride override in bytes (default 0 uses hardware dynamic allocation)");
+
+static unsigned int laguna_cdm_csf4_layout;
+module_param_named(cdm_csf4_layout, laguna_cdm_csf4_layout, uint, 0644);
+MODULE_PARM_DESC(cdm_csf4_layout,
+		 "Volcanic CSF4 CDM command layout: 0=auto (v2 144 B on abi>=0x29, v1 136 B otherwise), 1=v1 (136 B), 2=v2 (144 B)");
 #define PVR_LAGUNA_GPU_CTRL_POWER_GATE_ACK	BIT(1)
 #define PVR_LAGUNA_GPU_CTRL_ACK_MASK		(PVR_LAGUNA_GPU_CTRL_POWER_OFF_ACK | \
 						 PVR_LAGUNA_GPU_CTRL_POWER_GATE_ACK)
@@ -1281,13 +1286,13 @@ static const char *pvr_laguna_mmu_level_name(u32 level)
 	}
 }
 
-static const char *pvr_laguna_mmu_req_name(u32 bank, u32 req_id, bool fbm,
-					   bool writeback)
+static const char *pvr_laguna_mmu_req_name(u32 jones_bif_id, u32 bank,
+					   u32 req_id, bool fbm, bool writeback)
 {
 	if (fbm)
 		return writeback ? "FBM-hdr" : "FBM";
 
-	if (bank == VOLCANIC_DXT_48_1536_JONES_BIF_ID) {
+	if (bank == jones_bif_id) {
 		if (req_id == 0)
 			return "IPP";
 		if (req_id <= 14)
@@ -1309,7 +1314,7 @@ static const char *pvr_laguna_mmu_req_name(u32 bank, u32 req_id, bool fbm,
 		return "Jones";
 	}
 
-	if (bank < VOLCANIC_DXT_48_1536_JONES_BIF_ID)
+	if (bank < jones_bif_id)
 		return (bank & 1U) ? "SPU-BIFB" : "SPU-BIFA";
 
 	return writeback ? "WB" : "unknown";
@@ -1319,7 +1324,10 @@ static void pvr_laguna_log_mmu_fault(struct pvr_device *pvr_dev,
 				     const char *tag, u64 status1, u64 status2)
 {
 	struct pvr_laguna_data *laguna = pvr_dev->laguna;
-	u32 level, req_id, pc_ctx, ftype, bank;
+	u32 jones_bif_id = (laguna && laguna->is_malibu) ?
+			   VOLCANIC_CXTP_48_1536_JONES_BIF_ID :
+			   VOLCANIC_DXT_48_1536_JONES_BIF_ID;
+	u32 level, req_id, pc_ctx, ftype, bank, tag_sb;
 	bool valid, rnw, fbm, wb;
 	u64 va;
 
@@ -1336,12 +1344,14 @@ static void pvr_laguna_log_mmu_fault(struct pvr_device *pvr_dev,
 	bank = FIELD_GET(VOLCANIC_CR_MMU_FAULT_STATUS2_BIF_ID_MASK, status2);
 	wb = !!(status2 & VOLCANIC_CR_MMU_FAULT_STATUS2_WRITEBACK_EN);
 	fbm = !!(status2 & VOLCANIC_CR_MMU_FAULT_STATUS2_FBM_FAULT_EN);
+	tag_sb = FIELD_GET(VOLCANIC_CR_MMU_FAULT_STATUS2_TAG_SB_MASK, status2);
 
 	drm_err(from_pvr_device(pvr_dev),
-		"Laguna MMU fault [%s]: valid=%u %s va=%#llx level=%s(%u) pc=%u bank=%u req=%s(%#x) type=%u last_cdm(cs=%#llx ctx=%#llx stk=%#llx flg=%#x)\n",
+		"Laguna MMU fault [%s]: valid=%u %s va=%#llx level=%s(%u) pc=%u bank=%u req=%s(%#x) sb=%#x type=%u last_cdm(cs=%#llx ctx=%#llx stk=%#llx flg=%#x)\n",
 		tag, valid ? 1U : 0U, rnw ? "read" : "write", va,
 		pvr_laguna_mmu_level_name(level), level, pc_ctx, bank,
-		pvr_laguna_mmu_req_name(bank, req_id, fbm, wb), req_id, ftype,
+		pvr_laguna_mmu_req_name(jones_bif_id, bank, req_id, fbm, wb),
+		req_id, tag_sb, ftype,
 		laguna ? READ_ONCE(laguna->last_cdm_cs_base) : 0ULL,
 		laguna ? READ_ONCE(laguna->last_cdm_ctx_state_base) : 0ULL,
 		laguna ? READ_ONCE(laguna->last_cdm_stack_base) : 0ULL,
@@ -2458,6 +2468,123 @@ int pvr_laguna_translate_cmd_transfer(struct pvr_job *job)
 	return 0;
 }
 
+static int pvr_laguna_translate_cmd_compute_csf4(struct pvr_job *job,
+						 u64 ctrl_stream_base)
+{
+	struct pvr_laguna_data *laguna = job->pvr_dev->laguna;
+	const struct rogue_fwif_cmd_compute *src = job->cmd;
+	u32 layout = READ_ONCE(laguna_cdm_csf4_layout);
+	u64 cb_queue = src->regs.cdm_cb_queue;
+	u64 ctx_state_va = src->regs.cdm_context_state_base_addr & ~0x7fULL;
+	u64 stack_state;
+	u32 cdm_cb = src->regs.cdm_cb ? (u32)src->regs.cdm_cb :
+		     PVR_LAGUNA_CDM_CSF4_CB_DIRECT;
+	u32 flags = PVR_LAGUNA_CDM_CSF4_FLAG_DIRECT_STREAM;
+	u32 local_mem_bytes = READ_ONCE(laguna_cdm_tasks_stride);
+	u32 max_temp = src->num_temp_regions;
+	u32 stride = 0;
+	bool use_v2;
+
+	if (!cb_queue || !IS_ALIGNED(cb_queue, 256) ||
+	    cb_queue >= PVR_LAGUNA_PM_VA_LIMIT ||
+	    check_add_overflow(cb_queue, PVR_LAGUNA_CDM_STACK_STATE_OFFSET,
+			       &stack_state) ||
+	    stack_state >= PVR_LAGUNA_PM_VA_LIMIT)
+		return -EINVAL;
+	if (!ctx_state_va || ctx_state_va >= PVR_LAGUNA_PM_VA_LIMIT)
+		return -EINVAL;
+
+	if (layout == 0U)
+		use_v2 = pvr_laguna_use_abi_v29(job->pvr_dev);
+	else if (layout == 1U)
+		use_v2 = false;
+	else if (layout == 2U)
+		use_v2 = true;
+	else
+		return -EINVAL;
+
+	if (src->flags & ROGUE_COMPUTE_FLAG_PREVENT_ALL_OVERLAP)
+		flags |= PVR_LAGUNA_CDM_FLAG_PREVENT_ALL_OVERLAP;
+
+	if (local_mem_bytes > 0) {
+		stride = local_mem_bytes;
+		max_temp = local_mem_bytes >= 16384U ? 1U :
+			   min_t(u32, 61U, 16384U / local_mem_bytes);
+	}
+
+	if (use_v2) {
+		struct pvr_laguna_fwif_cmd_cdm_csf4_v2 *dst;
+
+		dst = kzalloc_obj(*dst, GFP_KERNEL);
+		if (!dst)
+			return -ENOMEM;
+
+		dst->frame_num = src->common.frame_num;
+		dst->regs.tpu_border_colour_table =
+			src->regs.tpu_border_colour_table >> 2;
+		dst->regs.tpu_yuv_csc_coeff = PVR_LAGUNA_TPU_TAG_CDM_CTRL_DEFAULT;
+		dst->regs.cdm_cb_queue = cb_queue;
+		dst->regs.cdm_cb_base = ctrl_stream_base;
+		dst->regs.cdm_cb = cdm_cb;
+		dst->regs.cdm_stack_state = stack_state;
+		dst->regs.cdm_resume_pds1 = src->regs.cdm_resume_pds1;
+		dst->regs.cdm_context_state_base_addr = ctx_state_va;
+		dst->regs.cdm_item = src->regs.cdm_item;
+		dst->regs.compute_cluster = src->regs.compute_cluster;
+		dst->flags = flags;
+		dst->max_num_temp_regions = max_temp;
+		dst->usc_tasks_stride = stride;
+		dst->execute_count = src->execute_count;
+
+		WRITE_ONCE(laguna->last_cdm_cs_base, dst->regs.cdm_cb_base);
+		WRITE_ONCE(laguna->last_cdm_ctx_state_base,
+			   dst->regs.cdm_context_state_base_addr);
+		WRITE_ONCE(laguna->last_cdm_stack_base, dst->regs.cdm_stack_state);
+		WRITE_ONCE(laguna->last_cdm_flags, dst->flags);
+
+		kfree(job->cmd);
+		job->cmd = dst;
+		job->cmd_len = sizeof(*dst);
+		return 0;
+	}
+
+	{
+		struct pvr_laguna_fwif_cmd_cdm_csf4 *dst;
+
+		dst = kzalloc_obj(*dst, GFP_KERNEL);
+		if (!dst)
+			return -ENOMEM;
+
+		dst->frame_num = src->common.frame_num;
+		dst->regs.tpu_border_colour_table =
+			src->regs.tpu_border_colour_table >> 2;
+		dst->regs.tpu_yuv_csc_coeff = PVR_LAGUNA_TPU_TAG_CDM_CTRL_DEFAULT;
+		dst->regs.cdm_cb_queue = cb_queue;
+		dst->regs.cdm_cb_base = ctrl_stream_base;
+		dst->regs.cdm_cb = cdm_cb;
+		dst->regs.cdm_stack_state = stack_state;
+		dst->regs.cdm_resume_pds1 = src->regs.cdm_resume_pds1;
+		dst->regs.cdm_context_state_base_addr = ctx_state_va;
+		dst->regs.cdm_item = src->regs.cdm_item;
+		dst->regs.compute_cluster = src->regs.compute_cluster;
+		dst->flags = flags;
+		dst->max_num_temp_regions = max_temp;
+		dst->usc_tasks_stride = stride;
+		dst->execute_count = src->execute_count;
+
+		WRITE_ONCE(laguna->last_cdm_cs_base, dst->regs.cdm_cb_base);
+		WRITE_ONCE(laguna->last_cdm_ctx_state_base,
+			   dst->regs.cdm_context_state_base_addr);
+		WRITE_ONCE(laguna->last_cdm_stack_base, dst->regs.cdm_stack_state);
+		WRITE_ONCE(laguna->last_cdm_flags, dst->flags);
+
+		kfree(job->cmd);
+		job->cmd = dst;
+		job->cmd_len = sizeof(*dst);
+		return 0;
+	}
+}
+
 int pvr_laguna_translate_cmd_compute(struct pvr_job *job)
 {
 	struct pvr_laguna_data *laguna = job->pvr_dev->laguna;
@@ -2465,6 +2592,7 @@ int pvr_laguna_translate_cmd_compute(struct pvr_job *job)
 	struct pvr_laguna_fwif_cmd_cdm *dst;
 	u64 ctrl_stream_base;
 	u32 local_mem_bytes;
+	bool has_umq;
 
 	if (!laguna || !src || job->cmd_len < sizeof(*src))
 		return -EINVAL;
@@ -2473,14 +2601,14 @@ int pvr_laguna_translate_cmd_compute(struct pvr_job *job)
 	 * On Volcanic cores where cdm_control_stream_format is in [2, 4]
 	 * (e.g. Kodiak CXTP-48-1536, format 4), pvr_device_has_feature() reports
 	 * PVR_FEATURE_CDM_USER_MODE_QUEUE, so pvr_stream_defs.c populates
-	 * regs.cdm_cb_base and stream_start_offset instead of
-	 * regs.cdm_ctrl_stream_base.
+	 * regs.cdm_cb_queue, regs.cdm_cb_base, regs.cdm_cb, and
+	 * stream_start_offset, and the FW consumes CSF4 RGXFWIF_CMDCDM
+	 * (136 B v1 / 144 B v2) instead of the 120 B CSF5 layout.
 	 */
+	has_umq = pvr_device_has_feature(job->pvr_dev,
+					 PVR_FEATURE_CDM_USER_MODE_QUEUE);
 	ctrl_stream_base = src->regs.cdm_ctrl_stream_base;
-	if (!ctrl_stream_base &&
-	    pvr_device_has_feature(job->pvr_dev,
-				   PVR_FEATURE_CDM_USER_MODE_QUEUE) &&
-	    src->regs.cdm_cb_base) {
+	if (!ctrl_stream_base && has_umq && src->regs.cdm_cb_base) {
 		if (check_add_overflow(src->regs.cdm_cb_base,
 				       (u64)src->stream_start_offset,
 				       &ctrl_stream_base))
@@ -2489,6 +2617,10 @@ int pvr_laguna_translate_cmd_compute(struct pvr_job *job)
 	if (!ctrl_stream_base || !IS_ALIGNED(ctrl_stream_base, 4) ||
 	    ctrl_stream_base >= PVR_LAGUNA_PM_VA_LIMIT)
 		return -EINVAL;
+
+	if (has_umq)
+		return pvr_laguna_translate_cmd_compute_csf4(job,
+							     ctrl_stream_base);
 
 	dst = kzalloc_obj(*dst, GFP_KERNEL);
 	if (!dst)

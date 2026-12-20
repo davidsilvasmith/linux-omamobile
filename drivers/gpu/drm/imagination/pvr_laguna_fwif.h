@@ -174,6 +174,105 @@ static_assert(offsetof(struct pvr_laguna_fwif_cmd_cdm, max_num_temp_regions) == 
 static_assert(offsetof(struct pvr_laguna_fwif_cmd_cdm, usc_tasks_stride) == 0x4c);
 static_assert(offsetof(struct pvr_laguna_fwif_cmd_cdm, wgp_checksum) == 0x58);
 
+/*
+ * Volcanic CSF4 (cdm_control_stream_format 2..4, e.g. Kodiak CXTP-48-1536
+ * at format 4) CDM FWIF command constants and layouts, reconciled against
+ * freesilicon/mesa@3a58c1afc src/imagination/vulkan/winsys/pvrsrvkm/
+ * pvr_srv_job_compute.c.
+ */
+#define PVR_LAGUNA_CDM_CSF4_FLAG_DIRECT_STREAM	BIT(8)
+#define PVR_LAGUNA_CDM_CSF4_CB_DIRECT		0xffffffffU
+#define PVR_LAGUNA_CDM_STACK_STATE_OFFSET	0x800ULL
+
+struct pvr_laguna_fwif_cdm_regs_csf4 {
+	u64 tpu_border_colour_table;
+	u64 tpu_yuv_csc_coeff;
+	u64 cdm_cb_queue;
+	u64 cdm_cb_base;
+	u32 cdm_cb;
+	u32 pad_2c;
+	u64 cdm_stack_state;
+	u64 cdm_resume_pds1;
+	u64 cdm_context_state_base_addr;
+	u32 cdm_item;
+	u32 compute_cluster;
+} __aligned(8);
+static_assert(sizeof(struct pvr_laguna_fwif_cdm_regs_csf4) == 72);
+static_assert(offsetof(struct pvr_laguna_fwif_cdm_regs_csf4, cdm_cb_queue) == 0x10);
+static_assert(offsetof(struct pvr_laguna_fwif_cdm_regs_csf4, cdm_cb_base) == 0x18);
+static_assert(offsetof(struct pvr_laguna_fwif_cdm_regs_csf4, cdm_cb) == 0x20);
+static_assert(offsetof(struct pvr_laguna_fwif_cdm_regs_csf4, cdm_stack_state) == 0x28);
+static_assert(offsetof(struct pvr_laguna_fwif_cdm_regs_csf4, cdm_resume_pds1) == 0x30);
+static_assert(offsetof(struct pvr_laguna_fwif_cdm_regs_csf4, cdm_context_state_base_addr) == 0x38);
+
+struct pvr_laguna_fwif_cmd_cdm_csf4 {
+	u32 frame_num;
+	u32 pad_04;
+	struct pvr_laguna_fwif_cdm_regs_csf4 regs;
+	u32 flags;
+	u32 max_num_of_tasks;
+	u32 max_num_temp_regions;
+	u32 usc_tasks_stride;
+	u32 pad_60;
+	u32 execute_count;
+	u64 secure_csw[4];
+} __aligned(8);
+static_assert(sizeof(struct pvr_laguna_fwif_cmd_cdm_csf4) == 136);
+static_assert(sizeof(struct pvr_laguna_fwif_ccb_cmd_header) +
+	      sizeof(struct pvr_laguna_fwif_cmd_cdm_csf4) == 152);
+static_assert(offsetof(struct pvr_laguna_fwif_cmd_cdm_csf4, regs) == 0x08);
+static_assert(offsetof(struct pvr_laguna_fwif_cmd_cdm_csf4, flags) == 0x50);
+static_assert(offsetof(struct pvr_laguna_fwif_cmd_cdm_csf4, max_num_temp_regions) == 0x58);
+static_assert(offsetof(struct pvr_laguna_fwif_cmd_cdm_csf4, usc_tasks_stride) == 0x5c);
+
+/*
+ * Release DDK 26.1+ (build_options bit 3 cleared) inserts an 8-byte slot
+ * between cdm_cb_queue (+0x18) and cdm_cb_base (+0x28), extending CSF4
+ * RGXFWIF_CMDCDM from 136 B to 144 B (160 B with 16-byte cCCB header).
+ */
+struct pvr_laguna_fwif_cdm_regs_csf4_v2 {
+	u64 tpu_border_colour_table;
+	u64 tpu_yuv_csc_coeff;
+	u64 cdm_cb_queue;
+	u64 reserved_20;
+	u64 cdm_cb_base;
+	u32 cdm_cb;
+	u32 pad_34;
+	u64 cdm_stack_state;
+	u64 cdm_resume_pds1;
+	u64 cdm_context_state_base_addr;
+	u32 cdm_item;
+	u32 compute_cluster;
+} __aligned(8);
+static_assert(sizeof(struct pvr_laguna_fwif_cdm_regs_csf4_v2) == 80);
+static_assert(offsetof(struct pvr_laguna_fwif_cdm_regs_csf4_v2, cdm_cb_queue) == 0x10);
+static_assert(offsetof(struct pvr_laguna_fwif_cdm_regs_csf4_v2, cdm_cb_base) == 0x20);
+static_assert(offsetof(struct pvr_laguna_fwif_cdm_regs_csf4_v2, cdm_cb) == 0x28);
+static_assert(offsetof(struct pvr_laguna_fwif_cdm_regs_csf4_v2, cdm_stack_state) == 0x30);
+static_assert(offsetof(struct pvr_laguna_fwif_cdm_regs_csf4_v2, cdm_resume_pds1) == 0x38);
+static_assert(offsetof(struct pvr_laguna_fwif_cdm_regs_csf4_v2,
+		       cdm_context_state_base_addr) == 0x40);
+
+struct pvr_laguna_fwif_cmd_cdm_csf4_v2 {
+	u32 frame_num;
+	u32 pad_04;
+	struct pvr_laguna_fwif_cdm_regs_csf4_v2 regs;
+	u32 flags;
+	u32 max_num_of_tasks;
+	u32 max_num_temp_regions;
+	u32 usc_tasks_stride;
+	u32 pad_68;
+	u32 execute_count;
+	u64 secure_csw[4];
+} __aligned(8);
+static_assert(sizeof(struct pvr_laguna_fwif_cmd_cdm_csf4_v2) == 144);
+static_assert(sizeof(struct pvr_laguna_fwif_ccb_cmd_header) +
+	      sizeof(struct pvr_laguna_fwif_cmd_cdm_csf4_v2) == 160);
+static_assert(offsetof(struct pvr_laguna_fwif_cmd_cdm_csf4_v2, regs) == 0x08);
+static_assert(offsetof(struct pvr_laguna_fwif_cmd_cdm_csf4_v2, flags) == 0x58);
+static_assert(offsetof(struct pvr_laguna_fwif_cmd_cdm_csf4_v2, max_num_temp_regions) == 0x60);
+static_assert(offsetof(struct pvr_laguna_fwif_cmd_cdm_csf4_v2, usc_tasks_stride) == 0x64);
+
 /* DDK 25.3 Client CCB control structure size (32 bytes, RGXCreateCCB). */
 #define PVR_LAGUNA_FWIF_CCCB_CTL_SIZE		32U
 
