@@ -60,6 +60,18 @@ struct pvr_context {
 	/** @ctx_id: FW context ID. */
 	u32 ctx_id;
 
+	/** @cdm_umq_bo: Kernel-owned 4 KiB CSF4 CDM UMQ control page (Laguna). */
+	struct pvr_gem_object *cdm_umq_bo;
+
+	/** @cdm_umq_cpu: Persistent kernel CPU mapping of @cdm_umq_bo. */
+	void *cdm_umq_cpu;
+
+	/** @cdm_umq_va: Kernel-private GPU VA of @cdm_umq_bo in @vm_ctx. */
+	u64 cdm_umq_va;
+
+	/** @cdm_umq_slot: Slot index allocated in @vm_ctx->umq_ida. */
+	u32 cdm_umq_slot;
+
 	/**
 	 * @faulty: Set to 1 when the context queues had unfinished job when
 	 * a GPU reset happened.

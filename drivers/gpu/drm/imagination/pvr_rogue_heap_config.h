@@ -34,6 +34,13 @@
 
 /* 0x00_0040_0000 - 0x7F_FFC0_0000 **/
 /* 4 MiB to 512 GiB, size of 512 GiB less 4 MiB : RESERVED */
+/*
+ * Kernel-only Laguna CSF4 CDM UMQ control-page slots (not exposed to
+ * userspace in pvr_heaps[]; strictly below GENERAL_HEAP and PM_VA_LIMIT).
+ */
+#define LAGUNA_CDM_UMQ_VA_BASE		0x7FF0000000ull
+#define LAGUNA_CDM_UMQ_MAX_SLOTS	256U
+#define LAGUNA_CDM_UMQ_VA_SIZE		((unsigned long long)LAGUNA_CDM_UMQ_MAX_SLOTS * SZ_4K)
 
 /* 0x80_0000_0000 ************************************************************/
 

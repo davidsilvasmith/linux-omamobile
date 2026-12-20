@@ -649,6 +649,13 @@ pvr_queue_prepare_job(struct drm_sched_job *sched_job,
 	 *		internal_dep = pvr_queue_get_job_xxxx_fence(queue, job);
 	 */
 
+	/* Serialize Laguna CSF4 jobs sharing the context's kernel-owned UMQ page. */
+	if (!internal_dep && job->use_kernel_umq &&
+	    queue->last_umq_done_fence &&
+	    !dma_fence_is_signaled(queue->last_umq_done_fence)) {
+		internal_dep = dma_fence_get(queue->last_umq_done_fence);
+	}
+
 	/* The paired job fence should come last, when everything else is ready. */
 	if (!internal_dep)
 		internal_dep = pvr_queue_get_paired_frag_job_dep(job);
@@ -831,6 +838,16 @@ static struct dma_fence *pvr_queue_run_job(struct drm_sched_job *sched_job)
 		err = pvr_job_get_pm_ref(job->paired_job);
 		if (WARN_ON(err))
 			return ERR_PTR(err);
+	}
+
+	if (job->use_kernel_umq) {
+		struct pvr_queue *queue = container_of(job->base.sched,
+						       struct pvr_queue, scheduler);
+
+		pvr_laguna_reset_cdm_umq_page(job->ctx->cdm_umq_bo,
+					      job->ctx->cdm_umq_cpu);
+		dma_fence_put(queue->last_umq_done_fence);
+		queue->last_umq_done_fence = dma_fence_get(job->done_fence);
 	}
 
 	/* Submit our job to the CCCB */
@@ -1563,6 +1580,9 @@ void pvr_queue_destroy(struct pvr_queue *queue, bool cleanup_queue_entity)
 
 	if (WARN_ON(queue->last_queued_job_scheduled_fence))
 		dma_fence_put(queue->last_queued_job_scheduled_fence);
+
+	dma_fence_put(queue->last_umq_done_fence);
+	queue->last_umq_done_fence = NULL;
 
 	pvr_queue_cleanup_fw_context(queue);
 

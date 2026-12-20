@@ -21,6 +21,7 @@
 #include <linux/err.h>
 #include <linux/errno.h>
 #include <linux/gfp_types.h>
+#include <linux/idr.h>
 #include <linux/kref.h>
 #include <linux/mutex.h>
 #include <linux/stddef.h>
@@ -50,6 +51,9 @@ struct pvr_vm_context {
 
 	/** @lock: Global lock on this VM. */
 	struct mutex lock;
+
+	/** @umq_ida: Slot allocator for kernel-owned Laguna CSF4 CDM UMQ pages. */
+	struct ida umq_ida;
 
 	/**
 	 * @fw_mem_ctx_obj: Firmware object representing firmware memory
@@ -257,7 +261,7 @@ static int
 pvr_vm_bind_op_map_init(struct pvr_vm_bind_op *bind_op,
 			struct pvr_vm_context *vm_ctx,
 			struct pvr_gem_object *pvr_obj, u64 offset,
-			u64 device_addr, u64 size)
+			u64 device_addr, u64 size, bool allow_internal_umq)
 {
 	struct drm_gem_object *obj = gem_from_pvr_gem(pvr_obj);
 	const bool is_user = vm_ctx != vm_ctx->pvr_dev->kernel_vm_ctx;
@@ -269,8 +273,16 @@ pvr_vm_bind_op_map_init(struct pvr_vm_bind_op *bind_op,
 	if (check_add_overflow(offset, size, &offset_plus_size))
 		return -EINVAL;
 
-	if (is_user &&
-	    !pvr_find_heap_containing(vm_ctx->pvr_dev, device_addr, size)) {
+	if (allow_internal_umq) {
+		if (offset != 0 || size != SZ_4K ||
+		    !IS_ALIGNED(device_addr, SZ_4K) ||
+		    device_addr < LAGUNA_CDM_UMQ_VA_BASE ||
+		    device_addr >= LAGUNA_CDM_UMQ_VA_BASE + LAGUNA_CDM_UMQ_VA_SIZE ||
+		    (pvr_obj->flags & DRM_PVR_BO_ALLOW_CPU_USERSPACE_ACCESS) ||
+		    !(pvr_obj->flags & DRM_PVR_BO_BYPASS_DEVICE_CACHE))
+			return -EINVAL;
+	} else if (is_user &&
+		   !pvr_find_heap_containing(vm_ctx->pvr_dev, device_addr, size)) {
 		return -EINVAL;
 	}
 
@@ -632,6 +644,7 @@ pvr_vm_create_context(struct pvr_device *pvr_dev, bool is_userspace_context)
 		       0, 1ULL << device_addr_bits, 0, 0, &pvr_vm_gpuva_ops);
 
 	mutex_init(&vm_ctx->lock);
+	ida_init(&vm_ctx->umq_ida);
 	kref_init(&vm_ctx->ref_count);
 
 	return vm_ctx;
@@ -664,6 +677,8 @@ pvr_vm_context_release(struct kref *ref_count)
 	pvr_vm_unmap_all(vm_ctx);
 
 	pvr_mmu_context_destroy(vm_ctx->mmu_ctx);
+	WARN_ON(!ida_is_empty(&vm_ctx->umq_ida));
+	ida_destroy(&vm_ctx->umq_ida);
 	drm_gem_private_object_fini(&vm_ctx->dummy_gem);
 	mutex_destroy(&vm_ctx->lock);
 
@@ -763,9 +778,10 @@ pvr_vm_lock_extra(struct drm_gpuvm_exec *vm_exec)
  *    destroy the mapping (returned from pvr_vm_gpuva_map or
  *    pvr_vm_gpuva_remap).
  */
-int
-pvr_vm_map(struct pvr_vm_context *vm_ctx, struct pvr_gem_object *pvr_obj,
-	   u64 pvr_obj_offset, u64 device_addr, u64 size)
+static int
+pvr_vm_map_common(struct pvr_vm_context *vm_ctx, struct pvr_gem_object *pvr_obj,
+		  u64 pvr_obj_offset, u64 device_addr, u64 size,
+		  bool allow_internal_umq)
 {
 	struct pvr_vm_bind_op bind_op = {0};
 	struct drm_gpuvm_exec vm_exec = {
@@ -780,7 +796,7 @@ pvr_vm_map(struct pvr_vm_context *vm_ctx, struct pvr_gem_object *pvr_obj,
 
 	int err = pvr_vm_bind_op_map_init(&bind_op, vm_ctx, pvr_obj,
 					  pvr_obj_offset, device_addr,
-					  size);
+					  size, allow_internal_umq);
 
 	if (err)
 		return err;
@@ -801,6 +817,56 @@ err_cleanup:
 	pvr_vm_bind_op_fini(&bind_op);
 
 	return err;
+}
+
+int
+pvr_vm_map(struct pvr_vm_context *vm_ctx, struct pvr_gem_object *pvr_obj,
+	   u64 pvr_obj_offset, u64 device_addr, u64 size)
+{
+	return pvr_vm_map_common(vm_ctx, pvr_obj, pvr_obj_offset,
+				 device_addr, size, false);
+}
+
+static bool pvr_va_overlaps_laguna_umq(u64 addr, u64 size)
+{
+	u64 end;
+
+	if (!size)
+		return false;
+	if (check_add_overflow(addr, size, &end))
+		return true;
+
+	return addr < LAGUNA_CDM_UMQ_VA_BASE + LAGUNA_CDM_UMQ_VA_SIZE &&
+	       end > LAGUNA_CDM_UMQ_VA_BASE;
+}
+
+int
+pvr_vm_alloc_cdm_umq_slot(struct pvr_vm_context *vm_ctx,
+			  struct pvr_gem_object *pvr_obj,
+			  u32 *slot_out, u64 *va_out)
+{
+	int slot;
+	u64 va;
+	int err;
+
+	if (!vm_ctx || !pvr_obj || !slot_out || !va_out)
+		return -EINVAL;
+
+	slot = ida_alloc_range(&vm_ctx->umq_ida, 0,
+			       LAGUNA_CDM_UMQ_MAX_SLOTS - 1U, GFP_KERNEL);
+	if (slot < 0)
+		return slot;
+
+	va = LAGUNA_CDM_UMQ_VA_BASE + (u64)slot * SZ_4K;
+	err = pvr_vm_map_common(vm_ctx, pvr_obj, 0, va, SZ_4K, true);
+	if (err) {
+		ida_free(&vm_ctx->umq_ida, slot);
+		return err;
+	}
+
+	*slot_out = (u32)slot;
+	*va_out = va;
+	return 0;
 }
 
 /**
@@ -894,12 +960,35 @@ pvr_vm_unmap_obj(struct pvr_vm_context *vm_ctx, struct pvr_gem_object *pvr_obj,
  *  * Any error encountered by drm_gpuva_find,
  *  * Any error encountered by pvr_vm_unmap_obj_locked.
  */
+void
+pvr_vm_free_cdm_umq_slot(struct pvr_vm_context *vm_ctx,
+			 struct pvr_gem_object *pvr_obj,
+			 u32 slot, u64 va)
+{
+	struct drm_gpuva *va_node;
+
+	if (!vm_ctx || !pvr_obj)
+		return;
+
+	mutex_lock(&vm_ctx->lock);
+	va_node = drm_gpuva_find(&vm_ctx->gpuvm_mgr, va, SZ_4K);
+	if (va_node && !WARN_ON(va_node->gem.obj != gem_from_pvr_gem(pvr_obj)))
+		WARN_ON(pvr_vm_unmap_obj_locked(vm_ctx, pvr_obj, va, SZ_4K));
+	mutex_unlock(&vm_ctx->lock);
+
+	ida_free(&vm_ctx->umq_ida, slot);
+}
+
 int
 pvr_vm_unmap(struct pvr_vm_context *vm_ctx, u64 device_addr, u64 size)
 {
 	struct pvr_gem_object *pvr_obj;
 	struct drm_gpuva *va;
 	int err;
+
+	if (vm_ctx != vm_ctx->pvr_dev->kernel_vm_ctx &&
+	    pvr_va_overlaps_laguna_umq(device_addr, size))
+		return -EINVAL;
 
 	mutex_lock(&vm_ctx->lock);
 

@@ -38,6 +38,12 @@ struct pvr_vm_context *pvr_vm_create_context(struct pvr_device *pvr_dev,
 int pvr_vm_map(struct pvr_vm_context *vm_ctx,
 	       struct pvr_gem_object *pvr_obj, u64 pvr_obj_offset,
 	       u64 device_addr, u64 size);
+int pvr_vm_alloc_cdm_umq_slot(struct pvr_vm_context *vm_ctx,
+			      struct pvr_gem_object *pvr_obj,
+			      u32 *slot_out, u64 *va_out);
+void pvr_vm_free_cdm_umq_slot(struct pvr_vm_context *vm_ctx,
+			      struct pvr_gem_object *pvr_obj,
+			      u32 slot, u64 va);
 int pvr_vm_unmap_obj(struct pvr_vm_context *vm_ctx,
 		     struct pvr_gem_object *pvr_obj,
 		     u64 device_addr, u64 size);

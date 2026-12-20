@@ -193,7 +193,8 @@ pvr_frag_job_fw_cmd_init(struct pvr_job *job,
 			       ROGUE_FWIF_CCB_CMD_TYPE_FRAG;
 	if (job->pvr_dev->laguna &&
 	    pvr_laguna_use_abi_v29(job->pvr_dev) &&
-	    args->cmd_stream_len == 392U) {
+	    (args->cmd_stream_len == PVR_LAGUNA_DIRECT_FRAG_LEN ||
+	     args->cmd_stream_len == PVR_LAGUNA_DIRECT_FRAG_ZLS_LEN)) {
 		err = pvr_laguna_parse_direct_frag_stream(job,
 							  args->cmd_stream,
 							  args->cmd_stream_len);

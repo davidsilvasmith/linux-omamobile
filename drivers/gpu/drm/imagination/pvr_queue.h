@@ -128,6 +128,15 @@ struct pvr_queue {
 	 */
 	struct dma_fence *last_queued_job_scheduled_fence;
 
+	/**
+	 * @last_umq_done_fence: Done fence of the last Laguna CSF4 compute job
+	 * using the context's kernel-owned 4 KiB UMQ control page.
+	 *
+	 * Ensures strictly one in-flight job touches the shared UMQ page at a
+	 * time before pvr_queue_run_job() re-initializes it.
+	 */
+	struct dma_fence *last_umq_done_fence;
+
 	/** @cccb: Client Circular Command Buffer. */
 	struct pvr_cccb cccb;
 

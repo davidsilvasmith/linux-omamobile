@@ -28,14 +28,21 @@ struct clk;
 struct device;
 struct device_link;
 struct firmware;
+struct pvr_context;
 struct pvr_device;
 struct pvr_fw_object;
+struct pvr_gem_object;
 struct pvr_job;
 struct pvr_power_sequence_ops;
 struct pvr_queue;
 struct rogue_fwif_cdm_registers_cswitch;
 struct rogue_fwif_kccb_cmd;
 struct tipc_chan;
+
+/* Mesa FreePVR Volcanic CXTP-48-1536 direct FRAG stream sizes (with/without ZLS). */
+#define PVR_LAGUNA_DIRECT_FRAG_LEN		392U
+#define PVR_LAGUNA_DIRECT_FRAG_ZLS_LEN		(PVR_LAGUNA_DIRECT_FRAG_LEN + \
+						 3U * sizeof(u64))
 
 /* Laguna PowerVR firmware carveout layout (gpu_fw@b9f00000, 33 MiB no-map). */
 #define PVR_LAGUNA_FW_CARVEOUT_MIN_SIZE		0x02100000ULL /* 33 MiB */
@@ -309,6 +316,10 @@ void pvr_laguna_copy_geom_cswitch_regs(const struct pvr_device *pvr_dev,
 				       void *fw_ctx_map,
 				       const struct rogue_fwif_geom_registers_caswitch *src);
 int pvr_laguna_frag_ctx_state_size(struct pvr_device *pvr_dev);
+int pvr_laguna_cdm_umq_init(struct pvr_context *ctx);
+void pvr_laguna_cdm_umq_fini(struct pvr_context *ctx);
+void pvr_laguna_reset_cdm_umq_page(struct pvr_gem_object *pvr_obj,
+				   void *cpu_ptr);
 int pvr_laguna_parse_direct_compute_stream(struct pvr_job *job,
 					   u64 stream_userptr, u32 stream_len);
 int pvr_laguna_parse_direct_frag_stream(struct pvr_job *job,

@@ -377,9 +377,13 @@ int pvr_context_create(struct pvr_file *pvr_file, struct drm_pvr_ioctl_create_co
 	if (err)
 		goto err_free_ctx_data;
 
-	err = pvr_context_create_queues(ctx, args, ctx->data);
+	err = pvr_laguna_cdm_umq_init(ctx);
 	if (err)
 		goto err_free_ctx_id;
+
+	err = pvr_context_create_queues(ctx, args, ctx->data);
+	if (err)
+		goto err_fini_umq;
 
 	err = init_fw_objs(ctx, args, ctx->data);
 	if (err)
@@ -406,6 +410,9 @@ err_destroy_fw_obj:
 
 err_destroy_queues:
 	pvr_context_destroy_queues(ctx, true);
+
+err_fini_umq:
+	pvr_laguna_cdm_umq_fini(ctx);
 
 err_free_ctx_id:
 	/*
@@ -441,6 +448,7 @@ pvr_context_release(struct kref *ref_count)
 
 	xa_erase(&pvr_dev->ctx_ids, ctx->ctx_id);
 	pvr_context_destroy_queues(ctx, false);
+	pvr_laguna_cdm_umq_fini(ctx);
 	pvr_fw_object_destroy(ctx->fw_obj);
 	kfree(ctx->data);
 	pvr_vm_context_put(ctx->vm_ctx);

@@ -83,6 +83,15 @@ struct pvr_job {
 	/** @hwrt: HWRT object. Will be NULL for compute and transfer jobs. */
 	struct pvr_hwrt_data *hwrt;
 
+	/** @zls_words: Optional 24-byte Volcanic ZLS_WORD0..2 trailer (416 B FRAG). */
+	u64 zls_words[3];
+
+	/**
+	 * @use_kernel_umq: True if this Laguna CSF4 compute job uses the
+	 * context's kernel-owned 4 KiB UMQ control page.
+	 */
+	bool use_kernel_umq;
+
 	/**
 	 * @has_pm_ref: True if the job has a power ref, thus forcing the GPU to stay on until
 	 * the job is done.
