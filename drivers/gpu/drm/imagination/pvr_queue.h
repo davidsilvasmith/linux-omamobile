@@ -133,9 +133,20 @@ struct pvr_queue {
 	 * using the context's kernel-owned 4 KiB UMQ control page.
 	 *
 	 * Ensures strictly one in-flight job touches the shared UMQ page at a
-	 * time before pvr_queue_run_job() re-initializes it.
+	 * time before pvr_queue_run_job() re-initializes it. Protected by
+	 * @scheduler.job_list_lock; cleared on completion, timeout, or queue
+	 * kill so the fence's context reference cannot form a ctx -> queue ->
+	 * fence -> ctx cycle.
 	 */
 	struct dma_fence *last_umq_done_fence;
+
+	/**
+	 * @killed: True once pvr_queue_kill() has run.
+	 *
+	 * Protected by @scheduler.job_list_lock; prevents a racing
+	 * pvr_queue_run_job() from re-arming @last_umq_done_fence after kill.
+	 */
+	bool killed;
 
 	/** @cccb: Client Circular Command Buffer. */
 	struct pvr_cccb cccb;

@@ -650,10 +650,20 @@ pvr_queue_prepare_job(struct drm_sched_job *sched_job,
 	 */
 
 	/* Serialize Laguna CSF4 jobs sharing the context's kernel-owned UMQ page. */
-	if (!internal_dep && job->use_kernel_umq &&
-	    queue->last_umq_done_fence &&
-	    !dma_fence_is_signaled(queue->last_umq_done_fence)) {
-		internal_dep = dma_fence_get(queue->last_umq_done_fence);
+	if (!internal_dep && job->use_kernel_umq) {
+		struct dma_fence *stale_umq = NULL;
+
+		spin_lock(&queue->scheduler.job_list_lock);
+		if (queue->last_umq_done_fence) {
+			if (!dma_fence_is_signaled(queue->last_umq_done_fence)) {
+				internal_dep = dma_fence_get(queue->last_umq_done_fence);
+			} else {
+				stale_umq = queue->last_umq_done_fence;
+				queue->last_umq_done_fence = NULL;
+			}
+		}
+		spin_unlock(&queue->scheduler.job_list_lock);
+		dma_fence_put(stale_umq);
 	}
 
 	/* The paired job fence should come last, when everything else is ready. */
@@ -843,11 +853,18 @@ static struct dma_fence *pvr_queue_run_job(struct drm_sched_job *sched_job)
 	if (job->use_kernel_umq) {
 		struct pvr_queue *queue = container_of(job->base.sched,
 						       struct pvr_queue, scheduler);
+		struct dma_fence *old_umq;
 
 		pvr_laguna_reset_cdm_umq_page(job->ctx->cdm_umq_bo,
 					      job->ctx->cdm_umq_cpu);
-		dma_fence_put(queue->last_umq_done_fence);
-		queue->last_umq_done_fence = dma_fence_get(job->done_fence);
+		spin_lock(&queue->scheduler.job_list_lock);
+		old_umq = queue->last_umq_done_fence;
+		if (!queue->killed)
+			queue->last_umq_done_fence = dma_fence_get(job->done_fence);
+		else
+			queue->last_umq_done_fence = NULL;
+		spin_unlock(&queue->scheduler.job_list_lock);
+		dma_fence_put(old_umq);
 	}
 
 	/* Submit our job to the CCCB */
@@ -962,6 +979,8 @@ pvr_queue_timedout_job(struct drm_sched_job *s_job)
 	drm_sched_stop(sched, s_job);
 
 	if (pvr_dev->laguna) {
+		struct dma_fence *old_umq;
+
 		pvr_laguna_dump_fw_state(pvr_dev, "job-timeout");
 		atomic_set(&queue->ctx->faulty, 1);
 		WRITE_ONCE(*queue->timeline_ufo.value,
@@ -976,6 +995,12 @@ pvr_queue_timedout_job(struct drm_sched_job *s_job)
 			}
 			job->base.s_fence->parent = dma_fence_get(job->done_fence);
 		}
+
+		spin_lock(&sched->job_list_lock);
+		old_umq = queue->last_umq_done_fence;
+		queue->last_umq_done_fence = NULL;
+		spin_unlock(&sched->job_list_lock);
+		dma_fence_put(old_umq);
 
 		mutex_lock(&pvr_dev->queues.lock);
 		list_move_tail(&queue->node, &pvr_dev->queues.idle);
@@ -1067,6 +1092,7 @@ bool pvr_queue_fence_is_native(struct dma_fence *f)
 static void
 pvr_queue_signal_done_fences(struct pvr_queue *queue)
 {
+	struct dma_fence *old_umq = NULL;
 	struct pvr_job *job, *tmp_job;
 	u32 cur_seqno;
 
@@ -1088,8 +1114,14 @@ pvr_queue_signal_done_fences(struct pvr_queue *queue)
 			pvr_job_release_pm_ref(job);
 			atomic_dec(&queue->in_flight_job_count);
 		}
+
+		if (queue->last_umq_done_fence == job->done_fence) {
+			old_umq = queue->last_umq_done_fence;
+			queue->last_umq_done_fence = NULL;
+		}
 	}
 	spin_unlock(&queue->scheduler.job_list_lock);
+	dma_fence_put(old_umq);
 }
 
 /**
@@ -1552,9 +1584,18 @@ void pvr_queue_device_post_reset(struct pvr_device *pvr_dev)
  */
 void pvr_queue_kill(struct pvr_queue *queue)
 {
+	struct dma_fence *old_umq;
+
 	drm_sched_entity_destroy(&queue->entity);
 	dma_fence_put(queue->last_queued_job_scheduled_fence);
 	queue->last_queued_job_scheduled_fence = NULL;
+
+	spin_lock(&queue->scheduler.job_list_lock);
+	queue->killed = true;
+	old_umq = queue->last_umq_done_fence;
+	queue->last_umq_done_fence = NULL;
+	spin_unlock(&queue->scheduler.job_list_lock);
+	dma_fence_put(old_umq);
 }
 
 /**
@@ -1581,8 +1622,10 @@ void pvr_queue_destroy(struct pvr_queue *queue, bool cleanup_queue_entity)
 	if (WARN_ON(queue->last_queued_job_scheduled_fence))
 		dma_fence_put(queue->last_queued_job_scheduled_fence);
 
-	dma_fence_put(queue->last_umq_done_fence);
-	queue->last_umq_done_fence = NULL;
+	if (WARN_ON(queue->last_umq_done_fence)) {
+		dma_fence_put(queue->last_umq_done_fence);
+		queue->last_umq_done_fence = NULL;
+	}
 
 	pvr_queue_cleanup_fw_context(queue);
 
