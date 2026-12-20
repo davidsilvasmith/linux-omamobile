@@ -901,6 +901,7 @@ pvr_vm_alloc_cdm_umq_slot(struct pvr_vm_context *vm_ctx,
  * @pvr_obj: Target PowerVR memory object.
  * @device_addr: Virtual device address at the start of the target mapping.
  * @size: Size of the target mapping.
+ * @interruptible: Whether dma_resv waits may be interrupted by signals.
  *
  * Return:
  *  * 0 on success,
@@ -915,13 +916,13 @@ pvr_vm_alloc_cdm_umq_slot(struct pvr_vm_context *vm_ctx,
 static int
 pvr_vm_unmap_obj_locked(struct pvr_vm_context *vm_ctx,
 			struct pvr_gem_object *pvr_obj,
-			u64 device_addr, u64 size)
+			u64 device_addr, u64 size, bool interruptible)
 {
 	struct pvr_vm_bind_op bind_op = {0};
 	struct drm_gpuvm_exec vm_exec = {
 		.vm = &vm_ctx->gpuvm_mgr,
-		.flags = DRM_EXEC_INTERRUPTIBLE_WAIT |
-			 DRM_EXEC_IGNORE_DUPLICATES,
+		.flags = DRM_EXEC_IGNORE_DUPLICATES |
+			 (interruptible ? DRM_EXEC_INTERRUPTIBLE_WAIT : 0),
 		.extra = {
 			.fn = pvr_vm_lock_extra,
 			.priv = &bind_op,
@@ -968,7 +969,7 @@ pvr_vm_unmap_obj(struct pvr_vm_context *vm_ctx, struct pvr_gem_object *pvr_obj,
 	int err;
 
 	mutex_lock(&vm_ctx->lock);
-	err = pvr_vm_unmap_obj_locked(vm_ctx, pvr_obj, device_addr, size);
+	err = pvr_vm_unmap_obj_locked(vm_ctx, pvr_obj, device_addr, size, true);
 	mutex_unlock(&vm_ctx->lock);
 
 	return err;
@@ -998,7 +999,8 @@ pvr_vm_free_cdm_umq_slot(struct pvr_vm_context *vm_ctx,
 	mutex_lock(&vm_ctx->lock);
 	va_node = drm_gpuva_find(&vm_ctx->gpuvm_mgr, va, SZ_4K);
 	if (va_node && !WARN_ON(va_node->gem.obj != gem_from_pvr_gem(pvr_obj)))
-		WARN_ON(pvr_vm_unmap_obj_locked(vm_ctx, pvr_obj, va, SZ_4K));
+		WARN_ON(pvr_vm_unmap_obj_locked(vm_ctx, pvr_obj, va, SZ_4K,
+						false));
 	mutex_unlock(&vm_ctx->lock);
 
 	ida_free(&vm_ctx->umq_ida, slot);
@@ -1021,7 +1023,7 @@ pvr_vm_unmap(struct pvr_vm_context *vm_ctx, u64 device_addr, u64 size)
 	if (va) {
 		pvr_obj = gem_to_pvr_gem(va->gem.obj);
 		err = pvr_vm_unmap_obj_locked(vm_ctx, pvr_obj,
-					      va->va.addr, va->va.range);
+					      va->va.addr, va->va.range, true);
 	} else {
 		err = -ENOENT;
 	}
@@ -1046,6 +1048,7 @@ pvr_vm_unmap_all(struct pvr_vm_context *vm_ctx)
 	for (;;) {
 		struct pvr_gem_object *pvr_obj;
 		struct drm_gpuva *va;
+		int err;
 
 		va = drm_gpuva_find_first(&vm_ctx->gpuvm_mgr,
 					  vm_ctx->gpuvm_mgr.mm_start,
@@ -1055,8 +1058,10 @@ pvr_vm_unmap_all(struct pvr_vm_context *vm_ctx)
 
 		pvr_obj = gem_to_pvr_gem(va->gem.obj);
 
-		WARN_ON(pvr_vm_unmap_obj_locked(vm_ctx, pvr_obj,
-						va->va.addr, va->va.range));
+		err = pvr_vm_unmap_obj_locked(vm_ctx, pvr_obj,
+					      va->va.addr, va->va.range, false);
+		if (WARN_ON(err))
+			break;
 	}
 
 	mutex_unlock(&vm_ctx->lock);
