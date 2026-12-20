@@ -1224,6 +1224,61 @@ err_unlock:
 }
 
 /**
+ * pvr_vm_find_gem_object_at() - Look up a buffer object containing a GPU VA.
+ * @vm_ctx: [IN] Target VM context.
+ * @device_addr: [IN] Virtual device address inside the target mapping.
+ * @bo_offset_out: [OUT] Byte offset within the backing GEM object. May be %NULL.
+ * @remaining_size_out: [OUT] Bytes remaining in the mapping from @device_addr.
+ *                      May be %NULL.
+ * @mapped_size_out: [OUT] Total size of the enclosing mapping. May be %NULL.
+ *
+ * Takes a reference on the returned buffer object that the caller must release
+ * with pvr_gem_object_put().
+ *
+ * Return:
+ *  * The PowerVR buffer object mapped across @device_addr if found, or
+ *  * %NULL otherwise.
+ */
+struct pvr_gem_object *
+pvr_vm_find_gem_object_at(struct pvr_vm_context *vm_ctx, u64 device_addr,
+			  u64 *bo_offset_out, u64 *remaining_size_out,
+			  u64 *mapped_size_out)
+{
+	struct pvr_gem_object *pvr_obj;
+	struct drm_gpuva *va;
+	u64 delta;
+
+	mutex_lock(&vm_ctx->lock);
+
+	va = drm_gpuva_find_first(&vm_ctx->gpuvm_mgr, device_addr, 1);
+	if (!va || device_addr < va->va.addr)
+		goto err_unlock;
+
+	delta = device_addr - va->va.addr;
+	if (delta >= va->va.range)
+		goto err_unlock;
+
+	pvr_obj = gem_to_pvr_gem(va->gem.obj);
+	pvr_gem_object_get(pvr_obj);
+
+	if (bo_offset_out)
+		*bo_offset_out = va->gem.offset + delta;
+	if (remaining_size_out)
+		*remaining_size_out = va->va.range - delta;
+	if (mapped_size_out)
+		*mapped_size_out = va->va.range;
+
+	mutex_unlock(&vm_ctx->lock);
+
+	return pvr_obj;
+
+err_unlock:
+	mutex_unlock(&vm_ctx->lock);
+
+	return NULL;
+}
+
+/**
  * pvr_vm_get_fw_mem_context: Get object representing firmware memory context
  * @vm_ctx: Target VM context.
  *

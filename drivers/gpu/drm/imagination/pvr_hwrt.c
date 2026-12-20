@@ -7,6 +7,7 @@
 #include "pvr_laguna.h"
 #include "pvr_rogue_cr_defs_client.h"
 #include "pvr_rogue_fwif.h"
+#include "pvr_vm.h"
 
 #include <drm/drm_gem.h>
 #include <linux/bitops.h>
@@ -356,12 +357,90 @@ hwrt_fw_data_init(void *cpu_ptr, void *priv)
 		memcpy(cpu_ptr, &hwrt_data->data, sizeof(hwrt_data->data));
 }
 
+static inline bool
+pvr_laguna_has_aux_pm_addr(const struct pvr_device *pvr_dev)
+{
+	/*
+	 * Feature (1, 0x10) bit 0 is unset on CXTP-48-1536, so
+	 * MListAndState +0x18 (aux_pm_dev_addr) remains zero.
+	 */
+	(void)pvr_dev;
+	return false;
+}
+
+static int
+hwrt_v29_init_pm_render_state(struct pvr_hwrt_dataset *hwrt,
+			      struct drm_pvr_ioctl_create_hwrt_dataset_args *args,
+			      struct drm_pvr_create_hwrt_rt_data_args *rt_data_args,
+			      u32 slice_idx)
+{
+	struct pvr_device *pvr_dev = hwrt->pvr_dev;
+	struct pvr_laguna_pm_render_state hdr = {};
+	struct pvr_gem_object *mta_obj;
+	struct pvr_vm_context *vm_ctx;
+	u64 mta_va = rt_data_args->macrotile_array_dev_addr;
+	u64 mta_range;
+	u64 mta_off;
+	u64 mta_rem;
+	u64 bo_size;
+	u8 *cpu_ptr;
+	int err = 0;
+
+	if (!mta_va || !IS_ALIGNED(mta_va, PVR_LAGUNA_PM_RENDER_STATE_ALIGN_BYTES))
+		return -EINVAL;
+
+	if (slice_idx > 0 && mta_va == args->rt_data_args[0].macrotile_array_dev_addr)
+		return -EINVAL;
+
+	vm_ctx = hwrt->free_lists[0]->vm_ctx;
+	if (!vm_ctx)
+		return -EINVAL;
+
+	mta_obj = pvr_vm_find_gem_object_at(vm_ctx, mta_va, &mta_off,
+					    &mta_rem, &mta_range);
+	if (!mta_obj)
+		return -EINVAL;
+
+	bo_size = pvr_gem_object_size(mta_obj);
+	if ((mta_obj->flags & DRM_PVR_BO_ALLOW_CPU_USERSPACE_ACCESS) ||
+	    !(mta_obj->flags & DRM_PVR_BO_PM_FW_PROTECT) ||
+	    mta_range < ROGUE_FWIF_NUM_RTDATAS * PVR_LAGUNA_PM_RENDER_STATE_STRIDE ||
+	    mta_rem < PVR_LAGUNA_PM_RENDER_STATE_STRIDE ||
+	    mta_off > bo_size ||
+	    bo_size - mta_off < PVR_LAGUNA_PM_RENDER_STATE_SLICE_SIZE) {
+		err = -EINVAL;
+		goto err_put_mta;
+	}
+
+	hdr.mlist_dev_addr = rt_data_args->pm_mlist_dev_addr &
+			     PVR_LAGUNA_PM_RENDER_STATE_MLIST_MASK;
+	if (pvr_laguna_has_aux_pm_addr(pvr_dev))
+		hdr.aux_pm_dev_addr = args->geom_data_args.tpc_dev_addr &
+				      PVR_LAGUNA_PM_RENDER_STATE_AUX_PM_MASK;
+
+	cpu_ptr = pvr_gem_object_vmap(mta_obj);
+	if (IS_ERR(cpu_ptr)) {
+		err = PTR_ERR(cpu_ptr);
+		goto err_put_mta;
+	}
+
+	memcpy(cpu_ptr + mta_off, &hdr, sizeof(hdr));
+	/* Ensure MListAndState slice writes are visible before FW submission. */
+	wmb();
+
+	pvr_gem_object_vunmap(mta_obj);
+err_put_mta:
+	pvr_gem_object_put(mta_obj);
+	return err;
+}
+
 static int
 hwrt_data_init_fw_structure(struct pvr_file *pvr_file,
 			    struct pvr_hwrt_dataset *hwrt,
 			    struct drm_pvr_ioctl_create_hwrt_dataset_args *args,
 			    struct drm_pvr_create_hwrt_rt_data_args *rt_data_args,
-			    struct pvr_hwrt_data *hwrt_data)
+			    struct pvr_hwrt_data *hwrt_data,
+			    u32 slice_idx)
 {
 	struct drm_pvr_create_hwrt_geom_data_args *geom_data_args = &args->geom_data_args;
 	struct pvr_device *pvr_dev = pvr_file->pvr_dev;
@@ -393,8 +472,13 @@ hwrt_data_init_fw_structure(struct pvr_file *pvr_file,
 	if (v29) {
 		struct pvr_laguna_fwif_hwrtdata_v29 *data_v29 = &hwrt_data->data_v29;
 
+		err = hwrt_v29_init_pm_render_state(hwrt, args, rt_data_args,
+						    slice_idx);
+		if (err)
+			goto err_put_raa_obj;
+
 		memset(data_v29, 0, sizeof(*data_v29));
-		data_v29->pm_mlist_dev_addr = rt_data_args->pm_mlist_dev_addr;
+		data_v29->pm_mlist_dev_addr = rt_data_args->macrotile_array_dev_addr;
 		for (int i = 0; i < ARRAY_SIZE(hwrt->free_lists); i++) {
 			pvr_fw_object_get_fw_addr(hwrt->free_lists[i]->fw_obj,
 						  &data_v29->freelists_fw_addr[i]);
@@ -502,7 +586,7 @@ pvr_hwrt_dataset_create(struct pvr_file *pvr_file,
 	for (; i < ARRAY_SIZE(hwrt->data); i++) {
 		err = hwrt_data_init_fw_structure(pvr_file, hwrt, args,
 						  &args->rt_data_args[i],
-						  &hwrt->data[i]);
+						  &hwrt->data[i], i);
 		if (err < 0)
 			goto err_fini_data_structures;
 

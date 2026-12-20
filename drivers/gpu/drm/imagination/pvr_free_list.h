@@ -23,6 +23,9 @@ struct pvr_gem_object;
 /* Forward declaration from pvr_hwrt.h. */
 struct pvr_hwrt_data;
 
+/* Forward declaration from pvr_vm.h. */
+struct pvr_vm_context;
+
 /**
  * struct pvr_free_list_node - structure representing an allocation in the free
  *                             list
@@ -101,6 +104,12 @@ struct pvr_free_list {
 
 	/** @free_list_gpu_addr: Address of free list in GPU address space. */
 	u64 free_list_gpu_addr;
+
+	/** @vm_ctx: Owning VM context (referenced for indirect BO validation). */
+	struct pvr_vm_context *vm_ctx;
+
+	/** @hdr_offset: Offset from BO base to PFN array on Laguna abi=0x29. */
+	u32 hdr_offset;
 };
 
 struct pvr_free_list *

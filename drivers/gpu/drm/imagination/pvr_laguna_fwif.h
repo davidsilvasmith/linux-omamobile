@@ -626,6 +626,29 @@ static_assert(offsetof(struct pvr_laguna_fwif_hwrinfobuf, dm_rejected_cnt) ==
 #define PVR_LAGUNA_FREELIST_ALIGNMENT		\
 	((PVR_LAGUNA_FREELIST_BASE_ALIGN_BYTES / sizeof(u32)) - 1U)
 
+/* DDK 26.1 abi=0x29 FreeListState indirect header (BO + 0x00..0x1f). */
+#define PVR_LAGUNA_FREELIST_STATE_SIZE		0x20U
+#define PVR_LAGUNA_FREELIST_HDR_RESERVE_BYTES	256U
+#define PVR_LAGUNA_FREELIST_SLC_LINE_BYTES	128U
+#define PVR_LAGUNA_FREELIST_SLC_LINE_PAGES	\
+	(PVR_LAGUNA_FREELIST_SLC_LINE_BYTES / sizeof(u32))
+#define PVR_LAGUNA_FREELIST_STATE_ADDR_MASK	(~0x1fULL)
+#define PVR_LAGUNA_FREELIST_STATE_FLAG_MASK	0x1fULL
+
+struct pvr_laguna_freelist_state {
+	u64 current_dev_addr;
+	u32 current_stack_top;
+	u32 reserved_0c[5];
+} __aligned(8);
+static_assert(sizeof(struct pvr_laguna_freelist_state) ==
+	      PVR_LAGUNA_FREELIST_STATE_SIZE);
+static_assert(offsetof(struct pvr_laguna_freelist_state,
+		       current_dev_addr) == 0x00);
+static_assert(offsetof(struct pvr_laguna_freelist_state,
+		       current_stack_top) == 0x08);
+static_assert(offsetof(struct pvr_laguna_freelist_state,
+		       reserved_0c) == 0x0c);
+
 /* DDK 25.3 Volcanic RGXFWIF_FREELIST (72 bytes, verified against RGXCreateFreeList). */
 struct pvr_laguna_fwif_freelist {
 	u64 freelist_dev_addr;
@@ -952,8 +975,32 @@ static_assert(offsetof(struct pvr_laguna_fwif_rta_ctl_v29,
 		       active_render_targets) == 0x10);
 static_assert(offsetof(struct pvr_laguna_fwif_rta_ctl_v29, max_rts) == 0x14);
 
+/* DDK 26.1 abi=0x29 MListAndState / PMRenderStateBuffer indirect header. */
+#define PVR_LAGUNA_PM_RENDER_STATE_SLICE_SIZE	0xb8U
+#define PVR_LAGUNA_PM_RENDER_STATE_STRIDE	0x100U
+#define PVR_LAGUNA_PM_RENDER_STATE_ALIGN_BYTES	128U
+#define PVR_LAGUNA_PM_RENDER_STATE_MLIST_MASK	(~0x1fULL)
+#define PVR_LAGUNA_PM_RENDER_STATE_AUX_PM_MASK	(~0x0fULL)
+
+struct pvr_laguna_pm_render_state {
+	u64 reserved_00;
+	u64 mlist_dev_addr;
+	u64 reserved_10;
+	u64 aux_pm_dev_addr;
+	u8 state[0x98];
+} __aligned(8);
+static_assert(sizeof(struct pvr_laguna_pm_render_state) ==
+	      PVR_LAGUNA_PM_RENDER_STATE_SLICE_SIZE);
+static_assert(offsetof(struct pvr_laguna_pm_render_state,
+		       mlist_dev_addr) == 0x08);
+static_assert(offsetof(struct pvr_laguna_pm_render_state,
+		       aux_pm_dev_addr) == 0x18);
+static_assert(offsetof(struct pvr_laguna_pm_render_state,
+		       state) == 0x20);
+
 struct pvr_laguna_fwif_hwrtdata_v29 {
 	u64 pm_state[10];
+	/* Indirect PMRenderStateBuffer (MListAndState) slice GPU VA on abi=0x29. */
 	u64 pm_mlist_dev_addr;
 	u32 freelists_fw_addr[2];
 	u32 freelist_hwr_snapshot[2];
