@@ -1235,6 +1235,201 @@ static_assert(offsetof(struct pvr_laguna_fwif_cmd_frag, flags) == 0x1d0);
 static_assert(offsetof(struct pvr_laguna_fwif_cmd_frag, zls_stride) == 0x1d4);
 static_assert(offsetof(struct pvr_laguna_fwif_cmd_frag, sls_stride) == 0x1d8);
 
+/*
+ * Volcanic DDK 25.3+ / 26.1 abi=0x29 CMDTA (176 B) and BVNC 70.x CMD3D (536 B)
+ * wire layouts, cross-checked against freesilicon/mesa pvr_srv_job_render.h.
+ */
+#define PVR_VOLCANIC_CMD_3D_70_BVNC_B		70U
+
+#define PVR_VOLCANIC_TAFLAG_FIRSTKICK		BIT(0)
+#define PVR_VOLCANIC_TAFLAG_LASTKICK		BIT(1)
+#define PVR_VOLCANIC_CMDTA_DCE_DESC1_DEFAULT	0x3b9ed528ULL
+#define PVR_VOLCANIC_CMDTA_CTRL_FLAGS_DEFAULT	(BIT(1) | BIT(9))
+
+#define PVR_VOLCANIC_3DFLAG_GETVISRESULTS	BIT(5)
+#define PVR_VOLCANIC_3DFLAG_DEPTHBUFFER		BIT(7)
+#define PVR_VOLCANIC_3DFLAG_STENCILBUFFER	BIT(8)
+#define PVR_VOLCANIC_3DFLAG_DISABLE_PIXELMERGE	BIT(15)
+#define PVR_VOLCANIC_3DFLAG_SCRATCHBUFFER	BIT(19)
+#define PVR_VOLCANIC_3DFLAG_PREVENT_CDM_OVERLAP	BIT(26)
+#define PVR_VOLCANIC_3D_ISP_CTL_BASE_MASK	0x00784000U
+
+#define PVR_VOLCANIC_YUV_CSC_BORDER_OFFSET	(0x80ULL >> 2)
+#define PVR_VOLCANIC_DEFAULT_MULTISAMPLE_CTL	0x88ULL
+
+struct pvr_volcanic_fwif_cmd_ta {
+	struct rogue_fwif_cmd_geom_frag_shared cmd_shared __aligned(8);
+	u64 rgn_header_dev_addr;
+	u64 dce_resident_desc0;
+	u64 dce_resident_desc1;
+	u64 vheap_table_dev_addr;
+	u64 rtc_dev_addr;
+	u64 tpu_border_colour_table;
+	u64 tpu_yuv_csc;
+	u64 ppp_scissor_base;
+	u64 ppp_dbias_base;
+	u64 usc_shared_alloc_0;
+	u64 usc_shared_alloc_1;
+	u64 ppp_multisample_ctl;
+	u32 dce_ctrl;
+	u32 ta_ctrl_flags;
+	u32 first_and_last_kick;
+	u32 render_target_index_0;
+	u32 render_target_index_1;
+	u32 screen_pixel_max;
+	u32 te_rgn_tpc_stride;
+	u32 te_aa;
+	u32 flags;
+	u32 pr_ctrl[3];
+	u32 pr_fence_ufo_fw_addr;
+	u32 pr_fence_value;
+	u64 tail_meta;
+} __aligned(8);
+static_assert(sizeof(struct pvr_volcanic_fwif_cmd_ta) == 176);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_ta, cmd_shared) == 0x00);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_ta,
+		       rgn_header_dev_addr) == 0x10);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_ta,
+		       dce_resident_desc0) == 0x18);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_ta,
+		       dce_resident_desc1) == 0x20);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_ta,
+		       vheap_table_dev_addr) == 0x28);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_ta, rtc_dev_addr) == 0x30);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_ta,
+		       tpu_border_colour_table) == 0x38);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_ta, tpu_yuv_csc) == 0x40);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_ta,
+		       ppp_scissor_base) == 0x48);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_ta,
+		       ppp_dbias_base) == 0x50);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_ta,
+		       ppp_multisample_ctl) == 0x68);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_ta, dce_ctrl) == 0x70);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_ta,
+		       ta_ctrl_flags) == 0x74);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_ta,
+		       first_and_last_kick) == 0x78);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_ta,
+		       render_target_index_0) == 0x7c);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_ta,
+		       render_target_index_1) == 0x80);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_ta,
+		       screen_pixel_max) == 0x84);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_ta,
+		       te_rgn_tpc_stride) == 0x88);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_ta, te_aa) == 0x8c);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_ta, flags) == 0x90);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_ta, pr_ctrl) == 0x94);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_ta,
+		       pr_fence_ufo_fw_addr) == 0xa0);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_ta,
+		       pr_fence_value) == 0xa4);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_ta, tail_meta) == 0xa8);
+
+/* Volcanic C-Series (BVNC 70.x, single-pipe 3D command, 536 B). */
+struct pvr_volcanic_fwif_cmd_3d_70 {
+	struct rogue_fwif_cmd_geom_frag_shared cmd_shared __aligned(8);
+	u32 usc_pixel_output_ctrl;
+	u32 usc_clear_register[8];
+	u32 isp_bgobjdepth;
+	u32 isp_bgobjvals;
+	u32 isp_msaa_mode;
+	u32 isp_xtp_pipe_enable;
+	u32 isp_ctl;
+	u32 event_pixel_pds_data;
+	u32 render_target_index;
+	u32 reserved_50;
+	u32 isp_zlsctl;
+	u32 isp_oclqry_stride;
+	u32 isp_screen;
+	u32 isp_rgn_stride;
+	u32 isp_merge_lower_x;
+	u32 isp_merge_lower_y;
+	u32 isp_merge_upper_x;
+	u32 isp_merge_upper_y;
+	u32 isp_merge_scale_x;
+	u32 isp_merge_scale_y;
+	u32 reserved_7c;
+	u64 pm_region_slot_base;
+	u64 isp_scissor_base;
+	u64 isp_dbias_base;
+	u64 isp_oclqry_base;
+	u64 isp_zload_base;
+	u64 isp_zstore_base;
+	u64 isp_sload_base;
+	u64 isp_sstore_base;
+	u64 zls_ext[4];
+	u64 pbe_word[8][3];
+	u64 tpu_border_colour_table;
+	u64 tpu_yuv_csc;
+	u64 pds_bgnd[3];
+	u64 pds_pr_bgnd[3];
+	u64 isp_multisample_ctl;
+	u64 reserved_1e8;
+	u32 flags;
+	u32 zls_z_stride;
+	u32 zls_s_stride;
+	u32 reserved_1fc;
+	u32 usc_task_throttle[2];
+	u32 max_deadline_ms;
+	u32 reserved_20c;
+	u64 context_state_3d_aux_addr;
+} __aligned(8);
+static_assert(sizeof(struct pvr_volcanic_fwif_cmd_3d_70) == 536);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70, cmd_shared) == 0x00);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70,
+		       usc_pixel_output_ctrl) == 0x10);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70,
+		       isp_msaa_mode) == 0x3c);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70,
+		       isp_xtp_pipe_enable) == 0x40);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70, isp_ctl) == 0x44);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70,
+		       event_pixel_pds_data) == 0x48);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70,
+		       render_target_index) == 0x4c);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70, isp_zlsctl) == 0x54);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70,
+		       isp_oclqry_stride) == 0x58);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70, isp_screen) == 0x5c);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70,
+		       isp_rgn_stride) == 0x60);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70,
+		       pm_region_slot_base) == 0x80);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70,
+		       isp_scissor_base) == 0x88);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70,
+		       isp_dbias_base) == 0x90);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70,
+		       isp_oclqry_base) == 0x98);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70,
+		       isp_zload_base) == 0xa0);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70,
+		       isp_sload_base) == 0xb0);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70, zls_ext) == 0xc0);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70, pbe_word) == 0xe0);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70,
+		       tpu_border_colour_table) == 0x1a0);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70,
+		       tpu_yuv_csc) == 0x1a8);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70, pds_bgnd) == 0x1b0);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70,
+		       pds_pr_bgnd) == 0x1c8);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70,
+		       isp_multisample_ctl) == 0x1e0);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70, flags) == 0x1f0);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70,
+		       zls_z_stride) == 0x1f4);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70,
+		       zls_s_stride) == 0x1f8);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70,
+		       usc_task_throttle) == 0x200);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70,
+		       max_deadline_ms) == 0x208);
+static_assert(offsetof(struct pvr_volcanic_fwif_cmd_3d_70,
+		       context_state_3d_aux_addr) == 0x210);
+
 struct pvr_laguna_fwif_transfer_regs {
 	u32 isp_bgobjvals;
 	u32 usc_pixel_output_ctrl;

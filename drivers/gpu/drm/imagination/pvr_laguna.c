@@ -2307,6 +2307,187 @@ int pvr_laguna_frag_ctx_state_size(struct pvr_device *pvr_dev)
 	       total_pbes * PVR_LAGUNA_3D_CTX_STATE_ENTRY_SIZE;
 }
 
+static int pvr_laguna_translate_cmd_geom_v29(struct pvr_job *job)
+{
+	const struct rogue_fwif_cmd_geom *src = job->cmd;
+	struct pvr_hwrt_dataset *hwrt = job->hwrt->hwrt_dataset;
+	struct pvr_volcanic_fwif_cmd_ta *dst;
+	u64 multisample_ctl;
+	u32 ta_flags = 0;
+
+	if (job->pvr_dev->gpu_id.b != PVR_VOLCANIC_CMD_3D_70_BVNC_B) {
+		drm_warn_once(from_pvr_device(job->pvr_dev),
+			      "Laguna abi=0x29 GEOM CMDTA unsupported for BVNC %u.x\n",
+			      job->pvr_dev->gpu_id.b);
+		return -EOPNOTSUPP;
+	}
+
+	if (!hwrt)
+		return -EINVAL;
+
+	dst = kzalloc_obj(*dst, GFP_KERNEL);
+	if (!dst)
+		return -ENOMEM;
+
+	dst->cmd_shared = src->cmd_shared;
+	dst->rgn_header_dev_addr = job->hwrt->data.rgn_header_dev_addr;
+	dst->dce_resident_desc0 = src->regs.vdm_ctrl_stream_base;
+	dst->dce_resident_desc1 = PVR_VOLCANIC_CMDTA_DCE_DESC1_DEFAULT;
+	if (hwrt->max_rts > 1U) {
+		u32 rgn_pages;
+
+		if (hwrt->common.rgn_header_size >
+		    (U32_MAX - (ROGUE_PM_PAGE_SIZE - 1U)) / 64U) {
+			kfree(dst);
+			return -EINVAL;
+		}
+		dst->vheap_table_dev_addr =
+			job->hwrt->data_v29.vheap_table_dev_addr;
+		dst->rtc_dev_addr = job->hwrt->data.rtc_dev_addr;
+		rgn_pages = DIV_ROUND_UP((u64)hwrt->common.rgn_header_size * 64ULL,
+					 ROGUE_PM_PAGE_SIZE);
+		dst->te_rgn_tpc_stride =
+			(rgn_pages << 16) | (hwrt->common.tpc_stride & 0xffffU);
+	}
+	dst->tpu_border_colour_table = src->regs.tpu_border_colour_table;
+	if (src->regs.tpu_border_colour_table)
+		dst->tpu_yuv_csc = src->regs.tpu_border_colour_table +
+				   PVR_VOLCANIC_YUV_CSC_BORDER_OFFSET;
+	multisample_ctl = hwrt->common.multi_sample_ctl;
+	dst->ppp_multisample_ctl = multisample_ctl ?
+				   multisample_ctl :
+				   PVR_VOLCANIC_DEFAULT_MULTISAMPLE_CTL;
+	dst->dce_ctrl = 1U;
+	dst->ta_ctrl_flags = PVR_VOLCANIC_CMDTA_CTRL_FLAGS_DEFAULT;
+	dst->render_target_index_0 = src->regs.view_idx;
+	dst->render_target_index_1 = src->regs.view_idx;
+	dst->screen_pixel_max = hwrt->common.screen_pixel_max;
+	dst->te_aa = hwrt->common.teaa;
+
+	if (src->flags & ROGUE_GEOM_FLAGS_FIRSTKICK)
+		ta_flags |= PVR_VOLCANIC_TAFLAG_FIRSTKICK;
+	if (src->flags & ROGUE_GEOM_FLAGS_LASTKICK)
+		ta_flags |= PVR_VOLCANIC_TAFLAG_LASTKICK;
+	dst->flags = ta_flags;
+	if ((ta_flags & (PVR_VOLCANIC_TAFLAG_FIRSTKICK |
+			 PVR_VOLCANIC_TAFLAG_LASTKICK)) ==
+	    (PVR_VOLCANIC_TAFLAG_FIRSTKICK | PVR_VOLCANIC_TAFLAG_LASTKICK))
+		dst->first_and_last_kick = 1U;
+
+	dst->pr_fence_ufo_fw_addr = src->partial_render_geom_frag_fence.addr;
+	dst->pr_fence_value = src->partial_render_geom_frag_fence.value;
+
+	kfree(job->cmd);
+	job->cmd = dst;
+	job->cmd_len = sizeof(*dst);
+
+	return 0;
+}
+
+static u32 pvr_volcanic_frag_flags(u32 rogue_flags)
+{
+	u32 flags = 0;
+
+	if (rogue_flags & ROGUE_FRAG_FLAGS_GET_VIS_RESULTS)
+		flags |= PVR_VOLCANIC_3DFLAG_GETVISRESULTS;
+	if (rogue_flags & ROGUE_FRAG_FLAGS_DEPTHBUFFER)
+		flags |= PVR_VOLCANIC_3DFLAG_DEPTHBUFFER;
+	if (rogue_flags & ROGUE_FRAG_FLAGS_STENCILBUFFER)
+		flags |= PVR_VOLCANIC_3DFLAG_STENCILBUFFER;
+	if (rogue_flags & ROGUE_FRAG_FLAGS_DISABLE_PIXELMERGE)
+		flags |= PVR_VOLCANIC_3DFLAG_DISABLE_PIXELMERGE;
+	if (rogue_flags & ROGUE_FRAG_FLAGS_SCRATCHBUFFER)
+		flags |= PVR_VOLCANIC_3DFLAG_SCRATCHBUFFER;
+	if (rogue_flags & ROGUE_FRAG_FLAGS_PREVENT_CDM_OVERLAP)
+		flags |= PVR_VOLCANIC_3DFLAG_PREVENT_CDM_OVERLAP;
+
+	return flags;
+}
+
+static int pvr_laguna_translate_cmd_frag_v29(struct pvr_job *job)
+{
+	const struct rogue_fwif_cmd_frag *src = job->cmd;
+	struct pvr_hwrt_dataset *hwrt = job->hwrt->hwrt_dataset;
+	struct pvr_volcanic_fwif_cmd_3d_70 *dst;
+	u64 multisample_ctl;
+
+	if (job->pvr_dev->gpu_id.b != PVR_VOLCANIC_CMD_3D_70_BVNC_B) {
+		drm_warn_once(from_pvr_device(job->pvr_dev),
+			      "Laguna abi=0x29 FRAG CMD3D unsupported for BVNC %u.x\n",
+			      job->pvr_dev->gpu_id.b);
+		return -EOPNOTSUPP;
+	}
+
+	if (!hwrt)
+		return -EINVAL;
+
+	dst = kzalloc_obj(*dst, GFP_KERNEL);
+	if (!dst)
+		return -ENOMEM;
+
+	dst->cmd_shared = src->cmd_shared;
+	dst->usc_pixel_output_ctrl = src->regs.usc_pixel_output_ctrl;
+	memcpy(dst->usc_clear_register, src->regs.usc_clear_register,
+	       sizeof(dst->usc_clear_register));
+	dst->isp_bgobjdepth = src->regs.isp_bgobjdepth;
+	dst->isp_bgobjvals = src->regs.isp_bgobjvals;
+	dst->isp_msaa_mode = src->regs.isp_aa & 0x3U;
+	/* BIT(0) must remain clear on Volcanic 3D ISP_CTL base; keep BIT(1). */
+	dst->isp_xtp_pipe_enable = PVR_VOLCANIC_3D_ISP_CTL_BASE_MASK |
+				   (src->regs.isp_xtp_pipe_enable & 2U);
+	dst->isp_ctl = src->regs.isp_ctl;
+	dst->event_pixel_pds_data = src->regs.event_pixel_pds_data;
+	dst->render_target_index = src->regs.view_idx;
+	dst->isp_zlsctl = (u32)src->regs.isp_zlsctl;
+	dst->isp_oclqry_stride = src->regs.isp_oclqry_stride;
+	dst->isp_screen = hwrt->common.screen_pixel_max;
+	if (hwrt->max_rts > 1U) {
+		if (hwrt->common.rgn_header_size >
+		    (U32_MAX - (ROGUE_PM_PAGE_SIZE - 1U)) / 64U) {
+			kfree(dst);
+			return -EINVAL;
+		}
+		dst->isp_rgn_stride =
+			ALIGN((u64)hwrt->common.rgn_header_size * 64ULL,
+			      ROGUE_PM_PAGE_SIZE);
+	}
+	dst->isp_merge_lower_x = hwrt->common.isp_merge_lower_x;
+	dst->isp_merge_lower_y = hwrt->common.isp_merge_lower_y;
+	dst->isp_merge_upper_x = hwrt->common.isp_merge_upper_x;
+	dst->isp_merge_upper_y = hwrt->common.isp_merge_upper_y;
+	dst->isp_merge_scale_x = hwrt->common.isp_merge_scale_x;
+	dst->isp_merge_scale_y = hwrt->common.isp_merge_scale_y;
+	dst->pm_region_slot_base = job->hwrt->data.rgn_header_dev_addr;
+	dst->isp_scissor_base = src->regs.isp_scissor_base;
+	dst->isp_dbias_base = src->regs.isp_dbias_base;
+	dst->isp_oclqry_base = src->regs.isp_oclqry_base;
+	dst->isp_zload_base = src->regs.isp_zload_store_base;
+	dst->isp_zstore_base = src->regs.isp_zload_store_base;
+	dst->isp_sload_base = src->regs.isp_stencil_load_store_base;
+	dst->isp_sstore_base = src->regs.isp_stencil_load_store_base;
+	memcpy(dst->pbe_word, src->regs.pbe_word, sizeof(dst->pbe_word));
+	dst->tpu_border_colour_table = src->regs.tpu_border_colour_table;
+	if (src->regs.tpu_border_colour_table)
+		dst->tpu_yuv_csc = src->regs.tpu_border_colour_table +
+				   PVR_VOLCANIC_YUV_CSC_BORDER_OFFSET;
+	memcpy(dst->pds_bgnd, src->regs.pds_bgnd, sizeof(dst->pds_bgnd));
+	memcpy(dst->pds_pr_bgnd, src->regs.pds_pr_bgnd,
+	       sizeof(dst->pds_pr_bgnd));
+	multisample_ctl = hwrt->common.multi_sample_ctl;
+	dst->isp_multisample_ctl = multisample_ctl ?
+				   multisample_ctl :
+				   PVR_VOLCANIC_DEFAULT_MULTISAMPLE_CTL;
+	dst->flags = pvr_volcanic_frag_flags(src->flags);
+	dst->zls_z_stride = src->zls_stride;
+	dst->zls_s_stride = src->sls_stride;
+
+	kfree(job->cmd);
+	job->cmd = dst;
+	job->cmd_len = sizeof(*dst);
+
+	return 0;
+}
+
 int pvr_laguna_translate_cmd_geom(struct pvr_job *job)
 {
 	struct pvr_laguna_data *laguna = job->pvr_dev->laguna;
@@ -2318,16 +2499,8 @@ int pvr_laguna_translate_cmd_geom(struct pvr_job *job)
 	    job->cmd_len < sizeof(*src))
 		return -EINVAL;
 
-	/*
-	 * DDK 26.1 abi=0x29 expects a 176 B Volcanic CMDTA with pr_fence at
-	 * +0xa0 (vs Rogue-like 112 B with pr_fence at +0x54). Fail closed
-	 * until the full Volcanic TA translator is implemented.
-	 */
-	if (pvr_laguna_use_abi_v29(job->pvr_dev)) {
-		drm_warn_once(from_pvr_device(job->pvr_dev),
-			      "Laguna abi=0x29 GEOM CMDTA translation not yet implemented (112 B vs 176 B)\n");
-		return -EOPNOTSUPP;
-	}
+	if (pvr_laguna_use_abi_v29(job->pvr_dev))
+		return pvr_laguna_translate_cmd_geom_v29(job);
 
 	dst = kzalloc_obj(*dst, GFP_KERNEL);
 	if (!dst)
@@ -2354,8 +2527,6 @@ int pvr_laguna_translate_cmd_geom(struct pvr_job *job)
 	dst->flags = flags;
 	dst->partial_render_geom_frag_fence = src->partial_render_geom_frag_fence;
 	dst->te_psgregion_addr = src->dummy_rgnhdr_init_geom_regs.te_psgregion_addr;
-	if (!dst->te_psgregion_addr && pvr_laguna_use_abi_v29(job->pvr_dev))
-		dst->te_psgregion_addr = job->hwrt->data.rgn_header_dev_addr;
 	dst->brn61484_66333_live_rt = src->brn61484_66333_live_rt;
 
 	kfree(job->cmd);
@@ -2367,13 +2538,26 @@ int pvr_laguna_translate_cmd_geom(struct pvr_job *job)
 
 void pvr_laguna_set_geom_pr_fence(struct pvr_job *job, u32 ufo_fw_addr, u32 seqno)
 {
-	struct pvr_laguna_fwif_cmd_geom *cmd = job->cmd;
+	if (pvr_laguna_use_abi_v29(job->pvr_dev)) {
+		struct pvr_volcanic_fwif_cmd_ta *cmd = job->cmd;
 
-	if (WARN_ON(!cmd || job->cmd_len < sizeof(*cmd)))
+		if (WARN_ON(!cmd || job->cmd_len != sizeof(*cmd)))
+			return;
+
+		cmd->pr_fence_ufo_fw_addr = ufo_fw_addr;
+		cmd->pr_fence_value = seqno;
 		return;
+	}
 
-	cmd->partial_render_geom_frag_fence.addr = ufo_fw_addr;
-	cmd->partial_render_geom_frag_fence.value = seqno;
+	{
+		struct pvr_laguna_fwif_cmd_geom *cmd = job->cmd;
+
+		if (WARN_ON(!cmd || job->cmd_len < sizeof(*cmd)))
+			return;
+
+		cmd->partial_render_geom_frag_fence.addr = ufo_fw_addr;
+		cmd->partial_render_geom_frag_fence.value = seqno;
+	}
 }
 
 int pvr_laguna_translate_cmd_frag(struct pvr_job *job)
@@ -2387,16 +2571,8 @@ int pvr_laguna_translate_cmd_frag(struct pvr_job *job)
 	    job->cmd_len < sizeof(*src))
 		return -EINVAL;
 
-	/*
-	 * DDK 26.1 abi=0x29 BVNC 70.x expects a 536 B Volcanic CMD3D (584 B on
-	 * 71.x), diverging from this 480 B layout starting at +0x48. Fail
-	 * closed until the Volcanic 3D translator is implemented.
-	 */
-	if (pvr_laguna_use_abi_v29(job->pvr_dev)) {
-		drm_warn_once(from_pvr_device(job->pvr_dev),
-			      "Laguna abi=0x29 FRAG CMD3D translation not yet implemented (480 B vs 536 B)\n");
-		return -EOPNOTSUPP;
-	}
+	if (pvr_laguna_use_abi_v29(job->pvr_dev))
+		return pvr_laguna_translate_cmd_frag_v29(job);
 
 	dst = kzalloc_obj(*dst, GFP_KERNEL);
 	if (!dst)
