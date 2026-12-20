@@ -1054,13 +1054,20 @@ pvr_queue_signal_done_fences(struct pvr_queue *queue)
 	u32 cur_seqno;
 
 	spin_lock(&queue->scheduler.job_list_lock);
-	cur_seqno = *queue->timeline_ufo.value;
+	cur_seqno = READ_ONCE(*queue->timeline_ufo.value);
 	list_for_each_entry_safe(job, tmp_job, &queue->scheduler.pending_list, base.list) {
 		if ((int)(cur_seqno - lower_32_bits(job->done_fence->seqno)) < 0)
 			break;
 
 		if (!dma_fence_is_signaled(job->done_fence)) {
 			dma_fence_signal(job->done_fence);
+			if (queue->ctx->pvr_dev->laguna) {
+				u32 seqno = lower_32_bits(job->done_fence->seqno);
+
+				pvr_laguna_record_job_completed(queue->ctx->pvr_dev,
+								queue->type,
+								seqno, cur_seqno);
+			}
 			pvr_job_release_pm_ref(job);
 			atomic_dec(&queue->in_flight_job_count);
 		}

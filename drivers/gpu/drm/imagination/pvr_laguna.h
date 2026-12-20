@@ -17,6 +17,7 @@
 
 #include <drm/drm_mm.h>
 
+#include <linux/atomic.h>
 #include <linux/completion.h>
 #include <linux/mutex.h>
 #include <linux/spinlock.h>
@@ -250,6 +251,9 @@ struct pvr_laguna_data {
 	u64 last_cdm_ctx_state_base;
 	u64 last_cdm_stack_base;
 	u32 last_cdm_flags;
+	atomic64_t jobs_completed;
+	u32 last_completed_type;
+	u32 last_completed_seqno;
 
 	struct work_struct restart_work;
 	spinlock_t restart_lock; /* protects restart burst tracking */
@@ -295,6 +299,8 @@ void pvr_laguna_kccb_send_cmd_reserved_powered(struct pvr_device *pvr_dev,
 					       u32 *kccb_slot);
 bool pvr_laguna_kccb_is_idle(struct pvr_device *pvr_dev);
 void pvr_laguna_fwccb_process(struct pvr_device *pvr_dev);
+void pvr_laguna_record_job_completed(struct pvr_device *pvr_dev, u32 job_type,
+				     u32 seqno, u32 ufo_val);
 void pvr_laguna_init_fw_common_context(struct pvr_queue *queue, void *fw_ctx_map);
 void pvr_laguna_copy_cdm_cswitch_regs(const struct pvr_device *pvr_dev,
 				      void *fw_ctx_map,

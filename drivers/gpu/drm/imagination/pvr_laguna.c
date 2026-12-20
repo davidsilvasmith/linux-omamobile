@@ -1423,9 +1423,11 @@ void pvr_laguna_dump_fw_state(struct pvr_device *pvr_dev, const char *reason)
 	}
 
 	drm_warn(drm_dev,
-		 "Laguna FW state [%s]: kccb=%u/%u(sz=%u) fwccb=%u/%u(sz=%u) exec=%u irq_cnt=%u conn=%u/%u(tok=%u/%u os_id=%#x) pow=%u faults=%u hwr=%#x poll=%#x/%#x regs=%u irq=%#x ev=%#x mts=%#x/%#x dm4=%#x mba=%#x s14=%u spu=%#x clk0=%#llx mmu=%#llx/%#llx/%#llx\n",
+		 "Laguna FW state [%s]: kccb=%u/%u(sz=%u) fwccb=%u/%u(sz=%u) exec=%u irq_cnt=%u done=%llu/%u conn=%u/%u(tok=%u/%u os_id=%#x) pow=%u faults=%u hwr=%#x poll=%#x/%#x regs=%u irq=%#x ev=%#x mts=%#x/%#x dm4=%#x mba=%#x s14=%u spu=%#x clk0=%#llx mmu=%#llx/%#llx/%#llx\n",
 		 reason, k_woff, k_roff, laguna->kccb_cmd_size,
 		 fw_woff, fw_roff, laguna->fwccb_cmd_size, exec, irq_cnt,
+		 (u64)atomic64_read(&laguna->jobs_completed),
+		 READ_ONCE(laguna->last_completed_seqno),
 		 fw_state, os_state, alive_fw, alive_os, os_id_st,
 		 pow_st, faults, hwr_flags, cr_poll_addr, cr_poll_mask,
 		 regs_active ? 1U : 0U, irq_os0, ev_stat, mts_intctx,
@@ -2114,6 +2116,23 @@ void pvr_laguna_fwccb_process(struct pvr_device *pvr_dev)
 	mutex_unlock(&pvr_dev->fwccb.lock);
 }
 
+void pvr_laguna_record_job_completed(struct pvr_device *pvr_dev, u32 job_type,
+				     u32 seqno, u32 ufo_val)
+{
+	struct pvr_laguna_data *laguna = pvr_dev->laguna;
+	u64 done;
+
+	if (!laguna)
+		return;
+
+	done = (u64)atomic64_inc_return(&laguna->jobs_completed);
+	WRITE_ONCE(laguna->last_completed_type, job_type);
+	WRITE_ONCE(laguna->last_completed_seqno, seqno);
+	drm_info_once(from_pvr_device(pvr_dev),
+		      "Laguna FW job completion observed (type=%u, seqno=%u, ufo=%u, completed=%llu)\n",
+		      job_type, seqno, ufo_val, done);
+}
+
 static u32 pvr_laguna_dm_from_job_type(enum drm_pvr_job_type type)
 {
 	switch (type) {
@@ -2299,6 +2318,17 @@ int pvr_laguna_translate_cmd_geom(struct pvr_job *job)
 	    job->cmd_len < sizeof(*src))
 		return -EINVAL;
 
+	/*
+	 * DDK 26.1 abi=0x29 expects a 176 B Volcanic CMDTA with pr_fence at
+	 * +0xa0 (vs Rogue-like 112 B with pr_fence at +0x54). Fail closed
+	 * until the full Volcanic TA translator is implemented.
+	 */
+	if (pvr_laguna_use_abi_v29(job->pvr_dev)) {
+		drm_warn_once(from_pvr_device(job->pvr_dev),
+			      "Laguna abi=0x29 GEOM CMDTA translation not yet implemented (112 B vs 176 B)\n");
+		return -EOPNOTSUPP;
+	}
+
 	dst = kzalloc_obj(*dst, GFP_KERNEL);
 	if (!dst)
 		return -ENOMEM;
@@ -2356,6 +2386,17 @@ int pvr_laguna_translate_cmd_frag(struct pvr_job *job)
 	if (!laguna || !src || !job->hwrt || !job->hwrt->fw_obj ||
 	    job->cmd_len < sizeof(*src))
 		return -EINVAL;
+
+	/*
+	 * DDK 26.1 abi=0x29 BVNC 70.x expects a 536 B Volcanic CMD3D (584 B on
+	 * 71.x), diverging from this 480 B layout starting at +0x48. Fail
+	 * closed until the Volcanic 3D translator is implemented.
+	 */
+	if (pvr_laguna_use_abi_v29(job->pvr_dev)) {
+		drm_warn_once(from_pvr_device(job->pvr_dev),
+			      "Laguna abi=0x29 FRAG CMD3D translation not yet implemented (480 B vs 536 B)\n");
+		return -EOPNOTSUPP;
+	}
 
 	dst = kzalloc_obj(*dst, GFP_KERNEL);
 	if (!dst)
@@ -3908,6 +3949,13 @@ void pvr_laguna_fw_fini(struct pvr_device *pvr_dev)
 
 	if (!laguna)
 		return;
+
+	if (atomic64_read(&laguna->jobs_completed) > 0)
+		drm_info(from_pvr_device(pvr_dev),
+			 "Laguna FW job completions total=%llu (last_type=%u, last_seqno=%u)\n",
+			 (u64)atomic64_read(&laguna->jobs_completed),
+			 READ_ONCE(laguna->last_completed_type),
+			 READ_ONCE(laguna->last_completed_seqno));
 
 	cancel_work_sync(&laguna->restart_work);
 	pvr_laguna_fw_stop(pvr_dev);
