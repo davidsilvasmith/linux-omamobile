@@ -1496,7 +1496,8 @@ static const struct drm_mode_config_helper_funcs dc9x00_mode_config_helpers = {
 DEFINE_DRM_GEM_DMA_FOPS(dc9x00_fops);
 
 static const struct drm_driver dc9x00_drm_driver = {
-	.driver_features = DRIVER_GEM | DRIVER_MODESET | DRIVER_ATOMIC,
+	.driver_features = DRIVER_GEM | DRIVER_MODESET | DRIVER_ATOMIC |
+			   DRIVER_SYNCOBJ | DRIVER_SYNCOBJ_TIMELINE,
 	.fops = &dc9x00_fops,
 	DRM_GEM_DMA_DRIVER_OPS,
 	DRM_FBDEV_DMA_DRIVER_OPS,
