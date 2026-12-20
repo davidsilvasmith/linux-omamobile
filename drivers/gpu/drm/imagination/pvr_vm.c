@@ -1025,9 +1025,21 @@ static const struct drm_pvr_heap pvr_heaps[] = {
 		.flags = 0,
 		.page_size_log2 = PVR_DEVICE_PAGE_SHIFT,
 	},
+	[DRM_PVR_HEAP_PDS_INDIRECT] = {
+		.base = 0,
+		.size = 0,
+		.flags = 0,
+		.page_size_log2 = PVR_DEVICE_PAGE_SHIFT,
+	},
 	[DRM_PVR_HEAP_VDM_DCE] = {
 		.base = LAGUNA_VDM_DCE_HEAP_BASE,
 		.size = LAGUNA_VDM_DCE_HEAP_SIZE,
+		.flags = 0,
+		.page_size_log2 = PVR_DEVICE_PAGE_SHIFT,
+	},
+	[DRM_PVR_HEAP_TEXTURE_STATE] = {
+		.base = 0,
+		.size = 0,
 		.flags = 0,
 		.page_size_log2 = PVR_DEVICE_PAGE_SHIFT,
 	},
@@ -1177,6 +1189,9 @@ pvr_find_heap_containing(struct pvr_device *pvr_dev, u64 start, u64 size)
 			continue;
 		}
 		if (heap_id == DRM_PVR_HEAP_VDM_DCE && !pvr_dev->laguna)
+			continue;
+		if (heap_id == DRM_PVR_HEAP_PDS_INDIRECT ||
+		    heap_id == DRM_PVR_HEAP_TEXTURE_STATE)
 			continue;
 
 		if (pvr_heap_contains_range(&pvr_heaps[heap_id], start, end))

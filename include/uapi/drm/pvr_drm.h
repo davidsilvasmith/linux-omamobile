@@ -276,10 +276,20 @@ enum drm_pvr_heap_id {
 	/** @DRM_PVR_HEAP_TRANSFER_FRAG: Transfer fragment heap. */
 	DRM_PVR_HEAP_TRANSFER_FRAG,
 	/**
+	 * @DRM_PVR_HEAP_PDS_INDIRECT: Volcanic indirect Pixel Shader Descriptor
+	 * Table heap (base 0xED_0000_0000, 4 GiB). Size is 0 until enabled.
+	 */
+	DRM_PVR_HEAP_PDS_INDIRECT,
+	/**
 	 * @DRM_PVR_HEAP_VDM_DCE: Volcanic VDM/DCE component stream heap
 	 * (base 0xEB_0000_0000, 4 GiB). Size is 0 on non-Laguna devices.
 	 */
 	DRM_PVR_HEAP_VDM_DCE,
+	/**
+	 * @DRM_PVR_HEAP_TEXTURE_STATE: Volcanic indirect texture state heap.
+	 * Size is 0 until enabled.
+	 */
+	DRM_PVR_HEAP_TEXTURE_STATE,
 
 	/**
 	 * @DRM_PVR_HEAP_COUNT: The number of heaps returned by

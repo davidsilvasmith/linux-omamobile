@@ -1025,6 +1025,50 @@ struct pvr_laguna_fwif_geom_regs_cswitch {
 static_assert(sizeof(struct pvr_laguna_fwif_geom_regs_cswitch) == 184);
 static_assert(sizeof(struct pvr_laguna_fwif_geom_regs_cswitch) <= 248);
 
+/*
+ * DDK 26.1 abi=0x29 Volcanic GEOM context-switch layout (248 B / 0xf8),
+ * verified against freesilicon/mesa pvr_srv_job_render.h and pvrsrvkm
+ * PVRSRVRGXCreateRenderContextKM.
+ */
+#define PVR_VOLCANIC_CTX_DATA_GEOM_SIZE		248U
+#define PVR_VOLCANIC_FRAG_CTX_IPP_STATE_OFF	0x08U
+#define PVR_VOLCANIC_DCE_SHADER_STAGE_AUX_FLAG	BIT_ULL(50)
+
+struct pvr_volcanic_geom_cswitch_rt_state {
+	u64 store_task0[3];
+	u64 store_task1[3];
+	u64 store_stream_out;
+	u64 resume_task0[3];
+	u64 resume_task1[3];
+	u64 resume_stream_out;
+} __aligned(8);
+static_assert(sizeof(struct pvr_volcanic_geom_cswitch_rt_state) == 0x70);
+static_assert(offsetof(struct pvr_volcanic_geom_cswitch_rt_state,
+		       store_task1) == 0x18);
+static_assert(offsetof(struct pvr_volcanic_geom_cswitch_rt_state,
+		       store_stream_out) == 0x30);
+static_assert(offsetof(struct pvr_volcanic_geom_cswitch_rt_state,
+		       resume_task0) == 0x38);
+static_assert(offsetof(struct pvr_volcanic_geom_cswitch_rt_state,
+		       resume_task1) == 0x50);
+static_assert(offsetof(struct pvr_volcanic_geom_cswitch_rt_state,
+		       resume_stream_out) == 0x68);
+
+struct pvr_volcanic_geom_cswitch_data {
+	u64 reserved_00;
+	u64 dce_context_state_base_addr;
+	u64 ta_context_state_base_addr;
+	struct pvr_volcanic_geom_cswitch_rt_state rt_state[2];
+} __aligned(8);
+static_assert(sizeof(struct pvr_volcanic_geom_cswitch_data) ==
+	      PVR_VOLCANIC_CTX_DATA_GEOM_SIZE);
+static_assert(offsetof(struct pvr_volcanic_geom_cswitch_data,
+		       dce_context_state_base_addr) == 0x08);
+static_assert(offsetof(struct pvr_volcanic_geom_cswitch_data,
+		       ta_context_state_base_addr) == 0x10);
+static_assert(offsetof(struct pvr_volcanic_geom_cswitch_data,
+		       rt_state) == 0x18);
+
 struct pvr_laguna_fwif_geomctx_state_v29 {
 	u64 vdm_call_stack_pointer;
 	u64 vdm_call_stack_pointer_init;

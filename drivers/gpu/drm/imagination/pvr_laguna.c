@@ -1572,6 +1572,15 @@ void pvr_laguna_dump_fw_state(struct pvr_device *pvr_dev, const char *reason)
 				 READ_ONCE(hi->cr_0768), READ_ONCE(hi->cr_0648),
 				 READ_ONCE(hi->pid), READ_ONCE(hi->frame_num),
 				 hi->proc_name);
+			drm_warn(drm_dev,
+				 "Laguna HWR[%u] data [%s]: %08x %08x %08x %08x %08x %08x %08x %08x cr_t=%#llx os_t=%#llx\n",
+				 slot, reason,
+				 READ_ONCE(hi->data[0]), READ_ONCE(hi->data[1]),
+				 READ_ONCE(hi->data[2]), READ_ONCE(hi->data[3]),
+				 READ_ONCE(hi->data[4]), READ_ONCE(hi->data[5]),
+				 READ_ONCE(hi->data[6]), READ_ONCE(hi->data[7]),
+				 READ_ONCE(hi->cr_timer),
+				 READ_ONCE(hi->os_timer));
 		}
 	}
 
@@ -2244,18 +2253,57 @@ void pvr_laguna_copy_geom_cswitch_regs(const struct pvr_device *pvr_dev,
 				       void *fw_ctx_map,
 				       const struct rogue_fwif_geom_registers_caswitch *src)
 {
+	struct pvr_laguna_fwif_fwrendercontext *fw_ren;
 	struct pvr_laguna_fwif_geom_regs_cswitch *dst;
 
 	if (pvr_laguna_use_abi_v29(pvr_dev)) {
 		struct pvr_laguna_fwif_fwrendercontext_v29 *fw_ren_v29 =
 			fw_ctx_map;
+		struct pvr_volcanic_geom_cswitch_data *volc_dst =
+			(struct pvr_volcanic_geom_cswitch_data *)
+			fw_ren_v29->geom_context.dm_specific.raw;
+		u64 ipp_state_va = src->geom_reg_vdm_context_state_resume_addr;
 
-		dst = &fw_ren_v29->geom_context.dm_specific.geom.ctxswitch_regs;
-	} else {
-		struct pvr_laguna_fwif_fwrendercontext *fw_ren = fw_ctx_map;
+		memset(volc_dst, 0, sizeof(*volc_dst));
+		volc_dst->dce_context_state_base_addr =
+			src->geom_reg_vdm_context_state_base_addr & ~0x1fULL;
+		volc_dst->ta_context_state_base_addr =
+			src->geom_reg_ta_context_state_base_addr & ~0xfULL;
+		memcpy(fw_ren_v29->frag_context.dm_specific.raw +
+		       PVR_VOLCANIC_FRAG_CTX_IPP_STATE_OFF,
+		       &ipp_state_va, sizeof(ipp_state_va));
 
-		dst = &fw_ren->geom_context.dm_specific.geom.ctxswitch_regs;
+		for (u32 i = 0; i < ARRAY_SIZE(volc_dst->rt_state); i++) {
+			struct pvr_volcanic_geom_cswitch_rt_state *rt =
+				&volc_dst->rt_state[i];
+
+			rt->store_task0[0] =
+				src->geom_state[i].geom_reg_vdm_context_store_task0;
+			rt->store_task0[1] =
+				src->geom_state[i].geom_reg_vdm_context_store_task1;
+			rt->store_task0[2] =
+				src->geom_state[i].geom_reg_vdm_context_store_task2;
+			rt->resume_task0[0] =
+				src->geom_state[i].geom_reg_vdm_context_resume_task0;
+			rt->resume_task0[1] =
+				src->geom_state[i].geom_reg_vdm_context_resume_task1;
+			rt->resume_task0[2] =
+				src->geom_state[i].geom_reg_vdm_context_resume_task2;
+
+			if (rt->store_task0[0] &
+			    PVR_VOLCANIC_DCE_SHADER_STAGE_AUX_FLAG)
+				memcpy(rt->store_task1, rt->store_task0,
+				       sizeof(rt->store_task1));
+			if (rt->resume_task0[0] &
+			    PVR_VOLCANIC_DCE_SHADER_STAGE_AUX_FLAG)
+				memcpy(rt->resume_task1, rt->resume_task0,
+				       sizeof(rt->resume_task1));
+		}
+		return;
 	}
+
+	fw_ren = fw_ctx_map;
+	dst = &fw_ren->geom_context.dm_specific.geom.ctxswitch_regs;
 
 	dst->vdm_context_state_base_addr = src->geom_reg_vdm_context_state_base_addr;
 	dst->vdm_context_state_resume_addr = src->geom_reg_vdm_context_state_resume_addr;
