@@ -1487,10 +1487,21 @@ void pvr_laguna_dump_fw_state(struct pvr_device *pvr_dev, const char *reason)
 			 reason, pds_csum[0], pds_csum[1],
 			 usc_st[0], usc_st[1], usc_st[2],
 			 usc_st[3], usc_st[4], usc_st[5]);
+		u64 cr_timer_now = pvr_cr_read64(pvr_dev, VOLCANIC_CR_TIMER);
+		u32 pm_pr_en = pvr_cr_read32(pvr_dev, VOLCANIC_CR_PM_PARTIAL_RENDER_ENABLE);
+		u32 geom_ph = pvr_cr_read32(pvr_dev, VOLCANIC_CR_PERF_PHASE_GEOM);
+		u32 geom_cyc = pvr_cr_read32(pvr_dev, VOLCANIC_CR_PERF_CYCLE_GEOM_TOTAL);
+		u32 frag_ph = pvr_cr_read32(pvr_dev, VOLCANIC_CR_PERF_PHASE_FRAG);
+		u32 frag_cyc = pvr_cr_read32(pvr_dev, VOLCANIC_CR_PERF_CYCLE_FRAG_TOTAL);
+
 		drm_warn(drm_dev,
 			 "Laguna USC csum [%s]: %#llx %#llx %#llx %#llx %#llx %#llx\n",
 			 reason, usc_csum[0], usc_csum[1], usc_csum[2],
 			 usc_csum[3], usc_csum[4], usc_csum[5]);
+		drm_warn(drm_dev,
+			 "Laguna GEOM/3D CSR [%s]: timer=%#llx pm_pr=%#x geom_ph=%#x geom_cyc=%u frag_ph=%#x frag_cyc=%u\n",
+			 reason, cr_timer_now, pm_pr_en, geom_ph, geom_cyc,
+			 frag_ph, frag_cyc);
 	}
 	if (mmu1 || mmu2)
 		pvr_laguna_log_mmu_fault(pvr_dev, reason, mmu1, mmu2);
@@ -1557,29 +1568,36 @@ void pvr_laguna_dump_fw_state(struct pvr_device *pvr_dev, const char *reason)
 			 READ_ONCE(hwr->dm_rejected_cnt[PVR_LAGUNA_DM_CDM]));
 
 		if (hwr_cnt > 0U) {
-			u32 max_idx = PVR_LAGUNA_HWRINFOBUF_MAX_ENTRIES - 1U;
-			u32 slot = (wr_idx == 8U && hwr_cnt > 8U) ?
+			u32 max_entries = PVR_LAGUNA_HWRINFOBUF_MAX_ENTRIES;
+			u32 max_idx = max_entries - 1U;
+			u32 slot = (wr_idx == max_entries && hwr_cnt > max_entries) ?
 				   max_idx :
 				   (wr_idx ? min_t(u32, wr_idx - 1U, max_idx) : 0U);
 			const struct pvr_laguna_fwif_hwr_info *hi = &hwr->hwr_info[slot];
+			u64 cr_t = READ_ONCE(hi->cr_timer);
+			u64 cr_start = READ_ONCE(hi->cr_timer_start);
+			u64 hwr_cyc = (cr_start && cr_t >= cr_start) ?
+				      ((cr_t - cr_start) << 8) : 0ULL;
 
 			drm_warn(drm_dev,
-				 "Laguna HWR[%u] [%s]: num=%u dm=%u type=%u flags=%#x ev=%#x cr768=%#x cr648=%#x pid=%u frame=%u proc=%.16s\n",
+				 "Laguna HWR[%u] [%s]: num=%u dm=%u type=%u flags=%#x ev=%#x hwrt=%#x hw_err=%#x cr768=%#x cr648=%#x pid=%u frame=%u proc=%.16s\n",
 				 slot, reason, READ_ONCE(hi->hwr_number),
 				 READ_ONCE(hi->dm), READ_ONCE(hi->hwr_type),
 				 READ_ONCE(hi->recovery_flags),
 				 READ_ONCE(hi->cr_event_status),
+				 READ_ONCE(hi->active_hwr_cmd),
+				 READ_ONCE(hi->pad_54),
 				 READ_ONCE(hi->cr_0768), READ_ONCE(hi->cr_0648),
 				 READ_ONCE(hi->pid), READ_ONCE(hi->frame_num),
 				 hi->proc_name);
 			drm_warn(drm_dev,
-				 "Laguna HWR[%u] data [%s]: %08x %08x %08x %08x %08x %08x %08x %08x cr_t=%#llx os_t=%#llx\n",
+				 "Laguna HWR[%u] data [%s]: %08x %08x %08x %08x %08x %08x %08x %08x cr_t=%#llx cr_start=%#llx cyc=%llu os_t=%#llx\n",
 				 slot, reason,
 				 READ_ONCE(hi->data[0]), READ_ONCE(hi->data[1]),
 				 READ_ONCE(hi->data[2]), READ_ONCE(hi->data[3]),
 				 READ_ONCE(hi->data[4]), READ_ONCE(hi->data[5]),
 				 READ_ONCE(hi->data[6]), READ_ONCE(hi->data[7]),
-				 READ_ONCE(hi->cr_timer),
+				 cr_t, cr_start, hwr_cyc,
 				 READ_ONCE(hi->os_timer));
 		}
 	}
@@ -2392,7 +2410,7 @@ static int pvr_laguna_translate_cmd_geom_v29(struct pvr_job *job)
 			return -EINVAL;
 		}
 		dst->vheap_table_dev_addr =
-			job->hwrt->data_v29.vheap_table_dev_addr;
+			job->hwrt->data.vheap_table_dev_addr;
 		dst->rtc_dev_addr = job->hwrt->data.rtc_dev_addr;
 		rgn_pages = DIV_ROUND_UP((u64)hwrt->common.rgn_header_size * 64ULL,
 					 ROGUE_PM_PAGE_SIZE);

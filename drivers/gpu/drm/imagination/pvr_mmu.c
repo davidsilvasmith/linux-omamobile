@@ -2678,10 +2678,16 @@ int pvr_mmu_map(struct pvr_mmu_op_context *op_ctx, u64 size, u64 flags,
 
 	memcpy(&ptr_copy, &op_ctx->curr_page, sizeof(ptr_copy));
 
+	/*
+	 * Critical PM/FW buffers (freelists, MListAndState, MList) are accessed
+	 * by RISC-V FW through uncached DRAM remap bypassing GPU SLC, so force
+	 * AXCACHE_UNCACHED whenever DRM_PVR_BO_PM_FW_PROTECT is set.
+	 */
 	flags_raw = pvr_page_flags_raw_create(op_ctx->mmu_ctx->pvr_dev,
 					      false, false,
-					      flags & DRM_PVR_BO_BYPASS_DEVICE_CACHE,
-					      flags & DRM_PVR_BO_PM_FW_PROTECT);
+					      (flags & (DRM_PVR_BO_BYPASS_DEVICE_CACHE |
+							DRM_PVR_BO_PM_FW_PROTECT)) != 0,
+					      (flags & DRM_PVR_BO_PM_FW_PROTECT) != 0);
 
 	/* Map scatter gather table */
 	for_each_sgtable_dma_sg(op_ctx->map.sgt, sgl, count) {

@@ -396,6 +396,7 @@ hwrt_v29_init_pm_render_state(struct pvr_hwrt_dataset *hwrt,
 	struct pvr_vm_context *vm_ctx;
 	u64 mlist_va = rt_data_args->pm_mlist_dev_addr;
 	u64 vheap_va = args->geom_data_args.vheap_table_dev_addr;
+	u64 tpc_va = args->geom_data_args.tpc_dev_addr;
 	u64 mta_va = rt_data_args->macrotile_array_dev_addr;
 	u64 mlist_range;
 	u64 mlist_off;
@@ -414,6 +415,11 @@ hwrt_v29_init_pm_render_state(struct pvr_hwrt_dataset *hwrt,
 	if (vheap_va &&
 	    (vheap_va >= PVR_LAGUNA_PM_VA_LIMIT ||
 	     !IS_ALIGNED(vheap_va, PVR_LAGUNA_VHEAP_TABLE_ALIGN_BYTES)))
+		return -EINVAL;
+
+	if (tpc_va &&
+	    (tpc_va >= PVR_LAGUNA_PM_VA_LIMIT ||
+	     !IS_ALIGNED(tpc_va, PVR_LAGUNA_TAIL_PTRS_ALIGN_BYTES)))
 		return -EINVAL;
 
 	if (slice_idx > 0 && mta_va == args->rt_data_args[0].macrotile_array_dev_addr)
@@ -529,6 +535,7 @@ hwrt_data_init_fw_structure(struct pvr_file *pvr_file,
 
 		memset(data_v29, 0, sizeof(*data_v29));
 		hwrt_data->data.rgn_header_dev_addr = rt_data_args->region_header_dev_addr;
+		hwrt_data->data.vheap_table_dev_addr = geom_data_args->vheap_table_dev_addr;
 		hwrt_data->data.rtc_dev_addr = geom_data_args->rtc_dev_addr;
 		data_v29->pm_mlist_dev_addr = rt_data_args->macrotile_array_dev_addr;
 		for (int i = 0; i < ARRAY_SIZE(hwrt->free_lists); i++) {
@@ -539,7 +546,7 @@ hwrt_data_init_fw_structure(struct pvr_file *pvr_file,
 		data_v29->rta_ctl.valid_render_targets_fw_addr = valid_rts_fw_addr;
 		data_v29->rta_ctl.rta_num_partial_renders_fw_addr = raa_fw_addr;
 		data_v29->rta_ctl.max_rts = args->layers;
-		data_v29->vheap_table_dev_addr = geom_data_args->vheap_table_dev_addr;
+		data_v29->tail_ptrs_dev_addr = geom_data_args->tpc_dev_addr;
 		fw_size = sizeof(*data_v29);
 	} else {
 		struct rogue_fwif_rta_ctl *rta_ctl = &hwrt_data->data.rta_ctl;

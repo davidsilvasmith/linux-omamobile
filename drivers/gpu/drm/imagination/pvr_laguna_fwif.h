@@ -1130,7 +1130,8 @@ static_assert(offsetof(struct pvr_laguna_fwif_rta_ctl_v29, max_rts) == 0x14);
 #define PVR_LAGUNA_PM_MLIST_ALIGN_BYTES		32U
 /* DDK 26.1 RGXCalcMListSize() aligns MList allocations to 4 KiB minimum. */
 #define PVR_LAGUNA_PM_MLIST_MIN_SIZE		4096U
-#define PVR_LAGUNA_VHEAP_TABLE_ALIGN_BYTES	32U
+#define PVR_LAGUNA_TAIL_PTRS_ALIGN_BYTES	16U
+#define PVR_LAGUNA_VHEAP_TABLE_ALIGN_BYTES	16U
 
 struct pvr_laguna_pm_render_state {
 	u64 reserved_00;
@@ -1162,7 +1163,7 @@ struct pvr_laguna_fwif_hwrtdata_v29 {
 	struct pvr_laguna_fwif_rta_ctl_v29 rta_ctl;
 	u32 owner_geom_not_used_by_host;
 	u32 pad_94;
-	u64 vheap_table_dev_addr;
+	u64 tail_ptrs_dev_addr;
 	u8 pad_a0[32];
 	struct rogue_fwif_cleanup_ctl cleanup_state __aligned(64);
 	u8 pad_c8[56];
@@ -1175,7 +1176,7 @@ static_assert(offsetof(struct pvr_laguna_fwif_hwrtdata_v29, geom_caches_need_zer
 static_assert(offsetof(struct pvr_laguna_fwif_hwrtdata_v29, hwrt_data_flags) == 0x6c);
 static_assert(offsetof(struct pvr_laguna_fwif_hwrtdata_v29, state) == 0x70);
 static_assert(offsetof(struct pvr_laguna_fwif_hwrtdata_v29, rta_ctl) == 0x78);
-static_assert(offsetof(struct pvr_laguna_fwif_hwrtdata_v29, vheap_table_dev_addr) == 0x98);
+static_assert(offsetof(struct pvr_laguna_fwif_hwrtdata_v29, tail_ptrs_dev_addr) == 0x98);
 static_assert(offsetof(struct pvr_laguna_fwif_hwrtdata_v29, cleanup_state) ==
 	      PVR_LAGUNA_HWRTDATA_CLEANUP_OFFSET_V29);
 
