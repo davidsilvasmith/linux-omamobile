@@ -12,6 +12,7 @@
 #include <drm/drm_gem.h>
 #include <linux/bitops.h>
 #include <linux/math.h>
+#include <linux/minmax.h>
 #include <linux/slab.h>
 #include <linux/xarray.h>
 #include <uapi/drm/pvr_drm.h>
@@ -49,6 +50,7 @@ hwrt_init_kernel_structure(struct pvr_file *pvr_file,
 
 	hwrt->pvr_dev = pvr_dev;
 	hwrt->max_rts = args->layers;
+	hwrt->samples = max(args->samples, 1U);
 
 	/* Get pointers to the free lists */
 	for (int i = 0; i < ARRAY_SIZE(hwrt->free_lists); i++) {
@@ -202,12 +204,25 @@ get_cr_te_aa_val(struct pvr_device *pvr_dev, u32 samples, u32 *value_out)
 			value |= ROGUE_CR_TE_AA_X_EN;
 		break;
 	case 4:
-		if (samples >= 2)
-			value |= ROGUE_CR_TE_AA_X2_EN;
-		if (samples >= 4)
-			value |= ROGUE_CR_TE_AA_Y2_EN;
-		if (samples >= 8)
-			value |= ROGUE_CR_TE_AA_Y_EN;
+		if (pvr_laguna_use_abi_v29(pvr_dev)) {
+			/*
+			 * On Volcanic 4-SPP ISP cores (CXTP-48-1536), 2x fits
+			 * within one ISP pixel without TE tile splitting (X2
+			 * breaks 2x MSAA); 4x sets Y (BIT(2)) and 8x sets X
+			 * (BIT(1)).
+			 */
+			if (samples >= 4)
+				value |= ROGUE_CR_TE_AA_Y_EN;
+			if (samples >= 8)
+				value |= ROGUE_CR_TE_AA_X_EN;
+		} else {
+			if (samples >= 2)
+				value |= ROGUE_CR_TE_AA_X2_EN;
+			if (samples >= 4)
+				value |= ROGUE_CR_TE_AA_Y2_EN;
+			if (samples >= 8)
+				value |= ROGUE_CR_TE_AA_Y_EN;
+		}
 		break;
 	default:
 		WARN(true, "Unsupported ISP samples per pixel value");
@@ -514,6 +529,7 @@ hwrt_data_init_fw_structure(struct pvr_file *pvr_file,
 
 		memset(data_v29, 0, sizeof(*data_v29));
 		hwrt_data->data.rgn_header_dev_addr = rt_data_args->region_header_dev_addr;
+		hwrt_data->data.rtc_dev_addr = geom_data_args->rtc_dev_addr;
 		data_v29->pm_mlist_dev_addr = rt_data_args->macrotile_array_dev_addr;
 		for (int i = 0; i < ARRAY_SIZE(hwrt->free_lists); i++) {
 			pvr_fw_object_get_fw_addr(hwrt->free_lists[i]->fw_obj,

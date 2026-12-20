@@ -79,6 +79,9 @@ struct pvr_hwrt_dataset {
 
 	/** @max_rts: Maximum render targets for this HWRT data set. */
 	u16 max_rts;
+
+	/** @samples: Sample count requested for this HWRT data set. */
+	u32 samples;
 };
 
 struct pvr_hwrt_dataset *

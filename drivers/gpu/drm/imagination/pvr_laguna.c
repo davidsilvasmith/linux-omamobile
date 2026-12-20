@@ -45,6 +45,8 @@
 #include <linux/ioport.h>
 #include <linux/jiffies.h>
 #include <linux/ktime.h>
+#include <linux/log2.h>
+#include <linux/minmax.h>
 #include <linux/mm.h>
 #include <linux/moduleparam.h>
 #include <linux/of.h>
@@ -2431,7 +2433,9 @@ static int pvr_laguna_translate_cmd_frag_v29(struct pvr_job *job)
 	       sizeof(dst->usc_clear_register));
 	dst->isp_bgobjdepth = src->regs.isp_bgobjdepth;
 	dst->isp_bgobjvals = src->regs.isp_bgobjvals;
-	dst->isp_msaa_mode = src->regs.isp_aa & 0x3U;
+	dst->isp_msaa_mode = src->regs.isp_aa ?
+			     (src->regs.isp_aa & 0x3U) :
+			     min_t(u32, ilog2(max(hwrt->samples, 1U)), 3U);
 	/* BIT(0) must remain clear on Volcanic 3D ISP_CTL base; keep BIT(1). */
 	dst->isp_xtp_pipe_enable = PVR_VOLCANIC_3D_ISP_CTL_BASE_MASK |
 				   (src->regs.isp_xtp_pipe_enable & 2U);
@@ -2546,6 +2550,19 @@ void pvr_laguna_set_geom_pr_fence(struct pvr_job *job, u32 ufo_fw_addr, u32 seqn
 
 		cmd->pr_fence_ufo_fw_addr = ufo_fw_addr;
 		cmd->pr_fence_value = seqno;
+		/*
+		 * Paired FRAG carries scissor/dbias bases in drm_pvr UAPI; copy
+		 * them into CMDTA now that job->paired_job is linked.
+		 */
+		if (job->paired_job && job->paired_job->cmd &&
+		    job->paired_job->cmd_len ==
+		    sizeof(struct pvr_volcanic_fwif_cmd_3d_70)) {
+			const struct pvr_volcanic_fwif_cmd_3d_70 *frag =
+				job->paired_job->cmd;
+
+			cmd->ppp_scissor_base = frag->isp_scissor_base;
+			cmd->ppp_dbias_base = frag->isp_dbias_base;
+		}
 		return;
 	}
 
