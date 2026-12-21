@@ -95,16 +95,34 @@ static int max77779_reboot_mode_write(struct reboot_mode_driver *reboot,
 	return max77779_reboot_mode_write_hw(priv, magic);
 }
 
-static int max77779_reboot_mode_restart_prepare(struct sys_off_data *data)
+static int max77779_reboot_mode_clear_deferred(struct max77779_reboot_mode *priv,
+					       const char *phase)
 {
-	struct max77779_reboot_mode *priv = data->cb_data;
+	int ret;
 
 	if (!READ_ONCE(priv->pending_normal_clear))
 		return NOTIFY_DONE;
 
 	WRITE_ONCE(priv->pending_normal_clear, false);
-	max77779_reboot_mode_write_hw(priv, 0);
+	ret = max77779_reboot_mode_write_hw(priv, 0);
+	if (ret)
+		dev_err(priv->reboot.dev,
+			"failed to clear pre-armed RSBM during %s: %d\n",
+			phase, ret);
+
 	return NOTIFY_DONE;
+}
+
+static int max77779_reboot_mode_restart_prepare(struct sys_off_data *data)
+{
+	return max77779_reboot_mode_clear_deferred(data->cb_data,
+						   "restart_prepare");
+}
+
+static int max77779_reboot_mode_power_off_prepare(struct sys_off_data *data)
+{
+	return max77779_reboot_mode_clear_deferred(data->cb_data,
+						   "power_off_prepare");
 }
 
 static int max77779_reboot_mode_panic(struct notifier_block *nb,
@@ -156,8 +174,17 @@ static ssize_t rsbm_raw_store(struct device *dev, struct device_attribute *attr,
 }
 static DEVICE_ATTR_RW(rsbm_raw);
 
+static ssize_t power_off_clears_rsbm_show(struct device *dev,
+					  struct device_attribute *attr,
+					  char *buf)
+{
+	return sysfs_emit(buf, "1\n");
+}
+static DEVICE_ATTR_RO(power_off_clears_rsbm);
+
 static struct attribute *max77779_reboot_mode_attrs[] = {
 	&dev_attr_rsbm_raw.attr,
+	&dev_attr_power_off_clears_rsbm.attr,
 	NULL,
 };
 
@@ -204,6 +231,14 @@ static int max77779_reboot_mode_probe(struct spmi_device *sdev)
 					    SYS_OFF_MODE_RESTART_PREPARE,
 					    SYS_OFF_PRIO_DEFAULT,
 					    max77779_reboot_mode_restart_prepare,
+					    priv);
+	if (ret)
+		return ret;
+
+	ret = devm_register_sys_off_handler(&sdev->dev,
+					    SYS_OFF_MODE_POWER_OFF_PREPARE,
+					    SYS_OFF_PRIO_DEFAULT,
+					    max77779_reboot_mode_power_off_prepare,
 					    priv);
 	if (ret)
 		return ret;
