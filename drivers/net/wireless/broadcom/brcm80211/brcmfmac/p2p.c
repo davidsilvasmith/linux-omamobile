@@ -455,11 +455,19 @@ static void brcmf_p2p_print_actframe(bool tx, void *frame, u32 frame_len)
 static int brcmf_p2p_set_firmware(struct brcmf_if *ifp, u8 *p2p_mac)
 {
 	struct brcmf_pub *drvr = ifp->drvr;
+	s32 pm_err, pm = 0;
 	s32 ret = 0;
 
+	/*
+	 * Down and up reset the firmware's power save mode, which cfg80211 has
+	 * already set when the primary interface came up and won't set again.
+	 */
+	pm_err = brcmf_fil_cmd_int_get(ifp, BRCMF_C_GET_PM, &pm);
 	brcmf_fil_cmd_int_set(ifp, BRCMF_C_DOWN, 1);
 	brcmf_fil_iovar_int_set(ifp, "apsta", 1);
 	brcmf_fil_cmd_int_set(ifp, BRCMF_C_UP, 1);
+	if (!pm_err)
+		brcmf_fil_cmd_int_set(ifp, BRCMF_C_SET_PM, pm);
 
 	/* In case of COB type, firmware has default mac address
 	 * After Initializing firmware, we have to set current mac address to
