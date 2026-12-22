@@ -266,6 +266,18 @@ config ARM_TI_CPUFREQ
 	  data provided. Required for cpufreq support on AM335x, AM437x,
 	  DRA7x, and AM57x platforms.
 
+config ARM_GOOGLE_MALIBU_CPUFREQ
+	tristate "Google Malibu (Tensor G6) CPM CPUFreq support"
+	depends on (ARM64 && OF) || COMPILE_TEST
+	depends on COMMON_CLK_GOOGLE_MALIBU_CPM
+	depends on PM_OPP
+	help
+	  This adds CPUFreq support for Google Tensor G6 (Malibu) SoCs using
+	  the CPM power-block OPP service, read-only MBFS tgt_fe CSR discovery,
+	  and direct LPCM PF-state CSR writes. If built as a module, it will be
+	  called google-malibu-cpufreq; DVFS CSR writes stay disabled by default
+	  (enable_dvfs_writes=false) until live MBFS addresses are verified.
+
 config ARM_PXA2xx_CPUFREQ
 	tristate "Intel PXA2xx CPUfreq driver"
 	depends on PXA27x || PXA25x || COMPILE_TEST
