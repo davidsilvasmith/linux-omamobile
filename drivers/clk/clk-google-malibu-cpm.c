@@ -536,8 +536,13 @@ int malibu_cpm_read_thermal(struct device *supplier, u8 service, u8 sensor_id,
 		return -EINVAL;
 	}
 
-	guard(device)(supplier);
-	if (supplier->driver != &malibu_cpm_driver.driver)
+	/*
+	 * Callers are child devices populated by devm_of_platform_populate(),
+	 * during which driver core already holds supplier's device lock.
+	 * drvdata is published before populate, bind/unbind is suppressed with
+	 * no .remove(), and mailbox transfers serialize under request_lock.
+	 */
+	if (READ_ONCE(supplier->driver) != &malibu_cpm_driver.driver)
 		return -EPROBE_DEFER;
 
 	cpm = dev_get_drvdata(supplier);
@@ -638,8 +643,13 @@ int malibu_cpm_rtc_xfer(struct device *supplier, enum malibu_cpm_rtc_op op,
 		return -EINVAL;
 	}
 
-	guard(device)(supplier);
-	if (supplier->driver != &malibu_cpm_driver.driver)
+	/*
+	 * Callers are child devices populated by devm_of_platform_populate(),
+	 * during which driver core already holds supplier's device lock.
+	 * drvdata is published before populate, bind/unbind is suppressed with
+	 * no .remove(), and mailbox transfers serialize under request_lock.
+	 */
+	if (READ_ONCE(supplier->driver) != &malibu_cpm_driver.driver)
 		return -EPROBE_DEFER;
 
 	cpm = dev_get_drvdata(supplier);
@@ -739,8 +749,13 @@ int malibu_cpm_gpio_xfer(struct device *supplier, enum malibu_cpm_gpio_op op,
 		return -EINVAL;
 	}
 
-	guard(device)(supplier);
-	if (supplier->driver != &malibu_cpm_driver.driver)
+	/*
+	 * Callers are child devices populated by devm_of_platform_populate(),
+	 * during which driver core already holds supplier's device lock.
+	 * drvdata is published before populate, bind/unbind is suppressed with
+	 * no .remove(), and mailbox transfers serialize under request_lock.
+	 */
+	if (READ_ONCE(supplier->driver) != &malibu_cpm_driver.driver)
 		return -EPROBE_DEFER;
 
 	cpm = dev_get_drvdata(supplier);
