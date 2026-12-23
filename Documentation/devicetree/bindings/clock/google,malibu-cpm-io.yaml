@@ -140,6 +140,24 @@ properties:
       - buck-11s
       - buck-13s
 
+  gpio:
+    type: object
+    description: |
+      DA9188 physical GPIO controller child node (compatible
+      "google,da9188-gpio"; validated by its own binding schema).
+
+  vgpio:
+    type: object
+    description: |
+      DA9188 virtual GPIO controller child node (compatible
+      "google,da9188-vgpio"; validated by its own binding schema).
+
+  rtc:
+    type: object
+    description: |
+      DA9188 real-time clock child node (compatible "google,da9188-rtc";
+      validated by its own binding schema).
+
 $defs:
   ufs-rail:
     $ref: /schemas/regulator/regulator.yaml#
