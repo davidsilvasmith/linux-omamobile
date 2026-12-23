@@ -864,10 +864,15 @@ brcmf_pcie_select_core(struct brcmf_pciedev_info *devinfo, u16 coreid)
  * The BCM4389, BCM4398, and BCM4390 are reset, told the host is ready and
  * serviced the way Broadcom's driver does for its multi-backplane chips.
  */
+static bool brcmf_pcie_is_4390(struct brcmf_pciedev_info *devinfo)
+{
+	return devinfo->pdev->device == BRCM_PCIE_4390_DEVICE_ID;
+}
+
 static bool brcmf_pcie_is_4398_family(struct brcmf_pciedev_info *devinfo)
 {
 	return devinfo->pdev->device == BRCM_PCIE_4398_DEVICE_ID ||
-	       devinfo->pdev->device == BRCM_PCIE_4390_DEVICE_ID;
+	       brcmf_pcie_is_4390(devinfo);
 }
 
 static bool brcmf_pcie_is_4389_family(struct brcmf_pciedev_info *devinfo)
@@ -1400,7 +1405,8 @@ static void brcmf_pcie_rx_process(struct brcmf_pciedev_info *devinfo)
  * intermediate partial-result MSIs. Broadcom's driver re-runs its interrupt
  * work with DMA'd indices (dhd_bus_handle_intx_ahead_dma_indices()). Poll
  * every 10 ms for the first 500 ms, then every 25 ms up to 4.5 s on
- * BCM4390/4398 so full-band escan completions are harvested promptly.
+ * BCM4390 so full-band escan completions are harvested promptly without
+ * extending the poll window on BCM4398.
  */
 #define BRCMF_PCIE_POLL_MS		10
 #define BRCMF_PCIE_POLL_SLOW_MS		25
@@ -1414,7 +1420,7 @@ static void brcmf_pcie_kick_poll(struct brcmf_pciedev_info *devinfo)
 	if (!devinfo->poll_enabled ||
 	    devinfo->state != BRCMFMAC_PCIE_STATE_UP)
 		return;
-	count = brcmf_pcie_is_4398_family(devinfo) ?
+	count = brcmf_pcie_is_4390(devinfo) ?
 		BRCMF_PCIE_POLL_EXT_COUNT : BRCMF_PCIE_POLL_COUNT;
 	WRITE_ONCE(devinfo->poll_left, count);
 	mod_delayed_work(system_wq, &devinfo->poll_work,
@@ -1448,7 +1454,7 @@ static void brcmf_pcie_poll_worker(struct work_struct *work)
 	left = READ_ONCE(devinfo->poll_left);
 	if (left) {
 		WRITE_ONCE(devinfo->poll_left, left - 1);
-		if (!brcmf_pcie_is_4398_family(devinfo) ||
+		if (!brcmf_pcie_is_4390(devinfo) ||
 		    left > (BRCMF_PCIE_POLL_EXT_COUNT - BRCMF_PCIE_POLL_COUNT))
 			delay_ms = BRCMF_PCIE_POLL_MS;
 		else
