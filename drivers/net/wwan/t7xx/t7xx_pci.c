@@ -75,6 +75,11 @@ module_param(a900a_auto_fallback, bool, 0644);
 MODULE_PARM_DESC(a900a_auto_fallback,
 		 "Automatically retry A900A BROM load with 1 ms CLDMA0 polling on IRQ timeout");
 
+static bool a900a_pm_hold;
+module_param(a900a_pm_hold, bool, 0644);
+MODULE_PARM_DESC(a900a_pm_hold,
+		 "Keep A900A PCI runtime PM forbidden (power/control=on) after the handshake instead of enabling autosuspend; write 'auto' to power/control to release (default: off)");
+
 bool t7xx_a900a_brom_poll_enabled(void)
 {
 	return READ_ONCE(a900a_brom_poll) > 0;
@@ -606,7 +611,14 @@ void t7xx_pci_pm_init_late(struct t7xx_pci_dev *t7xx_dev)
 	atomic_set(&t7xx_dev->md_pm_state, MTK_PM_RESUMED);
 
 	pm_runtime_mark_last_busy(&t7xx_dev->pdev->dev);
-	pm_runtime_allow(&t7xx_dev->pdev->dev);
+	if (READ_ONCE(a900a_pm_hold) && t7xx_mhccif_is_a900a(t7xx_dev)) {
+		/* Stay in power/control=on; userspace may write "auto" later. */
+		pm_runtime_forbid(&t7xx_dev->pdev->dev);
+		dev_info(&t7xx_dev->pdev->dev,
+			 "a900a_pm_hold: runtime PM held on after handshake\n");
+	} else {
+		pm_runtime_allow(&t7xx_dev->pdev->dev);
+	}
 	if (atomic_cmpxchg(&t7xx_dev->rpm_probe_ref, 1, 0) == 1)
 		pm_runtime_put_noidle(&t7xx_dev->pdev->dev);
 	complete_all(&t7xx_dev->init_done);
