@@ -203,6 +203,25 @@ static ssize_t t7xx_debug_ports_show(struct device *dev,
 
 static DEVICE_ATTR_RW(t7xx_debug_ports);
 
+enum t7xx_pm_state {
+	MTK_PM_EXCEPTION,
+	MTK_PM_INIT,		/* Device initialized, but handshake not completed */
+	MTK_PM_SUSPENDED,
+	MTK_PM_RESUMED,
+};
+
+static bool t7xx_a900a_mmio_suspended(const struct t7xx_pci_dev *t7xx_dev)
+{
+	struct pci_dev *pdev = t7xx_dev->pdev;
+
+	if (!pdev)
+		return true;
+
+	return pm_runtime_status_suspended(&pdev->dev) ||
+	       pdev->current_state != PCI_D0 ||
+	       atomic_read(&t7xx_dev->md_pm_state) == MTK_PM_SUSPENDED;
+}
+
 static ssize_t a900a_stage3_show(struct device *dev,
 				 struct device_attribute *attr,
 				 char *buf)
@@ -217,6 +236,20 @@ static ssize_t a900a_stage3_show(struct device *dev,
 
 	if (!t7xx_dev->chip || !t7xx_dev->chip->is_a900a)
 		return sysfs_emit(buf, "unsupported\n");
+
+	if (t7xx_a900a_mmio_suspended(t7xx_dev))
+		return sysfs_emit(buf,
+			"bus_bar2=0x%llx pm_suspended=1 pstate=%s md_pm=%d aer=%d irq_mode=%s nvec=%d poll=%d cldma0_irq=%d mhccif_irq=%d spurious_irq=%d\n",
+			(u64)pci_bus_address(pdev, 2),
+			pci_power_name(pdev->current_state),
+			atomic_read(&t7xx_dev->md_pm_state),
+			atomic_read(&t7xx_dev->aer_errors),
+			t7xx_dev->irq_mode_used ? t7xx_dev->irq_mode_used : "none",
+			t7xx_dev->nvec_alloc,
+			t7xx_a900a_brom_poll_enabled(),
+			atomic_read(&t7xx_dev->irq_counts[CLDMA0_INT]),
+			atomic_read(&t7xx_dev->irq_counts[MHCCIF_INT]),
+			atomic_read(&t7xx_dev->spurious_shared_irqs));
 
 	atr_off = ATR_TABLE_OFFSET * t7xx_dev->chip->reg_atr_table;
 	atr_src = ioread64_lo_hi(IREG_BASE(t7xx_dev) +
@@ -260,6 +293,22 @@ static ssize_t a900a_stage4_show(struct device *dev,
 		return sysfs_emit(buf, "unsupported\n");
 
 	ctx = t7xx_dev->a900a_fw;
+	if (t7xx_a900a_mmio_suspended(t7xx_dev))
+		return sysfs_emit(buf,
+			"state=%s last_step=%s last_err=%d pm_suspended=1 pstate=%s md_pm=%d auth=%d boot=%d sys=%d modem=%d irq_mode=%s nvec=%d poll=%d cldma0_irq=%d mhccif_irq=%d\n",
+			t7xx_a900a_fw_state_name(ctx->state),
+			ctx->last_step ? ctx->last_step : "none",
+			ctx->last_err,
+			pci_power_name(pdev->current_state),
+			atomic_read(&t7xx_dev->md_pm_state),
+			ctx->auth_sent, ctx->boot_sent, ctx->sys_sent,
+			ctx->modem_sent,
+			t7xx_dev->irq_mode_used ? t7xx_dev->irq_mode_used : "none",
+			t7xx_dev->nvec_alloc,
+			ctx->poll_active || t7xx_a900a_brom_poll_enabled(),
+			atomic_read(&t7xx_dev->irq_counts[CLDMA0_INT]),
+			atomic_read(&t7xx_dev->irq_counts[MHCCIF_INT]));
+
 	dev_sts = ioread32(IREG_BASE(t7xx_dev) + T7XX_PCIE_MISC_DEV_STATUS);
 
 	return sysfs_emit(buf,
@@ -303,7 +352,7 @@ static ssize_t a900a_stage4_store(struct device *dev,
 }
 
 static void t7xx_a900a_format_cldma(struct t7xx_pci_dev *t7xx_dev,
-				    enum cldma_id hif_id,
+				    enum cldma_id hif_id, bool mmio_suspended,
 				    char *buf, size_t sz)
 {
 	struct cldma_ctrl *ctrl = t7xx_dev->md ? t7xx_dev->md->md_ctrl[hif_id] : NULL;
@@ -318,7 +367,7 @@ static void t7xx_a900a_format_cldma(struct t7xx_pci_dev *t7xx_dev,
 		return;
 	}
 
-	acc = t7xx_cldma_is_accessible(ctrl);
+	acc = !mmio_suspended && t7xx_cldma_is_accessible(ctrl);
 	if (acc)
 		t7xx_cldma_diag_dump(ctrl, &l2risar0, &l2rimr0,
 				     &l2tisar0, &l2timr0, &ul_sts, &dl_sts);
@@ -354,25 +403,29 @@ static void t7xx_a900a_format_cldma(struct t7xx_pci_dev *t7xx_dev,
 
 void t7xx_a900a_log_hs_snapshot(struct t7xx_pci_dev *t7xx_dev, const char *tag)
 {
-	u32 raw_sts, raw_mask, sw_sts, sw_mask, dev_sts;
+	u32 raw_sts = 0, raw_mask = 0, sw_sts = 0, sw_mask = 0, dev_sts = 0;
 	char c0[384], c1[384];
+	bool suspended;
 	u64 ts_ns;
 
 	if (!t7xx_dev || !t7xx_dev->chip || !t7xx_dev->chip->is_a900a)
 		return;
 
 	ts_ns = ktime_get_ns();
-	dev_sts = ioread32(IREG_BASE(t7xx_dev) + T7XX_PCIE_MISC_DEV_STATUS);
-	raw_sts = t7xx_mhccif_read_raw_int_sts(t7xx_dev);
-	raw_mask = t7xx_mhccif_raw_mask_get(t7xx_dev);
-	sw_sts = t7xx_mhccif_read_sw_int_sts(t7xx_dev);
-	sw_mask = t7xx_mhccif_mask_get(t7xx_dev);
-	t7xx_a900a_format_cldma(t7xx_dev, CLDMA_ID_AP, c0, sizeof(c0));
-	t7xx_a900a_format_cldma(t7xx_dev, CLDMA_ID_MD, c1, sizeof(c1));
+	suspended = t7xx_a900a_mmio_suspended(t7xx_dev);
+	if (!suspended) {
+		dev_sts = ioread32(IREG_BASE(t7xx_dev) + T7XX_PCIE_MISC_DEV_STATUS);
+		raw_sts = t7xx_mhccif_read_raw_int_sts(t7xx_dev);
+		raw_mask = t7xx_mhccif_raw_mask_get(t7xx_dev);
+		sw_sts = t7xx_mhccif_read_sw_int_sts(t7xx_dev);
+		sw_mask = t7xx_mhccif_mask_get(t7xx_dev);
+	}
+	t7xx_a900a_format_cldma(t7xx_dev, CLDMA_ID_AP, suspended, c0, sizeof(c0));
+	t7xx_a900a_format_cldma(t7xx_dev, CLDMA_ID_MD, suspended, c1, sizeof(c1));
 
 	dev_info(&t7xx_dev->pdev->dev,
-		 "a900a_hs_trace snap[%s] t_ns=%llu dev_sts=0x%08x raw_sts=0x%08x raw_mask=0x%08x sw_sts=0x%08x sw_mask=0x%08x fsm=%u md_st=%d md_rdy=%d ap_rdy=%d exp_id=0x%x mh_q=%d mh_c=%d msix=%d,%d,%d,%d,%d,%d,%d,%d\n",
-		 tag ? tag : "snap", (unsigned long long)ts_ns, dev_sts,
+		 "a900a_hs_trace snap[%s] t_ns=%llu pm_suspended=%d dev_sts=0x%08x raw_sts=0x%08x raw_mask=0x%08x sw_sts=0x%08x sw_mask=0x%08x fsm=%u md_st=%d md_rdy=%d ap_rdy=%d exp_id=0x%x mh_q=%d mh_c=%d msix=%d,%d,%d,%d,%d,%d,%d,%d\n",
+		 tag ? tag : "snap", (unsigned long long)ts_ns, suspended, dev_sts,
 		 raw_sts, raw_mask, sw_sts, sw_mask,
 		 t7xx_dev->md && t7xx_dev->md->fsm_ctl ?
 		 t7xx_dev->md->fsm_ctl->curr_state : 99,
@@ -405,8 +458,9 @@ static ssize_t a900a_hs_diag_show(struct device *dev,
 {
 	struct pci_dev *pdev = to_pci_dev(dev);
 	struct t7xx_pci_dev *t7xx_dev = pci_get_drvdata(pdev);
-	u32 raw_sts, raw_mask, sw_sts, sw_mask, dev_sts;
+	u32 raw_sts = 0, raw_mask = 0, sw_sts = 0, sw_mask = 0, dev_sts = 0;
 	char c0[384], c1[384];
+	bool suspended;
 	u64 ts_ns;
 	int len = 0;
 
@@ -417,44 +471,79 @@ static ssize_t a900a_hs_diag_show(struct device *dev,
 		return sysfs_emit(buf, "unsupported\n");
 
 	ts_ns = ktime_get_ns();
-	dev_sts = ioread32(IREG_BASE(t7xx_dev) + T7XX_PCIE_MISC_DEV_STATUS);
-	raw_sts = t7xx_mhccif_read_raw_int_sts(t7xx_dev);
-	raw_mask = t7xx_mhccif_raw_mask_get(t7xx_dev);
-	sw_sts = t7xx_mhccif_read_sw_int_sts(t7xx_dev);
-	sw_mask = t7xx_mhccif_mask_get(t7xx_dev);
-	t7xx_a900a_format_cldma(t7xx_dev, CLDMA_ID_AP, c0, sizeof(c0));
-	t7xx_a900a_format_cldma(t7xx_dev, CLDMA_ID_MD, c1, sizeof(c1));
+	suspended = t7xx_a900a_mmio_suspended(t7xx_dev);
+	if (!suspended) {
+		dev_sts = ioread32(IREG_BASE(t7xx_dev) + T7XX_PCIE_MISC_DEV_STATUS);
+		raw_sts = t7xx_mhccif_read_raw_int_sts(t7xx_dev);
+		raw_mask = t7xx_mhccif_raw_mask_get(t7xx_dev);
+		sw_sts = t7xx_mhccif_read_sw_int_sts(t7xx_dev);
+		sw_mask = t7xx_mhccif_mask_get(t7xx_dev);
+	}
+	t7xx_a900a_format_cldma(t7xx_dev, CLDMA_ID_AP, suspended, c0, sizeof(c0));
+	t7xx_a900a_format_cldma(t7xx_dev, CLDMA_ID_MD, suspended, c1, sizeof(c1));
 
-	len += sysfs_emit_at(buf, len,
-			     "t_ns=%llu dev_sts=0x%08x stage=%u raw_sts=0x%08x raw_mask=0x%08x sw_sts=0x%08x sw_mask=0x%08x fsm=%u md_st=%d md_rdy=%d ap_rdy=%d exp_id=0x%x mh_q=%d mh_c=%d rfs_md=%d:%u:0x%08x rfs_ap=%d:%u:0x%08x rfs_tx=%d:%d msix=%d,%d,%d,%d,%d,%d,%d,%d\n",
-			     (unsigned long long)ts_ns, dev_sts,
-			     (u32)FIELD_GET(MISC_STAGE_MASK, dev_sts),
-			     raw_sts, raw_mask, sw_sts, sw_mask,
-			     t7xx_dev->md && t7xx_dev->md->fsm_ctl ?
-			     t7xx_dev->md->fsm_ctl->curr_state : 99,
-			     t7xx_dev->md && t7xx_dev->md->fsm_ctl ?
-			     (int)t7xx_dev->md->fsm_ctl->md_state : -1,
-			     t7xx_dev->md ? t7xx_dev->md->core_md.ready : 0,
-			     t7xx_dev->md ? t7xx_dev->md->core_ap.ready : 0,
-			     t7xx_dev->md ? t7xx_dev->md->exp_id : 0,
-			     atomic_read(&t7xx_dev->mhccif_queued_events),
-			     atomic_read(&t7xx_dev->mhccif_consumed_events),
-			     atomic_read(&t7xx_dev->rfs_rx_cnt[0]),
-			     t7xx_dev->rfs_last_len[0],
-			     t7xx_dev->rfs_last_op[0],
-			     atomic_read(&t7xx_dev->rfs_rx_cnt[1]),
-			     t7xx_dev->rfs_last_len[1],
-			     t7xx_dev->rfs_last_op[1],
-			     atomic_read(&t7xx_dev->rfs_tx_cnt[0]),
-			     atomic_read(&t7xx_dev->rfs_tx_cnt[1]),
-			     atomic_read(&t7xx_dev->irq_counts[0]),
-			     atomic_read(&t7xx_dev->irq_counts[1]),
-			     atomic_read(&t7xx_dev->irq_counts[2]),
-			     atomic_read(&t7xx_dev->irq_counts[3]),
-			     atomic_read(&t7xx_dev->irq_counts[4]),
-			     atomic_read(&t7xx_dev->irq_counts[5]),
-			     atomic_read(&t7xx_dev->irq_counts[6]),
-			     atomic_read(&t7xx_dev->irq_counts[7]));
+	if (suspended)
+		len += sysfs_emit_at(buf, len,
+				     "t_ns=%llu pm_suspended=1 pstate=%s md_pm=%d fsm=%u md_st=%d md_rdy=%d ap_rdy=%d exp_id=0x%x mh_q=%d mh_c=%d rfs_md=%d:%u:0x%08x rfs_ap=%d:%u:0x%08x rfs_tx=%d:%d msix=%d,%d,%d,%d,%d,%d,%d,%d\n",
+				     (unsigned long long)ts_ns,
+				     pci_power_name(pdev->current_state),
+				     atomic_read(&t7xx_dev->md_pm_state),
+				     t7xx_dev->md && t7xx_dev->md->fsm_ctl ?
+				     t7xx_dev->md->fsm_ctl->curr_state : 99,
+				     t7xx_dev->md && t7xx_dev->md->fsm_ctl ?
+				     (int)t7xx_dev->md->fsm_ctl->md_state : -1,
+				     t7xx_dev->md ? t7xx_dev->md->core_md.ready : 0,
+				     t7xx_dev->md ? t7xx_dev->md->core_ap.ready : 0,
+				     t7xx_dev->md ? t7xx_dev->md->exp_id : 0,
+				     atomic_read(&t7xx_dev->mhccif_queued_events),
+				     atomic_read(&t7xx_dev->mhccif_consumed_events),
+				     atomic_read(&t7xx_dev->rfs_rx_cnt[0]),
+				     t7xx_dev->rfs_last_len[0],
+				     t7xx_dev->rfs_last_op[0],
+				     atomic_read(&t7xx_dev->rfs_rx_cnt[1]),
+				     t7xx_dev->rfs_last_len[1],
+				     t7xx_dev->rfs_last_op[1],
+				     atomic_read(&t7xx_dev->rfs_tx_cnt[0]),
+				     atomic_read(&t7xx_dev->rfs_tx_cnt[1]),
+				     atomic_read(&t7xx_dev->irq_counts[0]),
+				     atomic_read(&t7xx_dev->irq_counts[1]),
+				     atomic_read(&t7xx_dev->irq_counts[2]),
+				     atomic_read(&t7xx_dev->irq_counts[3]),
+				     atomic_read(&t7xx_dev->irq_counts[4]),
+				     atomic_read(&t7xx_dev->irq_counts[5]),
+				     atomic_read(&t7xx_dev->irq_counts[6]),
+				     atomic_read(&t7xx_dev->irq_counts[7]));
+	else
+		len += sysfs_emit_at(buf, len,
+				     "t_ns=%llu dev_sts=0x%08x stage=%u raw_sts=0x%08x raw_mask=0x%08x sw_sts=0x%08x sw_mask=0x%08x fsm=%u md_st=%d md_rdy=%d ap_rdy=%d exp_id=0x%x mh_q=%d mh_c=%d rfs_md=%d:%u:0x%08x rfs_ap=%d:%u:0x%08x rfs_tx=%d:%d msix=%d,%d,%d,%d,%d,%d,%d,%d\n",
+				     (unsigned long long)ts_ns, dev_sts,
+				     (u32)FIELD_GET(MISC_STAGE_MASK, dev_sts),
+				     raw_sts, raw_mask, sw_sts, sw_mask,
+				     t7xx_dev->md && t7xx_dev->md->fsm_ctl ?
+				     t7xx_dev->md->fsm_ctl->curr_state : 99,
+				     t7xx_dev->md && t7xx_dev->md->fsm_ctl ?
+				     (int)t7xx_dev->md->fsm_ctl->md_state : -1,
+				     t7xx_dev->md ? t7xx_dev->md->core_md.ready : 0,
+				     t7xx_dev->md ? t7xx_dev->md->core_ap.ready : 0,
+				     t7xx_dev->md ? t7xx_dev->md->exp_id : 0,
+				     atomic_read(&t7xx_dev->mhccif_queued_events),
+				     atomic_read(&t7xx_dev->mhccif_consumed_events),
+				     atomic_read(&t7xx_dev->rfs_rx_cnt[0]),
+				     t7xx_dev->rfs_last_len[0],
+				     t7xx_dev->rfs_last_op[0],
+				     atomic_read(&t7xx_dev->rfs_rx_cnt[1]),
+				     t7xx_dev->rfs_last_len[1],
+				     t7xx_dev->rfs_last_op[1],
+				     atomic_read(&t7xx_dev->rfs_tx_cnt[0]),
+				     atomic_read(&t7xx_dev->rfs_tx_cnt[1]),
+				     atomic_read(&t7xx_dev->irq_counts[0]),
+				     atomic_read(&t7xx_dev->irq_counts[1]),
+				     atomic_read(&t7xx_dev->irq_counts[2]),
+				     atomic_read(&t7xx_dev->irq_counts[3]),
+				     atomic_read(&t7xx_dev->irq_counts[4]),
+				     atomic_read(&t7xx_dev->irq_counts[5]),
+				     atomic_read(&t7xx_dev->irq_counts[6]),
+				     atomic_read(&t7xx_dev->irq_counts[7]));
 	len += sysfs_emit_at(buf, len, "%s\n%s\n", c0, c1);
 	return len;
 }
@@ -484,13 +573,6 @@ void t7xx_mode_update(struct t7xx_pci_dev *t7xx_dev, enum t7xx_mode mode)
 	WRITE_ONCE(t7xx_dev->mode, mode);
 	sysfs_notify(&t7xx_dev->pdev->dev.kobj, NULL, "t7xx_mode");
 }
-
-enum t7xx_pm_state {
-	MTK_PM_EXCEPTION,
-	MTK_PM_INIT,		/* Device initialized, but handshake not completed */
-	MTK_PM_SUSPENDED,
-	MTK_PM_RESUMED,
-};
 
 static u32 t7xx_pcie_resource_sts_msk(const struct t7xx_pci_dev *t7xx_dev)
 {
