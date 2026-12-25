@@ -64,10 +64,20 @@ static void t7xx_trace_port_uninit(struct t7xx_port *port)
 
 static int t7xx_trace_port_recv_skb(struct t7xx_port *port, struct sk_buff *skb)
 {
+	struct t7xx_pci_dev *t7xx_dev = port->t7xx_dev;
 	struct rchan *relaych = port->log.relaych;
 
-	if (!relaych)
-		return -EINVAL;
+	if (t7xx_dev && t7xx_dev->md && t7xx_dev->md->fsm_ctl &&
+	    t7xx_fsm_get_md_state(t7xx_dev->md->fsm_ctl) == MD_STATE_EXCEPTION &&
+	    atomic_inc_return(&t7xx_dev->ex_q7_frames) <= 8 &&
+	    !skb_linearize(skb))
+		t7xx_port_capture_ex_summary(t7xx_dev, "mdlog_q7",
+					     skb->data, skb->len);
+
+	if (!relaych) {
+		dev_kfree_skb_any(skb);
+		return 0;
+	}
 
 	relay_write(relaych, skb->data, skb->len);
 	dev_kfree_skb(skb);

@@ -76,6 +76,17 @@ static int fsm_ee_message_handler(struct t7xx_port *port, struct t7xx_fsm_ctl *c
 			break;
 		}
 
+		if (skb->len > sizeof(*ctrl_msg_h) && !skb_linearize(skb)) {
+			u32 payload_len = le32_to_cpu(ctrl_msg_h->data_length);
+			size_t avail = skb->len - sizeof(*ctrl_msg_h);
+
+			t7xx_port_capture_ex_summary(ctl->md->t7xx_dev,
+						     "excp_ctrl",
+						     skb->data + sizeof(*ctrl_msg_h),
+						     min_t(size_t, payload_len ?
+							   payload_len : avail, avail));
+		}
+
 		ret = port_ctl_send_msg_to_md(port, CTL_ID_MD_EX, MD_EX_CHK_ID);
 		if (ret) {
 			dev_err(dev, "Failed to send exception message to modem\n");
@@ -100,10 +111,11 @@ static int fsm_ee_message_handler(struct t7xx_port *port, struct t7xx_fsm_ctl *c
 			if (!skb_linearize(skb)) {
 				size_t avail = skb->len - sizeof(*ctrl_msg_h);
 
-				t7xx_port_log_erec_summary(dev,
-							   port->port_conf->name,
-							   skb->data + sizeof(*ctrl_msg_h),
-							   min_t(size_t, payload_len, avail));
+				t7xx_port_capture_ex_summary(ctl->md->t7xx_dev,
+							     port->port_conf->name,
+							     skb->data + sizeof(*ctrl_msg_h),
+							     min_t(size_t, payload_len ?
+								   payload_len : avail, avail));
 			}
 		}
 

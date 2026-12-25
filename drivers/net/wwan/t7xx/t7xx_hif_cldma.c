@@ -590,13 +590,24 @@ static u32 t7xx_cldma_dev_stage(struct cldma_ctrl *md_ctrl)
  * Linux stage; poking its registers earlier raises PCIe AER Unsupported
  * Request. Report whether its registers may be touched.
  */
+static bool t7xx_cldma_dev_mmio_ready(struct cldma_ctrl *md_ctrl)
+{
+	struct pci_dev *pdev = md_ctrl->t7xx_dev ? md_ctrl->t7xx_dev->pdev : NULL;
+
+	if (!pdev || !pci_device_is_present(pdev))
+		return false;
+
+	return !pm_runtime_status_suspended(&pdev->dev) &&
+	       READ_ONCE(pdev->current_state) == PCI_D0;
+}
+
 static bool t7xx_cldma_hw_accessible(struct cldma_ctrl *md_ctrl)
 {
+	if (!t7xx_cldma_dev_mmio_ready(md_ctrl))
+		return false;
+
 	if (!md_ctrl->hw_info.is_m9xx || md_ctrl->hif_id != CLDMA_ID_MD)
 		return true;
-
-	if (!pci_device_is_present(md_ctrl->t7xx_dev->pdev))
-		return false;
 
 	return t7xx_cldma_dev_stage(md_ctrl) == T7XX_DEV_STAGE_LINUX;
 }
@@ -608,11 +619,13 @@ static void t7xx_cldma_irq_work_dispatch(struct cldma_ctrl *md_ctrl, bool ignore
 	int i;
 
 	if (!t7xx_cldma_hw_accessible(md_ctrl)) {
+		u32 dev_sts = t7xx_cldma_dev_mmio_ready(md_ctrl) ?
+			      ioread32(IREG_BASE(md_ctrl->t7xx_dev) +
+				       T7XX_PCIE_MISC_DEV_STATUS) : 0;
+
 		dev_warn_ratelimited(md_ctrl->dev,
 				     "CLDMA%d access skipped while stage != LINUX (dev_sts=0x%08x)\n",
-				     md_ctrl->hif_id,
-				     ioread32(IREG_BASE(md_ctrl->t7xx_dev) +
-					      T7XX_PCIE_MISC_DEV_STATUS));
+				     md_ctrl->hif_id, dev_sts);
 		return;
 	}
 
@@ -729,6 +742,91 @@ void t7xx_cldma_diag_dump(struct cldma_ctrl *md_ctrl, u32 *l2risar0, u32 *l2rimr
 	*l2timr0 = ioread32(hw_info->ap_pdn_base + REG_CLDMA_L2TIMR0);
 	*ul_sts = ioread32(hw_info->ap_pdn_base + REG_CLDMA_UL_STATUS);
 	*dl_sts = ioread32(hw_info->ap_ao_base + REG_CLDMA_DL_STATUS);
+}
+
+void t7xx_cldma_q_diag_dump(struct cldma_ctrl *md_ctrl, unsigned int qno,
+			    bool acc, struct t7xx_cldma_q_diag *out)
+{
+	struct t7xx_cldma_hw *hw_info;
+	struct cldma_request *req;
+	struct cldma_queue *txq;
+	struct cldma_queue *rxq;
+	dma_addr_t ul_curr = 0;
+	dma_addr_t dl_curr = 0;
+	unsigned long flags;
+	int idx;
+
+	memset(out, 0, sizeof(*out));
+	out->tx_done_idx = -1;
+	out->tx_next_idx = -1;
+	out->ul_hw_idx = -1;
+	out->rx_done_idx = -1;
+	out->rx_refill_idx = -1;
+	out->dl_hw_idx = -1;
+
+	if (!md_ctrl || qno >= CLDMA_TXQ_NUM || qno >= CLDMA_RXQ_NUM)
+		return;
+
+	hw_info = &md_ctrl->hw_info;
+	if (acc && t7xx_cldma_hw_accessible(md_ctrl)) {
+		ul_curr = ioread64_lo_hi(hw_info->ap_pdn_base +
+					 REG_CLDMA_UL_CURRENT_ADDRL_0 +
+					 qno * sizeof(u64));
+		dl_curr = ioread64_lo_hi(hw_info->ap_pdn_base +
+					 REG_CLDMA_DL_CURRENT_ADDRL_0 +
+					 qno * sizeof(u64));
+		out->ul_err = ioread32(hw_info->ap_pdn_base + REG_CLDMA_UL_ERROR);
+		out->l3tisar0 = ioread32(hw_info->ap_pdn_base + REG_CLDMA_L3TISAR0);
+		out->l3risar0 = ioread32(hw_info->ap_pdn_base + REG_CLDMA_L3RISAR0);
+		if (hw_info->is_m9xx)
+			out->arb0 = ioread32(hw_info->ap_pdn_base + REG_CLDMA_M9XX_ARB_0);
+	} else {
+		acc = false;
+	}
+
+	txq = &md_ctrl->txq[qno];
+	rxq = &md_ctrl->rxq[qno];
+	out->budget = READ_ONCE(txq->budget);
+	if (!md_ctrl->is_late_init)
+		return;
+
+	spin_lock_irqsave(&txq->ring_lock, flags);
+	if (txq->tr_ring) {
+		if (txq->tr_done && txq->tr_done->gpd)
+			out->txd_hwo = !!(txq->tr_done->gpd->flags & GPD_FLAGS_HWO);
+		idx = 0;
+		list_for_each_entry(req, &txq->tr_ring->gpd_ring, entry) {
+			if (req->gpd && (req->gpd->flags & GPD_FLAGS_HWO))
+				out->tx_hwo++;
+			if (req == txq->tr_done)
+				out->tx_done_idx = idx;
+			if (req == txq->tx_next)
+				out->tx_next_idx = idx;
+			if (acc && req->gpd_addr == ul_curr)
+				out->ul_hw_idx = idx;
+			idx++;
+		}
+	}
+	spin_unlock_irqrestore(&txq->ring_lock, flags);
+
+	spin_lock_irqsave(&rxq->ring_lock, flags);
+	if (rxq->tr_ring) {
+		if (rxq->tr_done && rxq->tr_done->gpd)
+			out->rxd_hwo = !!(rxq->tr_done->gpd->flags & GPD_FLAGS_HWO);
+		idx = 0;
+		list_for_each_entry(req, &rxq->tr_ring->gpd_ring, entry) {
+			if (req->gpd && (req->gpd->flags & GPD_FLAGS_HWO))
+				out->rx_hwo++;
+			if (req == rxq->tr_done)
+				out->rx_done_idx = idx;
+			if (req == rxq->rx_refill)
+				out->rx_refill_idx = idx;
+			if (acc && req->gpd_addr == dl_curr)
+				out->dl_hw_idx = idx;
+			idx++;
+		}
+	}
+	spin_unlock_irqrestore(&rxq->ring_lock, flags);
 }
 
 static bool t7xx_cldma_qs_are_active(struct cldma_ctrl *md_ctrl)
@@ -926,8 +1024,9 @@ static int t7xx_cldma_clear_rxq(struct cldma_ctrl *md_ctrl, int qnum)
 	t7xx_cldma_q_reset(rxq);
 	list_for_each_entry(req, &rxq->tr_ring->gpd_ring, entry) {
 		gpd = req->gpd;
-		gpd->flags = GPD_FLAGS_IOC | GPD_FLAGS_HWO;
 		gpd->data_buff_len = 0;
+		dma_wmb();
+		gpd->flags = GPD_FLAGS_IOC | GPD_FLAGS_HWO;
 
 		if (req->skb) {
 			req->skb->len = 0;
@@ -944,6 +1043,7 @@ static int t7xx_cldma_clear_rxq(struct cldma_ctrl *md_ctrl, int qnum)
 			break;
 
 		t7xx_cldma_gpd_set_data_ptr(req->gpd, req->mapped_buff);
+		dma_wmb();
 	}
 	spin_unlock_irqrestore(&rxq->ring_lock, flags);
 

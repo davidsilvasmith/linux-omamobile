@@ -63,6 +63,11 @@ void t7xx_cldma_hw_restore(struct t7xx_cldma_hw *hw_info)
 {
 	u32 ul_cfg;
 
+	if (hw_info->is_m9xx) {
+		t7xx_cldma_hw_init(hw_info);
+		return;
+	}
+
 	ul_cfg = ioread32(hw_info->ap_pdn_base + REG_CLDMA_UL_CFG);
 	ul_cfg &= ~UL_CFG_BIT_MODE_MASK;
 

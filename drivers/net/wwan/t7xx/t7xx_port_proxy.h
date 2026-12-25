@@ -110,7 +110,17 @@ int t7xx_port_proxy_chl_enable_disable(struct port_proxy *port_prox, unsigned in
 void t7xx_port_proxy_set_cfg(struct t7xx_modem *md, enum port_cfg_id cfg_id);
 int t7xx_port_proxy_recv_skb(struct cldma_queue *queue, struct sk_buff *skb);
 int t7xx_port_proxy_recv_skb_from_dedicated_queue(struct cldma_queue *queue, struct sk_buff *skb);
-void t7xx_port_log_erec_summary(struct device *dev, const char *tag,
-				const u8 *buf, size_t len);
+struct t7xx_mipc_port_diag {
+	bool present;
+	bool chan_enable;
+	int usage_cnt;
+	u16 tx_seq;
+	u16 rx_seq;
+};
+
+void t7xx_port_capture_ex_summary(struct t7xx_pci_dev *t7xx_dev, const char *tag,
+				  const u8 *buf, size_t len);
+void t7xx_port_proxy_get_mipc_diag(struct t7xx_pci_dev *t7xx_dev,
+				   struct t7xx_mipc_port_diag *out);
 
 #endif /* __T7XX_PORT_PROXY_H__ */

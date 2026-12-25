@@ -635,6 +635,27 @@ static struct port_ops t7xx_sink_port_ops = {
 	.recv_skb = t7xx_port_sink_recv_skb,
 };
 
+#ifndef CONFIG_WWAN_DEBUGFS
+static int t7xx_port_mdlog_ex_sink_recv_skb(struct t7xx_port *port, struct sk_buff *skb)
+{
+	struct t7xx_pci_dev *t7xx_dev = port->t7xx_dev;
+
+	if (t7xx_dev && t7xx_dev->md && t7xx_dev->md->fsm_ctl &&
+	    t7xx_fsm_get_md_state(t7xx_dev->md->fsm_ctl) == MD_STATE_EXCEPTION &&
+	    atomic_inc_return(&t7xx_dev->ex_q7_frames) <= 8 &&
+	    !skb_linearize(skb))
+		t7xx_port_capture_ex_summary(t7xx_dev, "mdlog_q7",
+					     skb->data, skb->len);
+
+	dev_kfree_skb_any(skb);
+	return 0;
+}
+
+static struct port_ops t7xx_mdlog_ex_sink_ops = {
+	.recv_skb = t7xx_port_mdlog_ex_sink_recv_skb,
+};
+#endif
+
 static struct port_ops t7xx_rfs_port_ops = {
 	.init = t7xx_port_rfs_init,
 	.uninit = t7xx_port_rfs_uninit,
@@ -665,7 +686,6 @@ static const struct t7xx_port_conf t7xx_port_conf[] = {
 		.name = "MBIM",
 		.port_type = WWAN_PORT_MBIM,
 	}, {
-#ifdef CONFIG_WWAN_DEBUGFS
 		.tx_ch = PORT_CH_MD_LOG_TX,
 		.rx_ch = PORT_CH_MD_LOG_RX,
 		.txq_index = 7,
@@ -673,10 +693,13 @@ static const struct t7xx_port_conf t7xx_port_conf[] = {
 		.txq_exp_index = 7,
 		.rxq_exp_index = 7,
 		.path_id = CLDMA_ID_MD,
+#ifdef CONFIG_WWAN_DEBUGFS
 		.ops = &t7xx_trace_port_ops,
+#else
+		.ops = &t7xx_mdlog_ex_sink_ops,
+#endif
 		.name = "mdlog",
 	}, {
-#endif
 		.tx_ch = PORT_CH_CONTROL_TX,
 		.rx_ch = PORT_CH_CONTROL_RX,
 		.txq_index = Q_IDX_CTRL,
@@ -1060,22 +1083,189 @@ static struct t7xx_port *t7xx_port_proxy_find_port(struct t7xx_pci_dev *t7xx_dev
 	return NULL;
 }
 
-void t7xx_port_log_erec_summary(struct device *dev, const char *tag,
-				const u8 *buf, size_t len)
+static bool t7xx_ex_is_hex_char(char c)
 {
+	return (c >= '0' && c <= '9') ||
+	       (c >= 'a' && c <= 'f') ||
+	       (c >= 'A' && c <= 'F');
+}
+
+static bool t7xx_ex_has_long_digits(const char *s, size_t n)
+{
+	size_t digits = 0, i;
+
+	for (i = 0; i < n; i++) {
+		if (s[i] >= '0' && s[i] <= '9') {
+			if (++digits >= 5)
+				return true;
+		} else {
+			digits = 0;
+		}
+	}
+
+	return false;
+}
+
+static bool t7xx_ex_is_source_file(const char *s, size_t n)
+{
+	if (n < 3 || n > 47 || t7xx_ex_has_long_digits(s, n))
+		return false;
+
+	if (n >= 2 && s[n - 2] == '.' &&
+	    (s[n - 1] == 'c' || s[n - 1] == 'h' || s[n - 1] == 'S'))
+		return true;
+	if (n >= 3 && s[n - 3] == '.' && s[n - 2] == 'c' && s[n - 1] == 'c')
+		return true;
+	if (n >= 4 && s[n - 4] == '.' && s[n - 3] == 'c' &&
+	    s[n - 2] == 'p' && s[n - 1] == 'p')
+		return true;
+
+	return false;
+}
+
+static u32 t7xx_ex_extract_line(const u8 *buf, size_t len,
+				size_t str_start, size_t str_end)
+{
+	static const size_t fixed_offs[] = { 64, 128, 256 };
+	size_t p = str_end, i;
+	u32 cand;
+
+	while (p < len && !buf[p])
+		p++;
+	p = ALIGN(p, 4);
+	if (p + sizeof(u32) <= len) {
+		cand = get_unaligned_le32(buf + p);
+		if (cand >= 1 && cand <= 500000)
+			return cand;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(fixed_offs); i++) {
+		p = ALIGN(str_start + fixed_offs[i], 4);
+		if (p >= str_end && p + sizeof(u32) <= len) {
+			cand = get_unaligned_le32(buf + p);
+			if (cand >= 1 && cand <= 500000)
+				return cand;
+		}
+	}
+
+	return 0;
+}
+
+static bool t7xx_ex_is_task_token(const char *s, size_t n)
+{
+	size_t upper = 0, hex_only = 0, i;
+
+	if (n < 3 || n > 15 || t7xx_ex_has_long_digits(s, n))
+		return false;
+	if (!(s[0] >= 'A' && s[0] <= 'Z'))
+		return false;
+	if (n == 4 && (!memcmp(s, "EREC", 4) || !memcmp(s, "EXCP", 4)))
+		return false;
+
+	for (i = 0; i < n; i++) {
+		char c = s[i];
+
+		if (c >= 'A' && c <= 'Z')
+			upper++;
+		else if (!((c >= '0' && c <= '9') || c == '_' || c == '-'))
+			return false;
+		if (t7xx_ex_is_hex_char(c))
+			hex_only++;
+	}
+
+	if (n >= 8 && hex_only == n)
+		return false;
+
+	return upper >= 2;
+}
+
+static void t7xx_ex_append_redacted_run(char *dst, size_t dst_sz, size_t *pos,
+					const char *run, size_t run_len)
+{
+	size_t i = 0;
+
+	if (*pos && *pos + 2 < dst_sz)
+		dst[(*pos)++] = ' ';
+
+	while (i < run_len && *pos + 6 < dst_sz) {
+		size_t j = i;
+
+		if (i + 2 < run_len && run[i] == '0' &&
+		    (run[i + 1] == 'x' || run[i + 1] == 'X') &&
+		    t7xx_ex_is_hex_char(run[i + 2])) {
+			j = i + 2;
+			while (j < run_len && t7xx_ex_is_hex_char(run[j]))
+				j++;
+			if (j - (i + 2) >= 8) {
+				memcpy(dst + *pos, "<HEX>", 5);
+				*pos += 5;
+				i = j;
+				continue;
+			}
+		}
+
+		if (t7xx_ex_is_hex_char(run[i])) {
+			size_t dec_cnt = 0;
+
+			while (j < run_len && t7xx_ex_is_hex_char(run[j])) {
+				if (run[j] >= '0' && run[j] <= '9')
+					dec_cnt++;
+				j++;
+			}
+			if (j - i >= 8) {
+				memcpy(dst + *pos, "<HEX>", 5);
+				*pos += 5;
+				i = j;
+				continue;
+			}
+			if (dec_cnt == j - i && dec_cnt >= 5) {
+				memcpy(dst + *pos, "<NUM>", 5);
+				*pos += 5;
+				i = j;
+				continue;
+			}
+		}
+
+		if (run[i] >= '0' && run[i] <= '9') {
+			while (j < run_len && run[j] >= '0' && run[j] <= '9')
+				j++;
+			if (j - i >= 5) {
+				memcpy(dst + *pos, "<NUM>", 5);
+				*pos += 5;
+				i = j;
+				continue;
+			}
+		}
+
+		dst[(*pos)++] = run[i++];
+	}
+	dst[*pos] = '\0';
+}
+
+void t7xx_port_capture_ex_summary(struct t7xx_pci_dev *t7xx_dev, const char *tag,
+				  const u8 *buf, size_t len)
+{
+	char found_file[48] = "";
+	char found_task[16] = "";
+	struct device *dev;
 	char ascii[384];
+	u32 found_line = 0;
+	u8 ex_type, ex_core, ex_content;
+	unsigned long flags;
 	size_t i = 0, pos = 0;
 
-	if (!buf || !len)
+	if (!t7xx_dev || !t7xx_dev->pdev || !buf || !len)
 		return;
 
-	dev_info(dev, "a900a_hs_trace erec_hdr tag=%s len=%zu head=%*ph\n",
-		 tag, len, (int)min_t(size_t, len, 64), buf);
+	dev = &t7xx_dev->pdev->dev;
+	ex_type = buf[0];
+	ex_core = len > 1 ? buf[1] : 0;
+	ex_content = len > 2 ? buf[2] : 0;
+	ascii[0] = '\0';
 
-	while (i < len && pos + 2 < sizeof(ascii)) {
-		size_t run_start;
-		size_t run_len;
-		size_t copy_len;
+	while (i < len) {
+		size_t run_start, run_len, k;
+		const char *run_ptr;
 
 		while (i < len && (buf[i] < 0x20 || buf[i] > 0x7e))
 			i++;
@@ -1085,16 +1275,100 @@ void t7xx_port_log_erec_summary(struct device *dev, const char *tag,
 		run_len = i - run_start;
 		if (run_len < 3)
 			continue;
-		if (pos)
-			ascii[pos++] = ' ';
-		copy_len = min(run_len, sizeof(ascii) - 1 - pos);
-		memcpy(ascii + pos, buf + run_start, copy_len);
-		pos += copy_len;
+
+		run_ptr = (const char *)(buf + run_start);
+		if (pos + 8 < sizeof(ascii))
+			t7xx_ex_append_redacted_run(ascii, sizeof(ascii), &pos,
+						    run_ptr, run_len);
+
+		/* Extract basename for *.c / *.cc / *.cpp / *.h / *.S */
+		k = 0;
+		while (k < run_len) {
+			size_t tok_s, tok_e, base_s, base_len;
+
+			while (k < run_len && (run_ptr[k] == ' ' || run_ptr[k] == ':' ||
+					       run_ptr[k] == ',' || run_ptr[k] == ';'))
+				k++;
+			tok_s = k;
+			while (k < run_len && run_ptr[k] != ' ' && run_ptr[k] != ':' &&
+			       run_ptr[k] != ',' && run_ptr[k] != ';')
+				k++;
+			tok_e = k;
+			if (tok_e <= tok_s)
+				continue;
+
+			base_s = tok_e;
+			while (base_s > tok_s && run_ptr[base_s - 1] != '/' &&
+			       run_ptr[base_s - 1] != '\\')
+				base_s--;
+			base_len = tok_e - base_s;
+
+			if (!found_file[0] &&
+			    t7xx_ex_is_source_file(run_ptr + base_s, base_len)) {
+				memcpy(found_file, run_ptr + base_s, base_len);
+				found_file[base_len] = '\0';
+				found_line = t7xx_ex_extract_line(buf, len,
+								  run_start + tok_s,
+								  run_start + tok_e);
+			} else if (!found_task[0] &&
+				   t7xx_ex_is_task_token(run_ptr + tok_s,
+							 tok_e - tok_s)) {
+				size_t tlen = tok_e - tok_s;
+
+				memcpy(found_task, run_ptr + tok_s, tlen);
+				found_task[tlen] = '\0';
+			}
+		}
 	}
-	ascii[pos] = '\0';
+
+	spin_lock_irqsave(&t7xx_dev->ex_rec_lock, flags);
+	if (!atomic_read(&t7xx_dev->ex_rec_ready) ||
+	    (!t7xx_dev->ex_file[0] && found_file[0])) {
+		t7xx_dev->ex_type = ex_type;
+		t7xx_dev->ex_core = ex_core;
+	}
+	if (!t7xx_dev->ex_file[0] && found_file[0]) {
+		strscpy(t7xx_dev->ex_file, found_file, sizeof(t7xx_dev->ex_file));
+		if (found_line)
+			t7xx_dev->ex_line = found_line;
+	} else if (!t7xx_dev->ex_line && found_line) {
+		t7xx_dev->ex_line = found_line;
+	}
+	if (!t7xx_dev->ex_task[0] && found_task[0])
+		strscpy(t7xx_dev->ex_task, found_task, sizeof(t7xx_dev->ex_task));
+	spin_unlock_irqrestore(&t7xx_dev->ex_rec_lock, flags);
+	atomic_set(&t7xx_dev->ex_rec_ready, 1);
+
+	dev_info(dev,
+		 "a900a_hs_trace erec_meta tag=%s len=%zu ex_type=0x%02x ex_core=%u ex_content=0x%02x ex_file=%s ex_line=%u ex_task=%s\n",
+		 tag, len, ex_type, ex_core, ex_content,
+		 found_file[0] ? found_file : "none",
+		 found_line, found_task[0] ? found_task : "none");
 	if (pos)
 		dev_info(dev, "a900a_hs_trace erec_ascii tag=%s len=%zu text=%s\n",
 			 tag, len, ascii);
+}
+
+void t7xx_port_proxy_get_mipc_diag(struct t7xx_pci_dev *t7xx_dev,
+				   struct t7xx_mipc_port_diag *out)
+{
+	struct port_proxy *port_prox;
+	struct t7xx_port *port;
+
+	memset(out, 0, sizeof(*out));
+	if (!t7xx_dev || !t7xx_dev->md || !t7xx_dev->md->port_prox)
+		return;
+
+	port_prox = t7xx_dev->md->port_prox;
+	port = t7xx_proxy_get_port_by_ch(port_prox, PORT_CH_MIPC_RX);
+	if (!port)
+		return;
+
+	out->present = true;
+	out->chan_enable = READ_ONCE(port->chan_enable);
+	out->usage_cnt = atomic_read(&port->usage_cnt);
+	out->tx_seq = READ_ONCE(port->seq_nums[MTK_TX]);
+	out->rx_seq = READ_ONCE(port->seq_nums[MTK_RX]);
 }
 
 /**
@@ -1143,9 +1417,9 @@ int t7xx_port_proxy_recv_skb(struct cldma_queue *queue, struct sk_buff *skb)
 				     le32_to_cpu(ccci_h->ex_msg));
 		if (le32_to_cpu(ccci_h->ex_msg) == MD_EX_CHK_ACK_ID &&
 		    skb_len > sizeof(*ccci_h) && !skb_linearize(skb))
-			t7xx_port_log_erec_summary(dev, "rx_unmapped",
-						   skb->data + sizeof(*ccci_h),
-						   skb->len - sizeof(*ccci_h));
+			t7xx_port_capture_ex_summary(t7xx_dev, "rx_unmapped",
+						     skb->data + sizeof(*ccci_h),
+						     skb->len - sizeof(*ccci_h));
 		goto drop_skb;
 	}
 

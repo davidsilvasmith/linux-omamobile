@@ -57,11 +57,13 @@
 #define FEATURE_VER		GENMASK(7, 4)
 #define FEATURE_MSK		GENMASK(3, 0)
 
-#define RGU_RESET_DELAY_MS	10
-#define PORT_RESET_DELAY_MS	2000
-#define FASTBOOT_RESET_DELAY_MS	2000
-#define EX_HS_TIMEOUT_MS	5000
-#define EX_HS_POLL_DELAY_MS	10
+#define RGU_RESET_DELAY_MS		10
+#define PORT_RESET_DELAY_MS		2000
+#define A900A_PORT_RESET_DELAY_MS	100
+#define FASTBOOT_RESET_DELAY_MS		2000
+#define EX_HS_TIMEOUT_MS		5000
+#define A900A_EX_HS_TIMEOUT_MS		2000
+#define EX_HS_POLL_DELAY_MS		10
 
 enum mtk_feature_support_type {
 	MTK_FEATURE_DOES_NOT_EXIST,
@@ -395,7 +397,8 @@ static void t7xx_md_exception(struct t7xx_modem *md, enum hif_ex_stage stage)
 
 	if (stage == HIF_EX_CLEARQ_DONE) {
 		/* Give DHL time to flush data */
-		msleep(PORT_RESET_DELAY_MS);
+		msleep(t7xx_mhccif_is_a900a(t7xx_dev) ?
+		       A900A_PORT_RESET_DELAY_MS : PORT_RESET_DELAY_MS);
 		t7xx_port_proxy_reset(md->port_prox);
 	}
 
@@ -411,6 +414,19 @@ static void t7xx_md_exception(struct t7xx_modem *md, enum hif_ex_stage stage)
 static int t7xx_wait_hif_ex_hk_event(struct t7xx_modem *md, int event_id)
 {
 	unsigned int waited_time_ms = 0;
+
+	if (t7xx_mhccif_is_a900a(md->t7xx_dev)) {
+		ktime_t deadline = ktime_add_ms(ktime_get(), A900A_EX_HS_TIMEOUT_MS);
+
+		for (;;) {
+			if (READ_ONCE(md->exp_id) & event_id)
+				return 0;
+			if (kthread_should_stop() || !ktime_before(ktime_get(), deadline))
+				break;
+			usleep_range(2000, 4000);
+		}
+		return (READ_ONCE(md->exp_id) & event_id) ? 0 : -EFAULT;
+	}
 
 	do {
 		if (md->exp_id & event_id)
@@ -477,12 +493,20 @@ static u8 t7xx_a900a_rtft_resolve(u8 md_ft, unsigned int ft_id)
 	if (md_type < MTK_FEATURE_OPTIONAL_SUPPORT)
 		return md_ft;
 
-	/* Stock D1 mtk_fsm_init enables host_rt_data_cfg[0..3] = MUST_BE_SUPPORTED */
+	/* Stock D1 mtk_fsm_init enables host_rt_data_cfg[0..3] = MUST_BE_SUPPORTED;
+	 * when a900a_skip_mdee_hs=0 (default), report NOT_SUPPORTED for ft_id=3 so
+	 * MD performs the full CCIF + CLDMA1 EXCP/EREC exception handshake.
+	 */
 	if (md_type == MTK_FEATURE_OPTIONAL_SUPPORT ||
-	    md_type == MTK_FEATURE_SUPPORT_W_OPTIONAL)
+	    md_type == MTK_FEATURE_SUPPORT_W_OPTIONAL) {
+		if (ft_id == RT_ID_MD_SKIP_MDEE_HS &&
+		    !t7xx_a900a_skip_mdee_hs_enabled())
+			return FIELD_PREP(FEATURE_MSK, MTK_FEATURE_NOT_SUPPORTED);
+
 		return ft_id <= RT_ID_MD_SKIP_MDEE_HS ?
 		       FIELD_PREP(FEATURE_MSK, MTK_FEATURE_MUST_BE_SUPPORTED) :
 		       FIELD_PREP(FEATURE_MSK, MTK_FEATURE_NOT_SUPPORTED);
+	}
 
 	return FIELD_PREP(FEATURE_MSK, MTK_FEATURE_DOES_NOT_EXIST);
 }
@@ -974,6 +998,7 @@ int t7xx_md_reset(struct t7xx_pci_dev *t7xx_dev)
 	cancel_work_sync(&md->handshake_work);
 	cancel_work_sync(&md->ap_handshake_work);
 	md->exp_id = 0;
+	t7xx_a900a_clear_ex_summary(t7xx_dev);
 	t7xx_cldma_reset(md->md_ctrl[CLDMA_ID_MD]);
 	t7xx_cldma_reset(md->md_ctrl[CLDMA_ID_AP]);
 	t7xx_port_proxy_reset(md->port_prox);

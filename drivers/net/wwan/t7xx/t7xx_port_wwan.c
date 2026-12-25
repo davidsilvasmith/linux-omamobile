@@ -196,9 +196,11 @@ static void t7xx_port_wwan_uninit(struct t7xx_port *port)
 
 static int t7xx_port_wwan_recv_skb(struct t7xx_port *port, struct sk_buff *skb)
 {
-	if (!atomic_read(&port->usage_cnt) || !port->chan_enable) {
-		const struct t7xx_port_conf *port_conf = port->port_conf;
+	const struct t7xx_port_conf *port_conf = port->port_conf;
 
+	if (!atomic_read(&port->usage_cnt) || !port->chan_enable) {
+		if (port_conf->rx_ch == PORT_CH_MIPC_RX && port->t7xx_dev)
+			atomic_inc(&port->t7xx_dev->mipc_rx_drop);
 		dev_kfree_skb_any(skb);
 		dev_err_ratelimited(port->dev, "Port %s is not opened, drop packets\n",
 				    port_conf->name);
@@ -206,6 +208,8 @@ static int t7xx_port_wwan_recv_skb(struct t7xx_port *port, struct sk_buff *skb)
 		return 0;
 	}
 
+	if (port_conf->rx_ch == PORT_CH_MIPC_RX && port->t7xx_dev)
+		atomic_inc(&port->t7xx_dev->mipc_rx_ok);
 	wwan_port_rx(port->wwan.wwan_port, skb);
 	return 0;
 }

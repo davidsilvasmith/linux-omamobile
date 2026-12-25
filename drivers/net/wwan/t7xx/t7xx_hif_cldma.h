@@ -142,9 +142,29 @@ void t7xx_cldma_stop_all_qs(struct cldma_ctrl *md_ctrl, enum mtk_txrx tx_rx);
 void t7xx_cldma_clear_all_qs(struct cldma_ctrl *md_ctrl, enum mtk_txrx tx_rx);
 void t7xx_cldma_set_raw_rx(struct cldma_ctrl *md_ctrl, unsigned int qno,
 			   int (*recv_skb)(struct cldma_queue *queue, struct sk_buff *skb));
+struct t7xx_cldma_q_diag {
+	int budget;
+	unsigned int tx_hwo;
+	unsigned int rx_hwo;
+	unsigned int txd_hwo;
+	unsigned int rxd_hwo;
+	int tx_done_idx;
+	int tx_next_idx;
+	int ul_hw_idx;
+	int rx_done_idx;
+	int rx_refill_idx;
+	int dl_hw_idx;
+	u32 ul_err;
+	u32 l3tisar0;
+	u32 l3risar0;
+	u32 arb0;
+};
+
 void t7xx_cldma_poll_q0(struct cldma_ctrl *md_ctrl);
 void t7xx_cldma_diag_dump(struct cldma_ctrl *md_ctrl, u32 *l2risar0, u32 *l2rimr0,
 			  u32 *l2tisar0, u32 *l2timr0, u32 *ul_sts, u32 *dl_sts);
+void t7xx_cldma_q_diag_dump(struct cldma_ctrl *md_ctrl, unsigned int qno,
+			    bool acc, struct t7xx_cldma_q_diag *out);
 bool t7xx_cldma_is_accessible(struct cldma_ctrl *md_ctrl);
 void t7xx_cldma_unmask_if_accessible(struct cldma_ctrl *md_ctrl);
 
