@@ -1599,6 +1599,52 @@ void pvr_queue_kill(struct pvr_queue *queue)
 }
 
 /**
+ * pvr_queue_wait_in_flight() - Wait for already-dispatched jobs on a killed queue.
+ * @queue: Queue whose entity has already been killed.
+ * @timeout: Maximum time to wait in jiffies.
+ *
+ * After pvr_queue_kill() has completed drm_sched_entity_destroy(), no new jobs
+ * can be added to @queue->scheduler.pending_list, and every job already
+ * submitted to the hardware is in FIFO order on pending_list. Wait
+ * uninterruptibly (so fatal signals such as SIGKILL do not abort the drain
+ * prematurely) for the last pending job's finished fence to signal before
+ * tearing down the VM page tables.
+ *
+ * Return: Remaining jiffies (>= 1 if drained, 0 on timeout).
+ */
+unsigned long pvr_queue_wait_in_flight(struct pvr_queue *queue,
+				       unsigned long timeout)
+{
+	struct drm_gpu_scheduler *sched;
+	struct dma_fence *fence = NULL;
+	struct pvr_job *last_job;
+	long ret;
+
+	if (!queue || !timeout)
+		return timeout;
+
+	sched = &queue->scheduler;
+	spin_lock(&sched->job_list_lock);
+	if (!list_empty(&sched->pending_list)) {
+		last_job = list_last_entry(&sched->pending_list,
+					   struct pvr_job, base.list);
+		if (last_job->base.s_fence)
+			fence = dma_fence_get(&last_job->base.s_fence->finished);
+		else if (last_job->done_fence && last_job->done_fence->ops)
+			fence = dma_fence_get(last_job->done_fence);
+	}
+	spin_unlock(&sched->job_list_lock);
+
+	if (!fence)
+		return timeout;
+
+	ret = dma_fence_wait_timeout(fence, false, timeout);
+	dma_fence_put(fence);
+
+	return ret > 0 ? (unsigned long)ret : 0;
+}
+
+/**
  * pvr_queue_destroy() - Destroy a queue.
  * @queue: The queue to destroy.
  * @cleanup_queue_entity: Whether to cleanup the queue entity.

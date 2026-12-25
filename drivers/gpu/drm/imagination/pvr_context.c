@@ -21,6 +21,7 @@
 
 #include <linux/bug.h>
 #include <linux/errno.h>
+#include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/list.h>
 #include <linux/sched.h>
@@ -495,6 +496,27 @@ pvr_context_destroy(struct pvr_file *pvr_file, u32 handle)
 	return 0;
 }
 
+#define PVR_CTX_DESTROY_DRAIN_MS 500
+
+static unsigned long
+pvr_context_wait_queues_idle(struct pvr_context *ctx, unsigned long timeout)
+{
+	switch (ctx->type) {
+	case DRM_PVR_CTX_TYPE_RENDER:
+		timeout = pvr_queue_wait_in_flight(ctx->queues.geometry, timeout);
+		timeout = pvr_queue_wait_in_flight(ctx->queues.fragment, timeout);
+		break;
+	case DRM_PVR_CTX_TYPE_COMPUTE:
+		timeout = pvr_queue_wait_in_flight(ctx->queues.compute, timeout);
+		break;
+	case DRM_PVR_CTX_TYPE_TRANSFER_FRAG:
+		timeout = pvr_queue_wait_in_flight(ctx->queues.transfer, timeout);
+		break;
+	}
+
+	return timeout;
+}
+
 /**
  * pvr_destroy_contexts_for_file: Destroy any contexts associated with the given file
  * @pvr_file: Pointer to pvr_file structure.
@@ -505,8 +527,10 @@ pvr_context_destroy(struct pvr_file *pvr_file, u32 handle)
 void pvr_destroy_contexts_for_file(struct pvr_file *pvr_file)
 {
 	struct pvr_device *pvr_dev = pvr_file->pvr_dev;
-	struct pvr_context *ctx;
+	struct pvr_context *ctx, *tmp;
+	LIST_HEAD(remaining);
 	unsigned long handle;
+	unsigned long timeout;
 
 	xa_for_each(&pvr_file->ctx_handles, handle, ctx)
 		pvr_context_destroy(pvr_file, handle);
@@ -517,17 +541,31 @@ void pvr_destroy_contexts_for_file(struct pvr_file *pvr_file)
 	while (!list_entry_is_head(ctx, &pvr_file->contexts, file_link)) {
 		list_del_init(&ctx->file_link);
 
-		if (pvr_context_get_if_referenced(ctx)) {
-			spin_unlock(&pvr_dev->ctx_list_lock);
+		if (pvr_context_get_if_referenced(ctx))
+			list_add_tail(&ctx->file_link, &remaining);
 
-			pvr_vm_unmap_all(ctx->vm_ctx);
-
-			pvr_context_put(ctx);
-			spin_lock(&pvr_dev->ctx_list_lock);
-		}
 		ctx = list_first_entry(&pvr_file->contexts, struct pvr_context, file_link);
 	}
 	spin_unlock(&pvr_dev->ctx_list_lock);
+
+	/*
+	 * Give already-dispatched hardware jobs across all remaining contexts
+	 * on this file a bounded window to complete before unmapping shared
+	 * VM page tables, avoiding SIGKILL teardown MMU faults and HWR resets
+	 * on active PM/3D work.
+	 */
+	timeout = msecs_to_jiffies(PVR_CTX_DESTROY_DRAIN_MS);
+	list_for_each_entry(ctx, &remaining, file_link) {
+		if (!timeout)
+			break;
+		timeout = pvr_context_wait_queues_idle(ctx, timeout);
+	}
+
+	list_for_each_entry_safe(ctx, tmp, &remaining, file_link) {
+		list_del_init(&ctx->file_link);
+		pvr_vm_unmap_all(ctx->vm_ctx);
+		pvr_context_put(ctx);
+	}
 }
 
 /**

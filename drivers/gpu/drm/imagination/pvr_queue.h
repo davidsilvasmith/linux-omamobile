@@ -178,6 +178,9 @@ struct pvr_queue *pvr_queue_create(struct pvr_context *ctx,
 
 void pvr_queue_kill(struct pvr_queue *queue);
 
+unsigned long pvr_queue_wait_in_flight(struct pvr_queue *queue,
+				       unsigned long timeout);
+
 void pvr_queue_destroy(struct pvr_queue *queue, bool cleanup_queue_entity);
 
 void pvr_queue_process(struct pvr_queue *queue);
