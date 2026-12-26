@@ -893,12 +893,12 @@ int pvr_laguna_request_signed_firmware(struct pvr_device *pvr_dev)
 		return err;
 	}
 
-	if (parsed.abi_version &&
-	    parsed.abi_version != PVR_LAGUNA_FW_ABI_VERSION) {
+	if (!pvr_laguna_fw_abi_supported(laguna->is_malibu, parsed.abi_version)) {
 		drm_err(drm_dev,
-			"unsupported signed firmware ABI %#x in %s (expected %#x; Android 17 DDK 25.3 required)\n",
+			"unsupported signed firmware ABI %#x in %s (expected %#x; DDK 25.3 required)\n",
 			parsed.abi_version, PVR_LAGUNA_SIGNED_FW_NAME,
-			PVR_LAGUNA_FW_ABI_VERSION);
+			laguna->is_malibu ? PVR_MALIBU_FW_ABI_VERSION :
+					    PVR_LAGUNA_FW_ABI_VERSION);
 		release_firmware(fw);
 		return -EINVAL;
 	}

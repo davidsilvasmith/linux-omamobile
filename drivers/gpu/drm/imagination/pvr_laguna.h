@@ -68,6 +68,7 @@ struct tipc_chan;
 /* Signed firmware ("rgx.fw.signed") catalogue, footer, and auth header ABI. */
 #define PVR_LAGUNA_SIGNED_FW_NAME		"google/rgx.fw.signed"
 #define PVR_LAGUNA_FW_ABI_VERSION		0x21U
+#define PVR_MALIBU_FW_ABI_VERSION		0x29U /* == PVR_LAGUNA_FWIF_ABI_29 */
 #define PVR_LAGUNA_SIGNED_FW_MAGIC		0x46555047U /* "GPUF" */
 #define PVR_LAGUNA_SIGNED_FW_WHI_HDR_SIZE	0x1000U
 #define PVR_LAGUNA_SIGNED_FW_WHI_MAGIC_OFF	0x0400U
@@ -143,6 +144,13 @@ struct pvr_laguna_tz {
 	int last_event;
 	bool msg_sent;
 };
+
+/* Signed FW ABI the given SoC variant accepts; abi == 0 means "not reported". */
+static inline bool pvr_laguna_fw_abi_supported(bool is_malibu, u32 abi)
+{
+	return !abi || abi == (is_malibu ? PVR_MALIBU_FW_ABI_VERSION :
+					   PVR_LAGUNA_FW_ABI_VERSION);
+}
 
 /**
  * struct pvr_laguna_data - Tensor G5 Laguna platform state for PowerVR Volcanic
