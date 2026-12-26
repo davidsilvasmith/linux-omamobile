@@ -893,6 +893,16 @@ int pvr_laguna_request_signed_firmware(struct pvr_device *pvr_dev)
 		return err;
 	}
 
+	if (parsed.abi_version &&
+	    parsed.abi_version != PVR_LAGUNA_FW_ABI_VERSION) {
+		drm_err(drm_dev,
+			"unsupported signed firmware ABI %#x in %s (expected %#x; Android 17 DDK 25.3 required)\n",
+			parsed.abi_version, PVR_LAGUNA_SIGNED_FW_NAME,
+			PVR_LAGUNA_FW_ABI_VERSION);
+		release_firmware(fw);
+		return -EINVAL;
+	}
+
 	laguna->fw_hdr_file_off = parsed.hdr_file_off;
 	laguna->fw_hdr_size = parsed.hdr_size;
 	laguna->fw_hdr_magic_off = parsed.hdr_magic_off;

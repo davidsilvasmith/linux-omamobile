@@ -67,6 +67,7 @@ struct tipc_chan;
 
 /* Signed firmware ("rgx.fw.signed") catalogue, footer, and auth header ABI. */
 #define PVR_LAGUNA_SIGNED_FW_NAME		"google/rgx.fw.signed"
+#define PVR_LAGUNA_FW_ABI_VERSION		0x21U
 #define PVR_LAGUNA_SIGNED_FW_MAGIC		0x46555047U /* "GPUF" */
 #define PVR_LAGUNA_SIGNED_FW_WHI_HDR_SIZE	0x1000U
 #define PVR_LAGUNA_SIGNED_FW_WHI_MAGIC_OFF	0x0400U
