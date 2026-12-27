@@ -69,6 +69,11 @@
 #define CS40L26_ROM_HALO_STATE		0x2800fa8
 #define CS40L26_ROM_EVENT_MAP		0x2806fc4
 
+/* ROM firmware locations, revision B2 */
+#define CS40L26_B2_ROM_PM_CUR_STATE	0x2801f98
+#define CS40L26_B2_ROM_HALO_STATE	0x2806af8
+#define CS40L26_B2_ROM_EVENT_MAP	0x2806fb0
+
 /* IDs */
 #define CS40L26_DEVID_MASK		GENMASK(23, 0)
 #define CS40L26_REVID_MASK		GENMASK(7, 0)
@@ -77,6 +82,7 @@
 #define CS40L26_REVID_A1		0xa1
 #define CS40L26_REVID_B0		0xb0
 #define CS40L26_REVID_B1		0xb1
+#define CS40L26_REVID_B2		0xb2
 
 /* Bits and values */
 #define CS40L26_GLOBAL_EN		BIT(0)
@@ -324,6 +330,13 @@ static int cs40l26_wait_dsp_state(struct cs40l26 *cs40l26, u32 reg,
 static int cs40l26_rom_prepare(struct cs40l26 *cs40l26)
 {
 	struct regmap *regmap = cs40l26->regmap;
+	bool is_b2 = cs40l26->revid == CS40L26_REVID_B2;
+	u32 pm_cur_state = is_b2 ? CS40L26_B2_ROM_PM_CUR_STATE :
+				   CS40L26_ROM_PM_CUR_STATE;
+	u32 halo_state = is_b2 ? CS40L26_B2_ROM_HALO_STATE :
+				 CS40L26_ROM_HALO_STATE;
+	u32 event_map = is_b2 ? CS40L26_B2_ROM_EVENT_MAP :
+				CS40L26_ROM_EVENT_MAP;
 	unsigned int val;
 	int ret, i;
 
@@ -335,7 +348,7 @@ static int cs40l26_rom_prepare(struct cs40l26 *cs40l26)
 
 	/* No ROM effect on the GPI press/release events */
 	for (i = 0; i < 2; i++) {
-		ret = regmap_write(regmap, CS40L26_ROM_EVENT_MAP + i * sizeof(u32),
+		ret = regmap_write(regmap, event_map + i * sizeof(u32),
 				   CS40L26_EVENT_MAP_GPI_DISABLE);
 		if (ret)
 			return ret;
@@ -351,7 +364,7 @@ static int cs40l26_rom_prepare(struct cs40l26 *cs40l26)
 	if (ret)
 		return ret;
 
-	ret = regmap_read(regmap, CS40L26_ROM_HALO_STATE, &val);
+	ret = regmap_read(regmap, halo_state, &val);
 	if (ret)
 		return ret;
 	if (val != CS40L26_HALO_STATE_RUN) {
@@ -360,7 +373,7 @@ static int cs40l26_rom_prepare(struct cs40l26 *cs40l26)
 	}
 
 	/* Only kill the core once the ROM firmware is idle */
-	ret = cs40l26_wait_dsp_state(cs40l26, CS40L26_ROM_PM_CUR_STATE,
+	ret = cs40l26_wait_dsp_state(cs40l26, pm_cur_state,
 				     CS40L26_DSP_STATE_STANDBY,
 				     CS40L26_DSP_STATE_SHUTDOWN);
 	if (ret)
@@ -532,16 +545,19 @@ static int cs40l26_dsp_post_run(struct cs_dsp *dsp)
 	if (ret)
 		return ret;
 
-	ret = cs40l26_lbst_short_test(cs40l26);
-	if (ret)
-		return ret;
+	/* Later revisions do not have the A1 errata */
+	if (cs40l26->revid < CS40L26_REVID_B2) {
+		ret = cs40l26_lbst_short_test(cs40l26);
+		if (ret)
+			return ret;
 
-	ret = cs_dsp_wseq_multi_write(dsp, &cs40l26->wseqs[CS40L26_PSEQ],
-				      cs40l26_a1_errata,
-				      ARRAY_SIZE(cs40l26_a1_errata),
-				      CS_DSP_WSEQ_FULL, false);
-	if (ret)
-		return ret;
+		ret = cs_dsp_wseq_multi_write(dsp, &cs40l26->wseqs[CS40L26_PSEQ],
+					      cs40l26_a1_errata,
+					      ARRAY_SIZE(cs40l26_a1_errata),
+					      CS_DSP_WSEQ_FULL, false);
+		if (ret)
+			return ret;
+	}
 
 	/* Start the RAM firmware */
 	ret = regmap_write(regmap, CS40L26_CCM_CORE_CONTROL, CS40L26_CCM_CORE_RESET);
@@ -789,11 +805,12 @@ static int cs40l26_get_model(struct cs40l26 *cs40l26)
 				     "Unsupported device %#x\n", cs40l26->devid);
 	}
 
-	/* The ROM addresses above are those of revisions A1, B0 and B1 */
+	/* The ROM addresses above are those of revisions A1, B0, B1 and B2 */
 	switch (cs40l26->revid) {
 	case CS40L26_REVID_A1:
 	case CS40L26_REVID_B0:
 	case CS40L26_REVID_B1:
+	case CS40L26_REVID_B2:
 		break;
 	default:
 		return dev_err_probe(cs40l26->dev, -ENODEV,
