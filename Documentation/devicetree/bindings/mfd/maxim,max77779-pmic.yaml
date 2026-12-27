@@ -10,11 +10,11 @@ maintainers:
   - W4HO <87742609+W4HO-ham@users.noreply.github.com>
 
 description: |
-  The MAX77779 interface PMIC is a set of I2C blocks on one chip: the
-  charger (maxim,max77779-charger), the fuel gauge (maxim,max77779-fg), the
-  Type-C port controller (maxim,max77779-tcpc), the battery voltage and
+  The MAX77779 interface PMIC is a set of I2C or SPMI blocks on one chip:
+  the charger (maxim,max77779-charger), the fuel gauge (maxim,max77779-fg),
+  the Type-C port controller (maxim,max77779-tcpc), the battery voltage and
   current monitor, an I2C master and the PMIC block, which this binding
-  describes.
+  describes. Compatibles ending in -spmi are for chips on an SPMI bus.
 
   The PMIC block owns the chip's interrupt line (INTB) and is the interrupt
   controller for the chip's interrupt sources. The first cell of an
@@ -35,7 +35,9 @@ description: |
 
 properties:
   compatible:
-    const: maxim,max77779-pmic
+    enum:
+      - maxim,max77779-pmic
+      - maxim,max77779-pmic-spmi
 
   reg:
     maxItems: 1
@@ -80,5 +82,18 @@ examples:
                 interrupt-controller;
                 #interrupt-cells = <2>;
             };
+        };
+    };
+
+  - |
+    #include <dt-bindings/spmi/spmi.h>
+
+    spmi {
+        #address-cells = <2>;
+        #size-cells = <0>;
+
+        pmic@f {
+            compatible = "maxim,max77779-pmic-spmi";
+            reg = <0xf SPMI_USID>;
         };
     };

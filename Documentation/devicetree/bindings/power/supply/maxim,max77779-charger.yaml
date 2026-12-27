@@ -11,18 +11,20 @@ maintainers:
 
 description:
   The switching charger of the Maxim MAX77779 power management IC, on the
-  same I2C bus as its fuel gauge. It charges the battery from USB and
-  powers the system from it. The MAX77779's charger, fuel gauge and Type-C
-  controller answer at their own I2C addresses with their own register
-  maps, so each is described as its own I2C device rather than as a cell
-  of one multi-function device.
+  same I2C or SPMI bus as its fuel gauge. It charges the battery from USB
+  and powers the system from it. The MAX77779's charger, fuel gauge and
+  Type-C controller answer at their own bus addresses with their own
+  register maps, so each is described as its own device rather than as a
+  cell of one multi-function device.
 
 allOf:
   - $ref: power-supply.yaml#
 
 properties:
   compatible:
-    const: maxim,max77779-charger
+    enum:
+      - maxim,max77779-charger
+      - maxim,max77779-charger-spmi
 
   reg:
     maxItems: 1
@@ -79,5 +81,18 @@ examples:
             reg = <0x36>;
             shunt-resistor-micro-ohms = <2000>;
             power-supplies = <&charger>;
+        };
+    };
+
+  - |
+    #include <dt-bindings/spmi/spmi.h>
+
+    spmi {
+        #address-cells = <2>;
+        #size-cells = <0>;
+
+        charger@3 {
+            compatible = "maxim,max77779-charger-spmi";
+            reg = <0x3 SPMI_USID>;
         };
     };

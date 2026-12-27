@@ -17,13 +17,27 @@ description:
 
 allOf:
   - $ref: power-supply.yaml#
+  - if:
+      properties:
+        compatible:
+          const: maxim,max77779-fg
+    then:
+      required:
+        - shunt-resistor-micro-ohms
 
 properties:
   compatible:
-    const: maxim,max77779-fg
+    enum:
+      - maxim,max77779-fg
+      - maxim,max77779-fg-spmi
 
   reg:
     maxItems: 1
+
+  interrupts:
+    maxItems: 1
+    description: The fuel gauge's interrupt, through the PMIC's interrupt
+      controller (maxim,max77779-pmic), source 1.
 
   shunt-resistor-micro-ohms:
     description: Resistance of the battery current sense resistor in micro-ohms.
@@ -63,7 +77,6 @@ dependencies:
 required:
   - compatible
   - reg
-  - shunt-resistor-micro-ohms
 
 unevaluatedProperties: false
 
@@ -77,5 +90,18 @@ examples:
             compatible = "maxim,max77779-fg";
             reg = <0x36>;
             shunt-resistor-micro-ohms = <2000>;
+        };
+    };
+
+  - |
+    #include <dt-bindings/spmi/spmi.h>
+
+    spmi {
+        #address-cells = <2>;
+        #size-cells = <0>;
+
+        fuel-gauge@6 {
+            compatible = "maxim,max77779-fg-spmi";
+            reg = <0x6 SPMI_USID>;
         };
     };
