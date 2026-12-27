@@ -388,6 +388,7 @@ struct brcmf_otp_params {
 struct brcmf_pciedev_info {
 	bool restricted_dma;
 	enum brcmf_pcie_state state;
+	bool setup_pending;	/* brcmf_pcie_setup() is still to finish */
 	bool in_irq;
 	struct pci_dev *pdev;
 	char fw_name[BRCMF_FW_NAME_LEN];
@@ -2203,6 +2204,7 @@ static int brcmf_pcie_reset(struct device *dev)
 	 * interrupt thread and the poll from re-arming. brcmf_pcie_setup()
 	 * sets it UP again.
 	 */
+	WRITE_ONCE(devinfo->setup_pending, true);
 	devinfo->state = BRCMFMAC_PCIE_STATE_DOWN;
 	brcmf_pcie_fwcon_timer(devinfo, false);
 	brcmf_pcie_intr_disable(devinfo);
@@ -2230,6 +2232,7 @@ static int brcmf_pcie_reset(struct device *dev)
 	fwreq = brcmf_pcie_prepare_fw_request(devinfo);
 	if (!fwreq) {
 		dev_err(dev, "Failed to prepare FW request\n");
+		WRITE_ONCE(devinfo->setup_pending, false);
 		return -ENOMEM;
 	}
 
@@ -2237,6 +2240,7 @@ static int brcmf_pcie_reset(struct device *dev)
 	if (err) {
 		dev_err(dev, "Failed to prepare FW request\n");
 		kfree(fwreq);
+		WRITE_ONCE(devinfo->setup_pending, false);
 	}
 
 	return err;
@@ -3096,8 +3100,6 @@ static void brcmf_pcie_setup(struct device *dev, int ret,
 				 BRCMF_PCIE_SHARED_D2H_SYNC_XORCSUM);
 	bus->msgbuf->max_flowrings = devinfo->shared.max_flowrings;
 
-	init_waitqueue_head(&devinfo->mbdata_resp_wait);
-
 	ret = brcmf_attach(&devinfo->pdev->dev);
 	if (ret)
 		goto fail;
@@ -3105,6 +3107,8 @@ static void brcmf_pcie_setup(struct device *dev, int ret,
 	brcmf_pcie_bus_console_read(devinfo, false);
 
 	brcmf_pcie_fwcon_timer(devinfo, true);
+	/* Pairs with smp_load_acquire() in brcmf_pcie_pm_enter_D3(). */
+	smp_store_release(&devinfo->setup_pending, false);
 
 	return;
 
@@ -3371,6 +3375,7 @@ brcmf_pcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		of_property_read_bool(pdev->dev.of_node, "brcm,requires-restricted-dma");
 	spin_lock_init(&devinfo->tcm_lock);
 	mutex_init(&devinfo->rx_lock);
+	init_waitqueue_head(&devinfo->mbdata_resp_wait);
 	INIT_DELAYED_WORK(&devinfo->poll_work, brcmf_pcie_poll_worker);
 	pcie_bus_dev = NULL;
 	devinfo->ci = brcmf_chip_attach(devinfo, pdev->device,
@@ -3467,6 +3472,7 @@ brcmf_pcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		goto fail_brcmf;
 	}
 
+	WRITE_ONCE(devinfo->setup_pending, true);
 	ret = brcmf_fw_get_firmwares(bus->dev, fwreq, brcmf_pcie_setup);
 	if (ret < 0) {
 		kfree(fwreq);
@@ -3579,7 +3585,24 @@ static int brcmf_pcie_pm_enter_D3(struct device *dev)
 	brcmf_dbg(PCIE, "Enter\n");
 
 	bus = dev_get_drvdata(dev);
+	if (!bus || !bus->bus_priv.pcie)
+		return 0;
 	devinfo = bus->bus_priv.pcie->devinfo;
+	if (!devinfo)
+		return 0;
+
+	/*
+	 * The firmware is still loading or starting: try again later. This
+	 * ends when brcmf_pcie_setup() does; if it fails, the driver is
+	 * released and there is nothing left to suspend.
+	 */
+	if (smp_load_acquire(&devinfo->setup_pending))
+		return -EBUSY;
+
+	/* Not running, so there is nothing to put to sleep. */
+	if (devinfo->state != BRCMFMAC_PCIE_STATE_UP ||
+	    bus->state != BRCMF_BUS_UP)
+		return 0;
 
 	brcmf_pcie_fwcon_timer(devinfo, false);
 	brcmf_bus_change_state(bus, BRCMF_BUS_DOWN);
@@ -3676,7 +3699,11 @@ static int brcmf_pcie_pm_leave_D3(struct device *dev)
 	brcmf_dbg(PCIE, "Enter\n");
 
 	bus = dev_get_drvdata(dev);
+	if (!bus || !bus->bus_priv.pcie)
+		return 0;
 	devinfo = bus->bus_priv.pcie->devinfo;
+	if (!devinfo)
+		return 0;
 	brcmf_dbg(PCIE, "Enter, dev=%p, bus=%p\n", dev, bus);
 
 	/* Check if device is still up and running, if so we are ready */
