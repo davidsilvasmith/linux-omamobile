@@ -16247,7 +16247,9 @@ S:	Maintained
 F:	Documentation/devicetree/bindings/power/supply/maxim,max77779-charger.yaml
 F:	Documentation/devicetree/bindings/power/supply/maxim,max77779-fg.yaml
 F:	drivers/power/supply/max77779_battery.c
-F:	drivers/power/supply/max77779_charger.c
+F:	drivers/power/supply/max77779_charger.h
+F:	drivers/power/supply/max77779_charger_core.c
+F:	drivers/power/supply/max77779_charger_i2c.c
 
 MAXIM MAX77779 PMIC BLOCK DRIVERS
 M:	W4HO <87742609+W4HO-ham@users.noreply.github.com>
