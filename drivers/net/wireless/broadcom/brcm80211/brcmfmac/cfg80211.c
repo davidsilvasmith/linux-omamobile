@@ -1181,6 +1181,10 @@ static void brcmf_escan_prep(struct brcmf_cfg80211_info *cfg,
 			(n_channels & BRCMF_SCAN_PARAMS_COUNT_MASK));
 }
 
+static s32
+brcmf_send_escan(struct brcmf_cfg80211_info *cfg, struct brcmf_if *ifp,
+		 struct cfg80211_scan_request *request, u16 action);
+
 s32 brcmf_notify_escan_complete(struct brcmf_cfg80211_info *cfg,
 				struct brcmf_if *ifp, bool aborted,
 				bool fw_abort)
@@ -1205,20 +1209,29 @@ s32 brcmf_notify_escan_complete(struct brcmf_cfg80211_info *cfg,
 		/* Do a scan abort to stop the driver's scan engine */
 		brcmf_dbg(SCAN, "ABORT scan in firmware\n");
 
-		brcmf_escan_prep(cfg, &params_v2_le, NULL);
-
-		/* E-Scan (or anyother type) can be aborted by SCAN */
-		if (brcmf_feat_is_enabled(ifp, BRCMF_FEAT_SCAN_V2)) {
-			err = brcmf_fil_cmd_data_set(ifp, BRCMF_C_SCAN,
-						     &params_v2_le,
-						     sizeof(params_v2_le));
+		/* Only tested on the BCM4390; other chips keep the old abort */
+		if (cfg->pub->bus_if->chip == BRCM_CC_4390_CHIP_ID &&
+		    (brcmf_feat_is_enabled(ifp, BRCMF_FEAT_SCAN_V3) ||
+		     brcmf_feat_is_enabled(ifp, BRCMF_FEAT_SCAN_V4))) {
+			err = brcmf_send_escan(cfg, ifp, NULL,
+					       WL_ESCAN_ACTION_ABORT);
 		} else {
-			struct brcmf_scan_params_le params_le;
+			brcmf_escan_prep(cfg, &params_v2_le, NULL);
 
-			brcmf_scan_params_v2_to_v1(&params_v2_le, &params_le);
-			err = brcmf_fil_cmd_data_set(ifp, BRCMF_C_SCAN,
-						     &params_le,
-						     sizeof(params_le));
+			/* E-Scan (or anyother type) can be aborted by SCAN */
+			if (brcmf_feat_is_enabled(ifp, BRCMF_FEAT_SCAN_V2)) {
+				err = brcmf_fil_cmd_data_set(ifp, BRCMF_C_SCAN,
+							     &params_v2_le,
+							     sizeof(params_v2_le));
+			} else {
+				struct brcmf_scan_params_le params_le;
+
+				brcmf_scan_params_v2_to_v1(&params_v2_le,
+							   &params_le);
+				err = brcmf_fil_cmd_data_set(ifp, BRCMF_C_SCAN,
+							     &params_le,
+							     sizeof(params_le));
+			}
 		}
 
 		if (err)
@@ -1440,8 +1453,8 @@ done:
 }
 
 static s32
-brcmf_run_escan(struct brcmf_cfg80211_info *cfg, struct brcmf_if *ifp,
-		struct cfg80211_scan_request *request)
+brcmf_send_escan(struct brcmf_cfg80211_info *cfg, struct brcmf_if *ifp,
+		 struct cfg80211_scan_request *request, u16 action)
 {
 	struct brcmf_pub *drvr = cfg->pub;
 	s32 params_size = BRCMF_SCAN_PARAMS_V2_FIXED_SIZE +
@@ -1449,7 +1462,7 @@ brcmf_run_escan(struct brcmf_cfg80211_info *cfg, struct brcmf_if *ifp,
 	struct brcmf_escan_params_le *params;
 	s32 err = 0;
 
-	brcmf_dbg(SCAN, "E-SCAN START\n");
+	brcmf_dbg(SCAN, "E-SCAN action=%u\n", action);
 
 	if (request != NULL) {
 		/* Allocate space for populating ssids in struct */
@@ -1457,6 +1470,8 @@ brcmf_run_escan(struct brcmf_cfg80211_info *cfg, struct brcmf_if *ifp,
 
 		/* Allocate space for populating ssids in struct */
 		params_size += sizeof(struct brcmf_ssid_le) * request->n_ssids;
+	} else {
+		params_size += sizeof(u32);
 	}
 
 	params = kzalloc(params_size, GFP_KERNEL);
@@ -1514,7 +1529,7 @@ brcmf_run_escan(struct brcmf_cfg80211_info *cfg, struct brcmf_if *ifp,
 		params = params_v1;
 	}
 
-	params->action = cpu_to_le16(WL_ESCAN_ACTION_START);
+	params->action = cpu_to_le16(action);
 	params->sync_id = cpu_to_le16(0x1234);
 
 	err = brcmf_fil_iovar_data_set(ifp, "escan", params, params_size);
@@ -1529,6 +1544,13 @@ exit_params:
 	kfree(params);
 exit:
 	return err;
+}
+
+static s32
+brcmf_run_escan(struct brcmf_cfg80211_info *cfg, struct brcmf_if *ifp,
+		struct cfg80211_scan_request *request)
+{
+	return brcmf_send_escan(cfg, ifp, request, WL_ESCAN_ACTION_START);
 }
 
 static s32
@@ -1612,9 +1634,11 @@ brcmf_cfg80211_scan(struct wiphy *wiphy, struct cfg80211_scan_request *request)
 	if (err)
 		goto scan_out;
 
-	/* Arm scan timeout timer */
+	/* Arm scan timeout timer; BCM4390 full-band scans can exceed 10 s. */
 	mod_timer(&cfg->escan_timeout,
-		  jiffies + msecs_to_jiffies(BRCMF_ESCAN_TIMER_INTERVAL_MS));
+		  jiffies + msecs_to_jiffies(drvr->bus_if->chip == BRCM_CC_4390_CHIP_ID ?
+					     BRCMF_ESCAN_TIMER_INTERVAL_4390_MS :
+					     BRCMF_ESCAN_TIMER_INTERVAL_MS));
 
 	return 0;
 
