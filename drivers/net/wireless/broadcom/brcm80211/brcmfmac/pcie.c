@@ -859,6 +859,11 @@ brcmf_pcie_select_core(struct brcmf_pciedev_info *devinfo, u16 coreid)
 }
 
 
+static bool brcmf_pcie_is_4390(struct brcmf_pciedev_info *devinfo)
+{
+	return devinfo->pdev->device == BRCM_PCIE_4390_DEVICE_ID;
+}
+
 /*
  * The BCM4389, BCM4398, and BCM4390 are reset, told the host is ready and
  * serviced the way Broadcom's driver does for its multi-backplane chips.
@@ -866,7 +871,7 @@ brcmf_pcie_select_core(struct brcmf_pciedev_info *devinfo, u16 coreid)
 static bool brcmf_pcie_is_4398_family(struct brcmf_pciedev_info *devinfo)
 {
 	return devinfo->pdev->device == BRCM_PCIE_4398_DEVICE_ID ||
-	       devinfo->pdev->device == BRCM_PCIE_4390_DEVICE_ID;
+	       brcmf_pcie_is_4390(devinfo);
 }
 
 static bool brcmf_pcie_is_4389_family(struct brcmf_pciedev_info *devinfo)
@@ -1280,7 +1285,7 @@ static void brcmf_pcie_bus_console_read(struct brcmf_pciedev_info *devinfo,
 	u8 ch;
 	u32 newidx;
 
-	if (!error && !BRCMF_FWCON_ON())
+	if (!devinfo->ci || (!error && !BRCMF_FWCON_ON()))
 		return;
 
 	console = &devinfo->shared.console;
@@ -1508,7 +1513,8 @@ static void brcmf_pcie_release_irq(struct brcmf_pciedev_info *devinfo)
 	if (!devinfo->irq_allocated)
 		return;
 
-	brcmf_pcie_intr_disable(devinfo);
+	if (devinfo->ci)
+		brcmf_pcie_intr_disable(devinfo);
 	free_irq(pdev->irq, devinfo);
 	pci_disable_msi(pdev);
 
@@ -1521,8 +1527,12 @@ static void brcmf_pcie_release_irq(struct brcmf_pciedev_info *devinfo)
 	if (devinfo->in_irq)
 		brcmf_err(bus, "Still in IRQ (processing) !!!\n");
 
-	status = brcmf_pcie_read_reg32(devinfo, devinfo->reginfo->mailboxint);
-	brcmf_pcie_write_reg32(devinfo, devinfo->reginfo->mailboxint, status);
+	if (devinfo->ci) {
+		status = brcmf_pcie_read_reg32(devinfo,
+					       devinfo->reginfo->mailboxint);
+		brcmf_pcie_write_reg32(devinfo, devinfo->reginfo->mailboxint,
+				       status);
+	}
 
 	devinfo->irq_allocated = false;
 }
@@ -2427,7 +2437,7 @@ static void brcmf_pcie_db7_trap(struct brcmf_pciedev_info *devinfo)
 {
 	u32 flags2;
 
-	if (!brcmf_pcie_is_4398_family(devinfo) ||
+	if (!devinfo->ci || !brcmf_pcie_is_4398_family(devinfo) ||
 	    devinfo->fw_halted || !devinfo->shared.tcm_base_address)
 		return;
 
@@ -3628,6 +3638,34 @@ static int brcmf_pcie_pm_enter_D3(struct device *dev)
 }
 
 
+static bool brcmf_pcie_device_up(struct brcmf_pciedev_info *devinfo)
+{
+	u32 intmask;
+	u32 pwrctl;
+	u32 armbp;
+
+	brcmf_pcie_select_core(devinfo, BCMA_CORE_PCIE2);
+	intmask = brcmf_pcie_read_reg32(devinfo, devinfo->reginfo->intmask);
+	if (!intmask || intmask == 0xffffffff)
+		return false;
+
+	/*
+	 * Limit the srpwr power-domain check to BCM4390 until BCM4389/4398
+	 * register state across D3 is verified on hardware.
+	 */
+	if (brcmf_pcie_is_4390(devinfo) && brcmf_pcie_has_srpwr(devinfo)) {
+		pwrctl = brcmf_pcie_read_reg32(devinfo,
+					       BRCMF_PCIE_BARO_PCIE_ENUM_OFFSET +
+					       BRCMF_PCIE_PCIE2REG_POWERCTL);
+		armbp = BRCMF_PCIE_SRPWR_DMN1_ARMBP <<
+			BRCMF_PCIE_SRPWR_STATUS_SHIFT;
+		if (pwrctl == 0xffffffff || !(pwrctl & armbp))
+			return false;
+	}
+
+	return true;
+}
+
 static int brcmf_pcie_pm_leave_D3(struct device *dev)
 {
 	struct brcmf_pciedev_info *devinfo;
@@ -3642,8 +3680,10 @@ static int brcmf_pcie_pm_leave_D3(struct device *dev)
 	brcmf_dbg(PCIE, "Enter, dev=%p, bus=%p\n", dev, bus);
 
 	/* Check if device is still up and running, if so we are ready */
-	if (brcmf_pcie_read_reg32(devinfo, devinfo->reginfo->intmask) != 0) {
+	if (brcmf_pcie_device_up(devinfo)) {
 		brcmf_dbg(PCIE, "Try to wakeup device....\n");
+		brcmf_pcie_set_bar_coherent(devinfo);
+		brcmf_pcie_tcm_win_reset(devinfo);
 		/*
 		 * With mailbox data as control messages there is no D0 inform:
 		 * the host-ready doorbell below resumes the device.
