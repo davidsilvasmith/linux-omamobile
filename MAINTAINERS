@@ -16246,7 +16246,9 @@ L:	linux-pm@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/power/supply/maxim,max77779-charger.yaml
 F:	Documentation/devicetree/bindings/power/supply/maxim,max77779-fg.yaml
-F:	drivers/power/supply/max77779_battery.c
+F:	drivers/power/supply/max77779_battery.h
+F:	drivers/power/supply/max77779_battery_core.c
+F:	drivers/power/supply/max77779_battery_i2c.c
 F:	drivers/power/supply/max77779_charger.h
 F:	drivers/power/supply/max77779_charger_core.c
 F:	drivers/power/supply/max77779_charger_i2c.c
