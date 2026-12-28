@@ -87,9 +87,11 @@
 #define GSA_MB_CMD_SJTAG_GET_STATUS	100
 #define GSA_MB_CMD_WAKELOCK_ACQUIRE	150
 #define GSA_MB_CMD_WAKELOCK_RELEASE	151
+#define GSA_MB_CMD_LOAD_AOC_FW_IMG_PQ	0x1a7d0010U
 
 /* Errors (gsa_mbox.c, enum gsa_mb_error) */
 #define GSA_MB_OK			0
+#define GSA_MB_OK_LOAD_AOC_FW_IMG_PQ	0x4fd1398bU
 #define GSA_MB_ERR_INVALID_ARGS		1
 #define GSA_MB_ERR_AUTH_FAILED		2
 #define GSA_MB_ERR_BUSY			3
@@ -323,6 +325,11 @@ static int gsa_cmd_timeout(struct gsa *gsa, u32 cmd, const u32 *req_args,
 		goto out;
 	}
 
+	/* GSA firmware acknowledges PQ AoC image load with magic status 0x4fd1398b. */
+	if (cmd == GSA_MB_CMD_LOAD_AOC_FW_IMG_PQ &&
+	    err == GSA_MB_OK_LOAD_AOC_FW_IMG_PQ)
+		err = GSA_MB_OK;
+
 	*gsa_err = err;
 	if (err) {
 		ret = gsa_err_to_errno(err);
@@ -465,6 +472,36 @@ int gsa_load_aoc_fw_image(struct device *dev, dma_addr_t header,
 					 req, ARRAY_SIZE(req), header, body);
 }
 EXPORT_SYMBOL_GPL(gsa_load_aoc_fw_image);
+
+/**
+ * gsa_load_aoc_fw_image_pq() - authenticate and load a PQ AoC firmware image
+ * @dev: the GSA device, from gsa_get_device()
+ * @header: DMA address (for the GSA device) of the PQ authentication header
+ * @body: physical address of the image body, at its load address
+ * @body_size: byte size of the image body after the authentication header
+ * @header_size: byte size of the PQ authentication header (e.g. 20 KiB)
+ *
+ * On success the GSA has locked the body: the AP must not access it any more.
+ *
+ * Return: 0 on success, negative error otherwise.
+ */
+int gsa_load_aoc_fw_image_pq(struct device *dev, dma_addr_t header,
+			     phys_addr_t body, size_t body_size,
+			     size_t header_size)
+{
+	u32 req[6] = {
+		lower_32_bits(header),
+		upper_32_bits(header),
+		lower_32_bits(body),
+		upper_32_bits(body),
+		(u32)body_size,
+		(u32)header_size,
+	};
+
+	return gsa_load_aoc_fw_image_cmd(dev, GSA_MB_CMD_LOAD_AOC_FW_IMG_PQ,
+					 req, ARRAY_SIZE(req), header, body);
+}
+EXPORT_SYMBOL_GPL(gsa_load_aoc_fw_image_pq);
 
 static int gsa_mbox_aoc_cmd(struct gsa *gsa, u32 cmd)
 {
