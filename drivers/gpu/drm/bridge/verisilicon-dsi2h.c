@@ -824,14 +824,13 @@ static int dw_mipi_dsi2h_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	dsi2h->phy = devm_phy_optional_get(dev, "dphy");
+	/* The binding requires one PHY but permits an unnamed reference. */
+	if (of_count_phandle_with_args(dev->of_node, "phys", "#phy-cells") != 1)
+		return dev_err_probe(dev, -EINVAL, "expected one DSI PHY\n");
+
+	dsi2h->phy = devm_phy_get(dev, NULL);
 	if (IS_ERR(dsi2h->phy))
-		return dev_err_probe(dev, PTR_ERR(dsi2h->phy), "failed to get dphy\n");
-	if (!dsi2h->phy) {
-		dsi2h->phy = devm_phy_optional_get(dev, "cdphy");
-		if (IS_ERR(dsi2h->phy))
-			return dev_err_probe(dev, PTR_ERR(dsi2h->phy), "failed to get cdphy\n");
-	}
+		return dev_err_probe(dev, PTR_ERR(dsi2h->phy), "failed to get DSI PHY\n");
 
 	dsi2h->pix_clk = devm_clk_get_optional(dev, "pix");
 	if (IS_ERR(dsi2h->pix_clk))
