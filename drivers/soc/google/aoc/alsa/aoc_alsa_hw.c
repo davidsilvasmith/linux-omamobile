@@ -10,6 +10,7 @@
  */
 
 
+#include <linux/of.h>
 #include <linux/uio.h>
 #include "aoc_alsa.h"
 #include "aoc_alsa_drv.h"
@@ -190,6 +191,28 @@ static bool aoc_pcm_is_mmap_raw(struct aoc_alsa_stream *alsa_stream)
 {
 	return (alsa_stream->stream_type == MMAPED || alsa_stream->stream_type == RAW);
 }
+
+/*
+ * gs201 firmware numbers input and output commands from 200, in overlapping
+ * ranges. Malibu firmware has a separate range for each.
+ */
+#define AOC_GS201_AUDIO_CMD_BASE	200
+#define AOC_MALIBU_AUDIO_INPUT_BASE	0x1200
+#define AOC_MALIBU_AUDIO_OUTPUT_BASE	0x1400
+
+static u16 aoc_malibu_cmd_id(const char *cmd_channel, u16 cmd_id)
+{
+	if (cmd_id < AOC_GS201_AUDIO_CMD_BASE || cmd_id >= 0x1000)
+		return cmd_id;
+
+	if (!strcmp(cmd_channel, CMD_OUTPUT_CHANNEL))
+		return cmd_id - AOC_GS201_AUDIO_CMD_BASE + AOC_MALIBU_AUDIO_OUTPUT_BASE;
+	if (!strcmp(cmd_channel, CMD_INPUT_CHANNEL))
+		return cmd_id - AOC_GS201_AUDIO_CMD_BASE + AOC_MALIBU_AUDIO_INPUT_BASE;
+
+	return cmd_id;
+}
+
 /*
  * Sending commands to AoC for setting parameters and start/stop the streams
  */
@@ -198,7 +221,9 @@ static int aoc_audio_control(const char *cmd_channel, const uint8_t *cmd,
 			     struct aoc_chip *chip)
 {
 	struct aoc_service_dev *dev;
-	uint8_t *buffer;
+	u8 *buffer = NULL;
+	u8 *malibu_cmd = NULL;
+	u16 command_id;
 	int buffer_size = 1024;
 	struct timespec64 tv0, tv1;
 	int err, count;
@@ -215,6 +240,18 @@ static int aoc_audio_control(const char *cmd_channel, const uint8_t *cmd,
 	if (err < 0) {
 		mutex_unlock(&chip->audio_cmd_chan_mutex);
 		return err;
+	}
+
+	command_id = ((struct CMD_HDR *)cmd)->id;
+	if (of_device_is_compatible(dev->dev.parent->of_node, "google,malibu-aoc")) {
+		/* Renumber a copy: callers may send the same buffer again */
+		malibu_cmd = kmemdup(cmd, cmd_size, GFP_ATOMIC);
+		if (!malibu_cmd) {
+			err = -ENOMEM;
+			goto exit;
+		}
+		((struct CMD_HDR *)malibu_cmd)->id = aoc_malibu_cmd_id(cmd_channel, command_id);
+		cmd = malibu_cmd;
 	}
 
 #ifndef ALSA_AOC_CMD_LOG_DISABLE
@@ -258,7 +295,6 @@ static int aoc_audio_control(const char *cmd_channel, const uint8_t *cmd,
 
 	/* Getting responses from Aoc for the command just sent */
 	count = 0;
-	uint16_t command_id = ((struct CMD_HDR *)cmd)->id;
 	if (command_id == CMD_AUDIO_OUTPUT_DSP_MODE_SET_ID) {
 		time_expired = jiffies + msecs_to_jiffies(DSP_MOD_WAITING_TIME_MS);
 	} else {
@@ -307,6 +343,7 @@ static int aoc_audio_control(const char *cmd_channel, const uint8_t *cmd,
 		memcpy(response, buffer, cmd_size);
 
 exit:
+	kfree(malibu_cmd);
 	kfree(buffer);
 	free_aoc_audio_service(cmd_channel, dev);
 
