@@ -595,6 +595,15 @@ static int dw_i3c_clk_cfg(struct dw_i3c_master *master)
 	if (hcnt < SCL_I3C_TIMING_CNT_MIN)
 		hcnt = SCL_I3C_TIMING_CNT_MIN;
 
+	/* The low count is 8 bits wide, and the AMD timings are fixed. */
+	if (master->base.bus.mode == I3C_BUS_MODE_MIXED_SLOW &&
+	    (master->quirks & AMD_I3C_OD_PP_TIMING ||
+	     DIV_ROUND_UP(core_rate, master->base.bus.scl_rate.i3c) > hcnt + U8_MAX)) {
+		dev_err(master->dev, "cannot slow I3C transfers down to %lu Hz\n",
+			master->base.bus.scl_rate.i3c);
+		return -EINVAL;
+	}
+
 	lcnt = DIV_ROUND_UP(core_rate, master->base.bus.scl_rate.i3c) - hcnt;
 	if (lcnt < SCL_I3C_TIMING_CNT_MIN)
 		lcnt = SCL_I3C_TIMING_CNT_MIN;
@@ -630,14 +639,21 @@ static int dw_i3c_clk_cfg(struct dw_i3c_master *master)
 		writel(master->i3c_od_timing, master->regs + SCL_I3C_OD_TIMING);
 	}
 
-	lcnt = DIV_ROUND_UP(core_rate, I3C_BUS_SDR1_SCL_RATE) - hcnt;
-	scl_timing = SCL_EXT_LCNT_1(lcnt);
-	lcnt = DIV_ROUND_UP(core_rate, I3C_BUS_SDR2_SCL_RATE) - hcnt;
-	scl_timing |= SCL_EXT_LCNT_2(lcnt);
-	lcnt = DIV_ROUND_UP(core_rate, I3C_BUS_SDR3_SCL_RATE) - hcnt;
-	scl_timing |= SCL_EXT_LCNT_3(lcnt);
-	lcnt = DIV_ROUND_UP(core_rate, I3C_BUS_SDR4_SCL_RATE) - hcnt;
-	scl_timing |= SCL_EXT_LCNT_4(lcnt);
+	if (master->base.bus.mode == I3C_BUS_MODE_MIXED_SLOW) {
+		/* Even the slowest of these rates is too fast for the bus. */
+		lcnt = SCL_I3C_TIMING_LCNT(master->i3c_pp_timing);
+		scl_timing = SCL_EXT_LCNT_1(lcnt) | SCL_EXT_LCNT_2(lcnt) |
+			     SCL_EXT_LCNT_3(lcnt) | SCL_EXT_LCNT_4(lcnt);
+	} else {
+		lcnt = DIV_ROUND_UP(core_rate, I3C_BUS_SDR1_SCL_RATE) - hcnt;
+		scl_timing = SCL_EXT_LCNT_1(lcnt);
+		lcnt = DIV_ROUND_UP(core_rate, I3C_BUS_SDR2_SCL_RATE) - hcnt;
+		scl_timing |= SCL_EXT_LCNT_2(lcnt);
+		lcnt = DIV_ROUND_UP(core_rate, I3C_BUS_SDR3_SCL_RATE) - hcnt;
+		scl_timing |= SCL_EXT_LCNT_3(lcnt);
+		lcnt = DIV_ROUND_UP(core_rate, I3C_BUS_SDR4_SCL_RATE) - hcnt;
+		scl_timing |= SCL_EXT_LCNT_4(lcnt);
+	}
 	writel(scl_timing, master->regs + SCL_EXT_LCNT_TIMING);
 	master->ext_lcnt_timing = scl_timing;
 
@@ -702,6 +718,7 @@ static int dw_i3c_master_bus_init(struct i3c_master_controller *m)
 	switch (bus->mode) {
 	case I3C_BUS_MODE_MIXED_FAST:
 	case I3C_BUS_MODE_MIXED_LIMITED:
+	case I3C_BUS_MODE_MIXED_SLOW:
 		ret = dw_i2c_clk_cfg(master);
 		if (ret)
 			goto rpm_out;
