@@ -538,13 +538,19 @@ static int cdphy_wait_locked(struct dw_mipi_cdphy *cdphy)
 
 static int dw_cdphy_set_forcetxstop(struct dw_mipi_cdphy *cdphy, bool stop)
 {
-	if (stop)
-		cdphy->ext_ctrl1 |= CDPHY_APB_FORCETXSTOP_MASK;
-	else
-		cdphy->ext_ctrl1 &= ~CDPHY_APB_FORCETXSTOP_MASK;
+	u32 val = cdphy->ext_ctrl1;
+	int ret;
 
-	return regmap_write(cdphy->apb_regmap, CDPHY_APB_PHY_EXT_CTRL1,
-			    cdphy->ext_ctrl1);
+	if (stop)
+		val |= CDPHY_APB_FORCETXSTOP_MASK;
+	else
+		val &= ~CDPHY_APB_FORCETXSTOP_MASK;
+
+	ret = regmap_write(cdphy->apb_regmap, CDPHY_APB_PHY_EXT_CTRL1, val);
+	if (!ret)
+		cdphy->ext_ctrl1 = val;
+
+	return ret;
 }
 
 static int dw_dphy_init_g301(struct phy *phy)
@@ -701,9 +707,14 @@ static int dw_dphy_power_off_g301(struct phy *phy)
 
 	guard(mutex)(&cdphy->lock);
 
-	dw_cdphy_set_forcetxstop(cdphy, true);
-	regmap_update_bits(cdphy->apb_regmap, CDPHY_APB_PLL_CFG0,
-			   CDPHY_APB_PLL_CLKSEL_MASK, 0);
+	ret = dw_cdphy_set_forcetxstop(cdphy, true);
+	if (ret)
+		return ret;
+
+	ret = regmap_update_bits(cdphy->apb_regmap, CDPHY_APB_PLL_CFG0,
+				 CDPHY_APB_PLL_CLKSEL_MASK, 0);
+	if (ret)
+		return ret;
 
 	ret = regmap_update_bits(cdphy->apb_regmap, CDPHY_APB_PHY_CTRL0,
 				 CDPHY_APB_PHY_RST_N | CDPHY_APB_SHUTDOWN_N, 0);
