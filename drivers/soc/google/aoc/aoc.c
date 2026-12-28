@@ -127,6 +127,9 @@ static int aoc_irq;
 
 struct aoc_control_block *aoc_control;
 
+/* Set at probe: aoc_control may be unmapped while the AoC is offline */
+static bool aoc_dram_unmaps_offline;
+
 static int aoc_major;
 
 static const char *default_firmware = "aoc.bin";
@@ -236,6 +239,9 @@ phys_addr_t aoc_dram_translate_to_aoc(struct aoc_prvdata *p,
 
 bool aoc_fw_ready(void)
 {
+	if (aoc_dram_unmaps_offline && aoc_state == AOC_STATE_OFFLINE)
+		return false;
+
 	return aoc_control != NULL && aoc_control->magic == AOC_MAGIC;
 }
 
@@ -496,6 +502,24 @@ static u32 aoc_board_config_parse(struct device_node *node, u32 *board_id, u32 *
 	return err;
 }
 
+static int aoc_map_dram(struct aoc_prvdata *prvdata)
+{
+	aoc_dram_virt_mapping = devm_ioremap_wc(prvdata->dev,
+						prvdata->dram_resource.start,
+						prvdata->dram_size);
+	prvdata->dram_virt = aoc_dram_virt_mapping;
+
+	return aoc_dram_virt_mapping ? 0 : -ENOMEM;
+}
+
+static void aoc_unmap_dram(struct aoc_prvdata *prvdata)
+{
+	aoc_control = NULL;
+	aoc_dram_virt_mapping = NULL;
+	devm_iounmap(prvdata->dev, prvdata->dram_virt);
+	prvdata->dram_virt = NULL;
+}
+
 static int aoc_fw_authenticate(struct aoc_prvdata *prvdata,
 			       const struct firmware *fw)
 {
@@ -532,11 +556,23 @@ static int aoc_fw_authenticate(struct aoc_prvdata *prvdata,
 	dma_wmb();
 	prvdata->firmware_submitted = true;
 
+	if (prvdata->soc->unmap_dram_for_auth) {
+		/* Drain the write-combined image before dropping the mapping. */
+		wmb();
+		aoc_unmap_dram(prvdata);
+	}
+
 	if (_aoc_fw_has_pq_header(fw))
 		rc = gsa_load_aoc_fw_image_pq(prvdata->gsa_dev, header_dma_addr, body,
 					      fw->size - header_size, header_size);
 	else
 		rc = gsa_load_aoc_fw_image(prvdata->gsa_dev, header_dma_addr, body);
+
+	if (prvdata->soc->unmap_dram_for_auth && aoc_map_dram(prvdata)) {
+		dev_err(prvdata->dev, "failed to map the AoC DRAM again\n");
+		if (!rc)
+			rc = -ENOMEM;
+	}
 
 	if (rc)
 		dev_err(prvdata->dev, "GSA authentication failed: %d\n", rc);
@@ -693,7 +729,8 @@ static void aoc_fw_callback(const struct firmware *fw, void *ctx)
 	if (prvdata->force_speaker_ultrasonic)
 		dev_err(dev, "Forcefully enabling Speaker Ultrasonic pipeline\n");
 
-	if (!_aoc_fw_is_compatible(fw)) {
+	/* There is no published interface table for some SoCs' firmware */
+	if (!prvdata->soc->skip_interface_check && !_aoc_fw_is_compatible(fw)) {
 		dev_err(dev, "firmware and drivers are incompatible\n");
 		goto free_fw;
 	}
@@ -708,6 +745,10 @@ static void aoc_fw_callback(const struct firmware *fw, void *ctx)
 
 	prvdata->protected_by_gsa = fw_signed;
 
+	if (!prvdata->dram_virt) {
+		dev_err(dev, "AoC DRAM is not mapped\n");
+		goto free_fw;
+	}
 	aoc_control = aoc_dram_translate(prvdata, ipc_offset);
 
 	if (prvdata->soc->firmware_managed_mmu) {
@@ -764,6 +805,8 @@ static void aoc_fw_callback(const struct firmware *fw, void *ctx)
 			dev_err(dev, "GSA: FW authentication failed: %d\n", rc);
 			goto free_fw;
 		}
+		/* The DRAM may have been mapped again, elsewhere */
+		aoc_control = aoc_dram_translate(prvdata, ipc_offset);
 	} else {
 		write_reset_trampoline(fw);
 	}
@@ -987,6 +1030,14 @@ static ssize_t clock_offset_show(struct device *dev,
 
 static DEVICE_ATTR_RO(clock_offset);
 
+static int aoc_mbox_index(struct aoc_prvdata *prvdata, aoc_service *s)
+{
+	if (prvdata->soc->ext_irq_index)
+		return aoc_service_irq_index_ext(s);
+
+	return aoc_service_irq_index(s);
+}
+
 static ssize_t services_show(struct device *dev, struct device_attribute *attr,
 			     char *buf)
 {
@@ -1006,7 +1057,7 @@ static ssize_t services_show(struct device *dev, struct device_attribute *attr,
 			(struct aoc_ipc_service_header *)s;
 
 		ret += scnprintf(buf + ret, PAGE_SIZE - ret, "%d : \"%s\" mbox %d\n",
-				 i, aoc_service_name(s), aoc_service_irq_index(s));
+				 i, aoc_service_name(s), aoc_mbox_index(prvdata, s));
 		if (hdr->regions[0].slots > 0) {
 			ret += scnprintf(
 				buf + ret, PAGE_SIZE - ret,
@@ -1053,7 +1104,7 @@ static int aoc_services_dbg_show(struct seq_file *m, void *unused)
 		struct aoc_ipc_service_header *hdr = (struct aoc_ipc_service_header *)s;
 
 		seq_printf(m, "%d : \"%s\" mbox %d\n", i, aoc_service_name(s),
-			   aoc_service_irq_index(s));
+			   aoc_mbox_index(prvdata, s));
 		if (hdr->regions[0].slots > 0)
 			seq_printf(m, " Up Size:%ux%uB Tx:%u Rx:%u\n",
 				   hdr->regions[0].slots, hdr->regions[0].size,
@@ -1264,12 +1315,26 @@ static const struct aoc_soc_data zumapro_aoc_data = {
 	.pcu_db_clear = 0x1f008,
 };
 
+static const struct aoc_soc_data malibu_aoc_data = {
+	.firmware_managed_mmu = true,
+	.optional_watchdog = true,
+	.optional_chipid = true,
+	.skip_interface_check = true,
+	.ext_irq_index = true,
+	.unmap_dram_for_auth = true,
+	.pcu_base = 0x1400000,
+	.gpio_base = 0x1c00000,
+	.pcu_db_set = 0x1f004,
+	.pcu_db_clear = 0x1f008,
+};
+
 static const struct of_device_id aoc_match[] = {
 	{
 		.compatible = "google,gs201-aoc",
 		.data = &gs201_aoc_data,
 	},
 	{ .compatible = "google,zumapro-aoc", .data = &zumapro_aoc_data },
+	{ .compatible = "google,malibu-aoc", .data = &malibu_aoc_data },
 	{},
 };
 MODULE_DEVICE_TABLE(of, aoc_match);
@@ -1414,7 +1479,7 @@ static struct aoc_service_dev *create_service_device(struct aoc_prvdata *prvdata
 	dev->dev.release = aoc_device_release;
 
 	dev->service_index = index;
-	dev->mbox_index = aoc_service_irq_index(s);
+	dev->mbox_index = aoc_mbox_index(prvdata, s);
 	dev->service = s;
 	dev->ipc_base = prvdata->ipc_base;
 	dev->dead = false;
@@ -2845,11 +2910,14 @@ static int aoc_platform_probe(struct platform_device *pdev)
 			goto err_watchdog_iommu_irq;
 		}
 	}
-	prvdata->chipid_virt =
-		devm_platform_ioremap_resource_byname(pdev, "chipid");
-	if (IS_ERR(prvdata->chipid_virt)) {
-		rc = PTR_ERR(prvdata->chipid_virt);
-		goto err_watchdog_iommu_irq;
+	if (!prvdata->soc->optional_chipid ||
+	    platform_get_resource_byname(pdev, IORESOURCE_MEM, "chipid")) {
+		prvdata->chipid_virt =
+			devm_platform_ioremap_resource_byname(pdev, "chipid");
+		if (IS_ERR(prvdata->chipid_virt)) {
+			rc = PTR_ERR(prvdata->chipid_virt);
+			goto err_watchdog_iommu_irq;
+		}
 	}
 	aoc_chipid_virt = prvdata->chipid_virt;
 	aoc_chipid_soc = prvdata->soc;
@@ -2864,7 +2932,10 @@ static int aoc_platform_probe(struct platform_device *pdev)
 		goto err_sram_dram_map;
 	}
 
-	aoc_dram_virt_mapping = devm_ioremap_wc(dev, prvdata->dram_resource.start, prvdata->dram_size);
+	aoc_dram_unmaps_offline = prvdata->soc->unmap_dram_for_auth;
+	rc = aoc_map_dram(prvdata);
+	if (rc)
+		goto err_sram_dram_map;
 
 	/* Change to devm_platform_ioremap_resource_byname when available */
 	rsrc = platform_get_resource_byname(pdev, IORESOURCE_MEM, "aoc_req");
@@ -2884,13 +2955,6 @@ static int aoc_platform_probe(struct platform_device *pdev)
 
 	prvdata->sram_virt = NULL;
 	prvdata->sram_size = 0;
-
-	prvdata->dram_virt = aoc_dram_virt_mapping;
-
-	if (!aoc_dram_virt_mapping) {
-		rc = -ENOMEM;
-		goto err_sram_dram_map;
-	}
 
 	pm_runtime_set_active(dev);
 	/* Leave AoC in suspended state. Otherwise, AoC IOMMU is set to active which results in the

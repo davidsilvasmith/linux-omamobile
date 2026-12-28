@@ -103,6 +103,11 @@ struct aoc_soc_data {
 	bool merge_subrevision_into_type;
 	bool force_vnom_default;
 	bool zero_heaps;
+	bool optional_watchdog;
+	bool optional_chipid;
+	bool skip_interface_check;
+	bool ext_irq_index;
+	bool unmap_dram_for_auth;
 	u32 chipid_main_reg;
 	u32 chipid_main_shift;
 	u32 pcu_base;

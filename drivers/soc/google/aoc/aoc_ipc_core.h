@@ -78,6 +78,7 @@ bool aoc_service_is_buffer(aoc_service *service);
  * \return interrupt index for the service
  */
 int aoc_service_irq_index(aoc_service *service);
+int aoc_service_irq_index_ext(aoc_service *service);
 
 /**
  * Return the name of a service
