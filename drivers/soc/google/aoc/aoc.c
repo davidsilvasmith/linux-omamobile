@@ -499,6 +499,8 @@ static u32 aoc_board_config_parse(struct device_node *node, u32 *board_id, u32 *
 static int aoc_fw_authenticate(struct aoc_prvdata *prvdata,
 			       const struct firmware *fw)
 {
+	phys_addr_t body = prvdata->dram_resource.start + AOC_BINARY_DRAM_OFFSET;
+	size_t header_size = _aoc_fw_header_size(fw);
 	dma_addr_t header_dma_addr;
 	void *header_vaddr;
 	int rc;
@@ -511,7 +513,7 @@ static int aoc_fw_authenticate(struct aoc_prvdata *prvdata,
 		header_vaddr = prvdata->auth_header_virt;
 		if (!header_vaddr) {
 			header_vaddr = dmam_alloc_coherent(prvdata->gsa_dev,
-							   AOC_AUTH_HEADER_SIZE,
+							   header_size,
 							   &prvdata->auth_header_dma,
 							   GFP_KERNEL);
 			prvdata->auth_header_virt = header_vaddr;
@@ -519,23 +521,28 @@ static int aoc_fw_authenticate(struct aoc_prvdata *prvdata,
 		header_dma_addr = prvdata->auth_header_dma;
 	} else {
 		header_vaddr = dma_alloc_coherent(prvdata->gsa_dev,
-						  AOC_AUTH_HEADER_SIZE,
+						  header_size,
 						  &header_dma_addr, GFP_KERNEL);
 	}
 	if (!header_vaddr)
 		return -ENOMEM;
 
-	memcpy(header_vaddr, fw->data, AOC_AUTH_HEADER_SIZE);
+	memcpy(header_vaddr, fw->data, header_size);
 	/* Publish the coherent authentication header before the mailbox request. */
 	dma_wmb();
 	prvdata->firmware_submitted = true;
-	rc = gsa_load_aoc_fw_image(prvdata->gsa_dev, header_dma_addr,
-				   prvdata->dram_resource.start + AOC_BINARY_DRAM_OFFSET);
+
+	if (_aoc_fw_has_pq_header(fw))
+		rc = gsa_load_aoc_fw_image_pq(prvdata->gsa_dev, header_dma_addr, body,
+					      fw->size - header_size, header_size);
+	else
+		rc = gsa_load_aoc_fw_image(prvdata->gsa_dev, header_dma_addr, body);
+
 	if (rc)
 		dev_err(prvdata->dev, "GSA authentication failed: %d\n", rc);
 
 	if (!prvdata->soc->firmware_managed_mmu)
-		dma_free_coherent(prvdata->gsa_dev, AOC_AUTH_HEADER_SIZE,
+		dma_free_coherent(prvdata->gsa_dev, header_size,
 				  header_vaddr, header_dma_addr);
 	return rc;
 }

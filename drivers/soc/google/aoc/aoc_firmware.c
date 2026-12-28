@@ -11,6 +11,8 @@
 #define pr_fmt(fmt) "aoc-fw: " fmt
 
 #define AOC_AUTH_HEADER_MAGIC_VALUE 0x00434F41
+#define AOC_SUPERBIN_MAGIC 0xaabbccdd
+#define AOC_PQ_AUTH_HEADER_GEN 2
 
 #include <linux/slab.h>
 #include <linux/string.h>
@@ -97,10 +99,7 @@ struct aoc_image_config {
 
 static u32 aoc_img_header_size(const struct firmware *fw)
 {
-	if(_aoc_fw_is_signed(fw))
-		return AOC_AUTH_HEADER_SIZE;
-
-	return 0UL;
+	return _aoc_fw_header_size(fw);
 }
 
 static bool region_is_in_firmware(size_t start, size_t length,
@@ -126,7 +125,7 @@ bool _aoc_fw_is_valid(const struct firmware *fw)
 		return false;
 
 	header = superbin_header(fw);
-	if (le32_to_cpu(header->magic) != 0xaabbccdd)
+	if (le32_to_cpu(header->magic) != AOC_SUPERBIN_MAGIC)
 		return false;
 
 	/* Validate that the AoC firmware recognizes the messages known at
@@ -176,9 +175,36 @@ u32 _aoc_fw_get_header_version(const struct firmware *fw)
 	return 0;
 }
 
+/*
+ * The post-quantum header has no magic of its own, only a generation, so also
+ * require the image that follows it.
+ */
+bool _aoc_fw_has_pq_header(const struct firmware *fw)
+{
+	const struct aoc_superbin_header *header;
+
+	if (fw->size < AOC_PQ_AUTH_HEADER_SIZE + sizeof(*header))
+		return false;
+
+	header = (const struct aoc_superbin_header *)(fw->data + AOC_PQ_AUTH_HEADER_SIZE);
+
+	return le32_to_cpup((const __le32 *)fw->data) == AOC_PQ_AUTH_HEADER_GEN &&
+	       le32_to_cpu(header->magic) == AOC_SUPERBIN_MAGIC;
+}
+
+u32 _aoc_fw_header_size(const struct firmware *fw)
+{
+	if (_aoc_fw_get_header_version(fw))
+		return AOC_AUTH_HEADER_SIZE;
+	if (_aoc_fw_has_pq_header(fw))
+		return AOC_PQ_AUTH_HEADER_SIZE;
+
+	return 0;
+}
+
 bool _aoc_fw_is_signed(const struct firmware *fw)
 {
-	return _aoc_fw_get_header_version(fw) != 0;
+	return _aoc_fw_header_size(fw) != 0;
 }
 
 struct aoc_image_config *_aoc_fw_image_config(const struct firmware *fw)
