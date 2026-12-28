@@ -162,19 +162,28 @@ bool aoc_pcm_update_pos(struct aoc_alsa_stream *alsa_stream, unsigned long consu
 			pr_warn("idx(%d): buffer_cnt %ld, prev_buffer_cnt %ld, pos_delta = %d\n",
 					alsa_stream->idx, buffer_cnt, alsa_stream->prev_buffer_cnt,
 					alsa_stream->pos_delta);
-		alsa_stream->prev_buffer_cnt = buffer_cnt;
 	}
 
 	/* Update the pos to a multiple of the period size */
 	if (alsa_stream->pos_delta > alsa_stream->period_size) {
 		adjust_pos = alsa_stream->pos_delta % alsa_stream->period_size;
 		if (adjust_pos) {
+			/* The last whole period can end before the buffer wrapped */
+			if (alsa_stream->pos < adjust_pos) {
+				alsa_stream->pos += alsa_stream->buffer_size;
+				buffer_cnt--;
+			}
 			alsa_stream->pos -= adjust_pos;
 			alsa_stream->prev_consumed -= adjust_pos;
 		}
 	}
 
-	return alsa_stream->pos_delta >= alsa_stream->period_size;
+	if (alsa_stream->pos_delta < alsa_stream->period_size)
+		return false;
+
+	/* prev_pos moves only now, so its buffer count must too */
+	alsa_stream->prev_buffer_cnt = buffer_cnt;
+	return true;
 }
 
 /* Hardware definition
