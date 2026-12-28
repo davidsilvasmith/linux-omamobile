@@ -97,6 +97,12 @@ struct pvr_queue {
 	atomic_t in_flight_job_count;
 
 	/**
+	 * @stats_active_jobs: Number of in-flight jobs accounted to
+	 * ctx->stats->active_jobs[@type]. Protected by ctx->stats->lock.
+	 */
+	u32 stats_active_jobs;
+
+	/**
 	 * @cccb_fence_ctx: CCCB fence context.
 	 *
 	 * Used to control access to the CCCB is full, such that we don't

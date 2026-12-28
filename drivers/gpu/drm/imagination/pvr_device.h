@@ -14,6 +14,8 @@
 #include <drm/drm_file.h>
 #include <drm/drm_mm.h>
 
+#include <uapi/drm/pvr_drm.h>
+
 #include <linux/bits.h>
 #include <linux/compiler_attributes.h>
 #include <linux/compiler_types.h>
@@ -21,8 +23,10 @@
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/kernel.h>
+#include <linux/kref.h>
 #include <linux/math.h>
 #include <linux/mutex.h>
+#include <linux/slab.h>
 #include <linux/spinlock_types.h>
 #include <linux/timer.h>
 #include <linux/types.h>
@@ -356,6 +360,57 @@ struct pvr_device {
 };
 
 /**
+ * PVR_NUM_ENGINES - Number of distinct job/queue engine types exposed via
+ * DRM client usage stats (drm-engine-*).
+ */
+#define PVR_NUM_ENGINES (DRM_PVR_JOB_TYPE_TRANSFER_FRAG + 1)
+
+/**
+ * struct pvr_client_stats - Refcounted per-client engine busy-time stats
+ * @ref_count: Reference count held by &struct pvr_file and live contexts.
+ * @lock: Leaf spinlock protecting all accounting fields below.
+ * @active_since_ns: Monotonic timestamp when @active_jobs transitioned 0->1.
+ * @busy_ns: Accumulated monotonic ns spent with >=1 in-flight job on engine.
+ * @active_jobs: Count of in-flight jobs submitted to CCCB and not yet signaled.
+ *
+ * Measures host-side submission-to-done-fence wall time (not hardware
+ * shader/tile counters or FW timestamps), so values include FW scheduling
+ * latency, dependency waits, and IRQ latency. Refcounted independently of
+ * &struct pvr_file so contexts outliving postclose() never dereference a
+ * freed file private struct.
+ */
+struct pvr_client_stats {
+	struct kref ref_count;
+	/* Leaf lock protecting active_since_ns, busy_ns, and active_jobs. */
+	spinlock_t lock;
+	u64 active_since_ns[PVR_NUM_ENGINES];
+	u64 busy_ns[PVR_NUM_ENGINES];
+	u32 active_jobs[PVR_NUM_ENGINES];
+};
+
+static inline void pvr_client_stats_release(struct kref *ref_count)
+{
+	struct pvr_client_stats *stats =
+		container_of(ref_count, struct pvr_client_stats, ref_count);
+
+	kfree(stats);
+}
+
+static inline struct pvr_client_stats *
+pvr_client_stats_get(struct pvr_client_stats *stats)
+{
+	if (stats)
+		kref_get(&stats->ref_count);
+	return stats;
+}
+
+static inline void pvr_client_stats_put(struct pvr_client_stats *stats)
+{
+	if (stats)
+		kref_put(&stats->ref_count, pvr_client_stats_release);
+}
+
+/**
  * struct pvr_file - powervr-specific data to be assigned to &struct
  * drm_file.driver_priv
  */
@@ -407,6 +462,9 @@ struct pvr_file {
 
 	/** @contexts: PVR context list. */
 	struct list_head contexts;
+
+	/** @stats: Refcounted per-client engine runtime stats for fdinfo. */
+	struct pvr_client_stats *stats;
 };
 
 /**

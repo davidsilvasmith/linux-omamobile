@@ -3,7 +3,9 @@
 
 #include <drm/drm_managed.h>
 #include <drm/gpu_scheduler.h>
+#include <linux/ktime.h>
 #include <linux/overflow.h>
+#include <linux/spinlock.h>
 
 #include "pvr_cccb.h"
 #include "pvr_context.h"
@@ -721,6 +723,91 @@ static void pvr_queue_update_active_state(struct pvr_queue *queue)
 	mutex_unlock(&pvr_dev->queues.lock);
 }
 
+static void pvr_queue_stats_acc_locked(struct pvr_client_stats *stats,
+				       u32 type, u64 now_ns)
+{
+	u64 delta;
+
+	lockdep_assert_held(&stats->lock);
+
+	if (now_ns <= stats->active_since_ns[type])
+		return;
+
+	delta = now_ns - stats->active_since_ns[type];
+	if (U64_MAX - stats->busy_ns[type] < delta)
+		stats->busy_ns[type] = U64_MAX;
+	else
+		stats->busy_ns[type] += delta;
+	stats->active_since_ns[type] = now_ns;
+}
+
+static void pvr_queue_stats_job_begin(struct pvr_queue *queue)
+{
+	struct pvr_client_stats *stats = queue->ctx->stats;
+	u32 type = queue->type;
+	unsigned long flags;
+	u64 now_ns;
+
+	if (!stats || type >= PVR_NUM_ENGINES)
+		return;
+
+	spin_lock_irqsave(&stats->lock, flags);
+	if (queue->stats_active_jobs < U32_MAX &&
+	    stats->active_jobs[type] < U32_MAX) {
+		now_ns = ktime_get_ns();
+		if (!stats->active_jobs[type])
+			stats->active_since_ns[type] = now_ns;
+		stats->active_jobs[type]++;
+		queue->stats_active_jobs++;
+	}
+	spin_unlock_irqrestore(&stats->lock, flags);
+}
+
+static void pvr_queue_stats_job_end(struct pvr_queue *queue)
+{
+	struct pvr_client_stats *stats = queue->ctx->stats;
+	u32 type = queue->type;
+	unsigned long flags;
+	u64 now_ns;
+
+	if (!stats || type >= PVR_NUM_ENGINES)
+		return;
+
+	spin_lock_irqsave(&stats->lock, flags);
+	if (queue->stats_active_jobs && stats->active_jobs[type]) {
+		now_ns = ktime_get_ns();
+		queue->stats_active_jobs--;
+		stats->active_jobs[type]--;
+		if (!stats->active_jobs[type])
+			pvr_queue_stats_acc_locked(stats, type, now_ns);
+	}
+	spin_unlock_irqrestore(&stats->lock, flags);
+}
+
+static void pvr_queue_stats_drain(struct pvr_queue *queue)
+{
+	struct pvr_client_stats *stats = queue->ctx->stats;
+	u32 type = queue->type;
+	unsigned long flags;
+	u64 now_ns;
+
+	if (!stats || type >= PVR_NUM_ENGINES)
+		return;
+
+	spin_lock_irqsave(&stats->lock, flags);
+	if (queue->stats_active_jobs) {
+		u32 drain = min(queue->stats_active_jobs,
+				stats->active_jobs[type]);
+
+		now_ns = ktime_get_ns();
+		stats->active_jobs[type] -= drain;
+		queue->stats_active_jobs = 0;
+		if (!stats->active_jobs[type])
+			pvr_queue_stats_acc_locked(stats, type, now_ns);
+	}
+	spin_unlock_irqrestore(&stats->lock, flags);
+}
+
 static void pvr_queue_submit_job_to_cccb(struct pvr_job *job)
 {
 	struct pvr_queue *queue = container_of(job->base.sched, struct pvr_queue, scheduler);
@@ -736,6 +823,7 @@ static void pvr_queue_submit_job_to_cccb(struct pvr_job *job)
 	 * happened on this queue.
 	 */
 	atomic_inc(&queue->in_flight_job_count);
+	pvr_queue_stats_job_begin(queue);
 	pvr_queue_update_active_state(queue);
 
 	xa_for_each(&job->base.dependencies, index, fence) {
@@ -992,6 +1080,7 @@ pvr_queue_timedout_job(struct drm_sched_job *s_job)
 				dma_fence_signal(job->done_fence);
 				pvr_job_release_pm_ref(job);
 				atomic_dec(&queue->in_flight_job_count);
+				pvr_queue_stats_job_end(queue);
 			}
 			job->base.s_fence->parent = dma_fence_get(job->done_fence);
 		}
@@ -1113,6 +1202,7 @@ pvr_queue_signal_done_fences(struct pvr_queue *queue)
 			}
 			pvr_job_release_pm_ref(job);
 			atomic_dec(&queue->in_flight_job_count);
+			pvr_queue_stats_job_end(queue);
 		}
 
 		if (queue->last_umq_done_fence == job->done_fence) {
@@ -1664,6 +1754,8 @@ void pvr_queue_destroy(struct pvr_queue *queue, bool cleanup_queue_entity)
 	drm_sched_fini(&queue->scheduler);
 	if (cleanup_queue_entity)
 		drm_sched_entity_fini(&queue->entity);
+
+	pvr_queue_stats_drain(queue);
 
 	if (WARN_ON(queue->last_queued_job_scheduled_fence))
 		dma_fence_put(queue->last_queued_job_scheduled_fence);

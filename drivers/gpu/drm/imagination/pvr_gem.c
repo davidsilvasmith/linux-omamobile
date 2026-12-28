@@ -54,6 +54,19 @@ static int pvr_gem_mmap(struct drm_gem_object *gem_obj, struct vm_area_struct *v
 	return drm_gem_shmem_mmap(shmem_obj, vma);
 }
 
+static enum drm_gem_object_status pvr_gem_status(struct drm_gem_object *obj)
+{
+	/*
+	 * Called from show_fdinfo() under file->table_lock (a spinlock), so
+	 * dma_resv_lock() cannot be acquired here.
+	 */
+	if (drm_gem_is_imported(obj) ||
+	    READ_ONCE(to_drm_gem_shmem_obj(obj)->pages))
+		return DRM_GEM_OBJECT_RESIDENT;
+
+	return 0;
+}
+
 static const struct drm_gem_object_funcs pvr_gem_object_funcs = {
 	.free = pvr_gem_object_free,
 	.print_info = drm_gem_shmem_object_print_info,
@@ -64,6 +77,7 @@ static const struct drm_gem_object_funcs pvr_gem_object_funcs = {
 	.vmap = drm_gem_shmem_object_vmap,
 	.vunmap = drm_gem_shmem_object_vunmap,
 	.mmap = pvr_gem_mmap,
+	.status = pvr_gem_status,
 	.vm_ops = &drm_gem_shmem_vm_ops,
 };
 

@@ -356,6 +356,7 @@ int pvr_context_create(struct pvr_file *pvr_file, struct drm_pvr_ioctl_create_co
 	ctx->type = args->type;
 	ctx->flags = args->flags;
 	ctx->pvr_dev = pvr_dev;
+	ctx->stats = pvr_client_stats_get(pvr_file->stats);
 	kref_init(&ctx->ref_count);
 
 	err = remap_priority(pvr_file, args->priority, &ctx->priority);
@@ -431,6 +432,7 @@ err_put_vm:
 	pvr_vm_context_put(ctx->vm_ctx);
 
 err_free_ctx:
+	pvr_client_stats_put(ctx->stats);
 	kfree(ctx);
 	return err;
 }
@@ -453,6 +455,7 @@ pvr_context_release(struct kref *ref_count)
 	pvr_fw_object_destroy(ctx->fw_obj);
 	kfree(ctx->data);
 	pvr_vm_context_put(ctx->vm_ctx);
+	pvr_client_stats_put(ctx->stats);
 	kfree(ctx);
 }
 

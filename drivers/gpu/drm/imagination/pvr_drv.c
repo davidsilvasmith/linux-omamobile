@@ -26,11 +26,13 @@
 #include <drm/drm_gem.h>
 #include <drm/drm_ioctl.h>
 #include <drm/drm_managed.h>
+#include <drm/drm_print.h>
 
 #include <linux/err.h>
 #include <linux/export.h>
 #include <linux/fs.h>
 #include <linux/kernel.h>
+#include <linux/ktime.h>
 #include <linux/list.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
@@ -38,6 +40,7 @@
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/spinlock.h>
 #include <linux/xarray.h>
 
 /**
@@ -1326,6 +1329,14 @@ pvr_drm_driver_open(struct drm_device *drm_dev, struct drm_file *file)
 	if (!pvr_file)
 		return -ENOMEM;
 
+	pvr_file->stats = kzalloc_obj(*pvr_file->stats);
+	if (!pvr_file->stats) {
+		kfree(pvr_file);
+		return -ENOMEM;
+	}
+	kref_init(&pvr_file->stats->ref_count);
+	spin_lock_init(&pvr_file->stats->lock);
+
 	/*
 	 * Store reference to base DRM file private data for use by
 	 * from_pvr_file.
@@ -1378,17 +1389,76 @@ pvr_drm_driver_postclose(__always_unused struct drm_device *drm_dev,
 	pvr_destroy_hwrt_datasets_for_file(pvr_file);
 	pvr_destroy_vm_contexts_for_file(pvr_file);
 
+	pvr_client_stats_put(pvr_file->stats);
 	kfree(pvr_file);
 	file->driver_priv = NULL;
 }
 
-DEFINE_DRM_GEM_FOPS(pvr_drm_driver_fops);
+static const char *const pvr_engine_names[PVR_NUM_ENGINES] = {
+	[DRM_PVR_JOB_TYPE_GEOMETRY] = "geometry",
+	[DRM_PVR_JOB_TYPE_FRAGMENT] = "fragment",
+	[DRM_PVR_JOB_TYPE_COMPUTE] = "compute",
+	[DRM_PVR_JOB_TYPE_TRANSFER_FRAG] = "transfer-frag",
+};
+
+/**
+ * pvr_drm_show_fdinfo() - Report per-client DRM memory and engine stats.
+ * @p: [IN] DRM printer for fdinfo output.
+ * @file: [IN] DRM file private data.
+ *
+ * Emits standard drm-*-memory keys via drm_show_memory_stats() and
+ * drm-engine-<name> monotonic busy time (ns) accumulated between CCCB
+ * submission and UFO done-fence signaling. Note: this is host-side wall time
+ * rather than FW/hardware tile-counter busy time.
+ */
+static void
+pvr_drm_show_fdinfo(struct drm_printer *p, struct drm_file *file)
+{
+	struct pvr_file *pvr_file = to_pvr_file(file);
+	struct pvr_client_stats *stats = pvr_file->stats;
+	u64 engine_ns[PVR_NUM_ENGINES] = { };
+	unsigned long flags;
+	u64 now_ns;
+	int i;
+
+	drm_show_memory_stats(p, file);
+
+	if (!stats)
+		return;
+
+	spin_lock_irqsave(&stats->lock, flags);
+	now_ns = ktime_get_ns();
+	for (i = 0; i < PVR_NUM_ENGINES; i++) {
+		u64 total = stats->busy_ns[i];
+
+		if (stats->active_jobs[i] && now_ns > stats->active_since_ns[i]) {
+			u64 delta = now_ns - stats->active_since_ns[i];
+
+			total = (U64_MAX - total < delta) ? U64_MAX :
+							    total + delta;
+		}
+		engine_ns[i] = total;
+	}
+	spin_unlock_irqrestore(&stats->lock, flags);
+
+	for (i = 0; i < PVR_NUM_ENGINES; i++) {
+		drm_printf(p, "drm-engine-%s:\t%llu ns\n",
+			   pvr_engine_names[i], engine_ns[i]);
+	}
+}
+
+static const struct file_operations pvr_drm_driver_fops = {
+	.owner = THIS_MODULE,
+	DRM_GEM_FOPS,
+	.show_fdinfo = drm_show_fdinfo,
+};
 
 static struct drm_driver pvr_drm_driver = {
 	.driver_features = DRIVER_GEM | DRIVER_RENDER |
 			   DRIVER_SYNCOBJ | DRIVER_SYNCOBJ_TIMELINE,
 	.open = pvr_drm_driver_open,
 	.postclose = pvr_drm_driver_postclose,
+	.show_fdinfo = pvr_drm_show_fdinfo,
 	.ioctls = pvr_drm_driver_ioctls,
 	.num_ioctls = ARRAY_SIZE(pvr_drm_driver_ioctls),
 	.fops = &pvr_drm_driver_fops,

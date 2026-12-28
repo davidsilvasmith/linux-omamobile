@@ -100,6 +100,9 @@ struct pvr_context {
 
 	/** @file_link: pvr_file PVR context list link. */
 	struct list_head file_link;
+
+	/** @stats: Refcounted parent client stats for fdinfo accounting. */
+	struct pvr_client_stats *stats;
 };
 
 static __always_inline struct pvr_queue *
