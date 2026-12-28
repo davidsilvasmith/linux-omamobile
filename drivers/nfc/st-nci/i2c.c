@@ -8,6 +8,7 @@
 
 #include <linux/module.h>
 #include <linux/clk.h>
+#include <linux/completion.h>
 #include <linux/i2c.h>
 #include <linux/gpio/consumer.h>
 #include <linux/acpi.h>
@@ -33,6 +34,9 @@
 /* Sent by the controller when there is nothing to read */
 #define ST_NCI_I2C_IDLE_CHAR		0x7e
 
+/* Counted from 80 ms after reset; the ST54L needs about 120 ms */
+#define ST_NCI_I2C_RAW_BOOT_MS		250
+
 #define ST_NCI_DRIVER_NAME "st_nci"
 #define ST_NCI_I2C_DRIVER_NAME "st_nci_i2c"
 
@@ -41,6 +45,7 @@ struct st_nci_i2c_phy {
 	struct llt_ndlc *ndlc;
 
 	bool irq_active;
+	struct completion frame_read;
 
 	struct gpio_desc *gpiod_reset;
 	struct clk *clk;
@@ -63,6 +68,8 @@ static int st_nci_i2c_enable(void *phy_id)
 		phy->clk_on = true;
 	}
 
+	reinit_completion(&phy->frame_read);
+
 	if (phy->raw) {
 		/* Two pulses take the controller out of quick boot mode. */
 		gpiod_set_value(phy->gpiod_reset, 0);
@@ -84,6 +91,15 @@ static int st_nci_i2c_enable(void *phy_id)
 		enable_irq(phy->i2c_dev->irq);
 		phy->irq_active = true;
 	}
+
+	/*
+	 * A command sent while the controller boots can garble its replies:
+	 * wait for the CORE_RESET_NTF that it sends when it is ready.
+	 */
+	if (phy->raw &&
+	    !wait_for_completion_timeout(&phy->frame_read,
+					 msecs_to_jiffies(ST_NCI_I2C_RAW_BOOT_MS)))
+		dev_dbg(&phy->i2c_dev->dev, "no frame after reset\n");
 
 	return 0;
 }
@@ -154,6 +170,10 @@ static int st_nci_i2c_read_raw(struct st_nci_i2c_phy *phy,
 	u8 len;
 
 	r = i2c_master_recv(client, hdr, sizeof(hdr));
+	if (r < 0) {  /* Retry, chip was in standby or is still booting */
+		usleep_range(1000, 4000);
+		r = i2c_master_recv(client, hdr, sizeof(hdr));
+	}
 	if (r != sizeof(hdr)) {
 		dev_dbg(&client->dev, "read header: %d\n", r);
 		return -EREMOTEIO;
@@ -278,6 +298,7 @@ static irqreturn_t st_nci_irq_thread_fn(int irq, void *phy_id)
 	if (r == -EREMOTEIO || r == -ENOMEM || r == -EBADMSG)
 		return IRQ_HANDLED;
 
+	complete(&phy->frame_read);
 	ndlc_recv(phy->ndlc, skb);
 
 	return IRQ_HANDLED;
@@ -313,6 +334,7 @@ static int st_nci_i2c_probe(struct i2c_client *client)
 
 	phy->i2c_dev = client;
 	phy->raw = (uintptr_t)device_get_match_data(dev);
+	init_completion(&phy->frame_read);
 
 	i2c_set_clientdata(client, phy);
 
