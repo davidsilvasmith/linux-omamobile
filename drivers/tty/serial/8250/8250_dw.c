@@ -476,16 +476,17 @@ static void dw8250_set_termios(struct uart_port *p, struct ktermios *termios,
 	unsigned long newrate = tty_termios_baud_rate(termios) * 16;
 	struct dw8250_data *d = to_dw8250_data(p->private_data);
 	long rate;
-	int ret;
 
 	clk_disable_unprepare(d->clk);
 	rate = clk_round_rate(d->clk, newrate);
-	if (rate > 0) {
-		ret = clk_set_rate(d->clk, newrate);
-		if (!ret)
-			p->uartclk = rate;
-	}
+	if (rate > 0)
+		clk_set_rate(d->clk, newrate);
 	clk_prepare_enable(d->clk);
+
+	/* Ask for the actual rate, firmware may have changed it. */
+	rate = clk_get_rate(d->clk);
+	if (rate > 0)
+		p->uartclk = rate;
 
 	dw8250_do_set_termios(p, termios, old);
 }
