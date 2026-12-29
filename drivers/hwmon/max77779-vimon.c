@@ -17,6 +17,7 @@
 #include <linux/hwmon.h>
 #include <linux/iopoll.h>
 #include <linux/kstrtox.h>
+#include <linux/ktime.h>
 #include <linux/math64.h>
 #include <linux/minmax.h>
 #include <linux/mod_devicetable.h>
@@ -87,8 +88,10 @@
 
 #define MAX77779_BVIM_CAPTURE_PAIRS		64
 #define MAX77779_BVIM_CAPTURE_ENTRIES		(MAX77779_BVIM_CAPTURE_PAIRS * 2)
-#define MAX77779_BVIM_CAPTURE_TIMEOUT_US	500000
+#define MAX77779_BVIM_CAPTURE_TIMEOUT_US	2000000
 #define MAX77779_BVIM_CAPTURE_POLL_US		2000
+#define MAX77779_BVIM_SETTLE_MIN_US		2000
+#define MAX77779_BVIM_SETTLE_MAX_US		3000
 
 /* Fixed hardware scaling factors (per 16-bit LE sample) */
 #define MAX77779_BVIM_NV_PER_LSB		78122ULL
@@ -106,6 +109,12 @@ struct max77779_vimon_saved_regs {
 struct max77779_vimon_capture_diag {
 	bool valid;
 	int err;
+	unsigned int elapsed_ms;
+	unsigned int pre_sts;
+	unsigned int pre_rs;
+	unsigned int pre_smpl_math;
+	unsigned int pre_rfap;
+	unsigned int pre_rlap;
 	unsigned int int_sts;
 	unsigned int mask;
 	unsigned int ctrl;
@@ -116,6 +125,8 @@ struct max77779_vimon_capture_diag {
 	unsigned int rs;
 	unsigned int rfap;
 	unsigned int rlap;
+	int delta_osc;
+	int delta_rsc;
 };
 
 struct max77779_vimon {
@@ -289,11 +300,19 @@ static int max77779_vimon_save_regs(struct max77779_vimon *data,
 	return regmap_read(data->regmap, MAX77779_BVIM_PAGE_CTRL, &saved->page);
 }
 
-static void max77779_vimon_snapshot_diag(struct max77779_vimon *data, int err)
+static void max77779_vimon_snapshot_diag(struct max77779_vimon *data,
+					 const struct max77779_vimon_capture_diag *pre,
+					 ktime_t start_kt, int err)
 {
 	struct max77779_vimon_capture_diag diag = {
 		.valid = true,
 		.err = err,
+		.elapsed_ms = (unsigned int)ktime_ms_delta(ktime_get(), start_kt),
+		.pre_sts = pre->pre_sts,
+		.pre_rs = pre->pre_rs,
+		.pre_smpl_math = pre->pre_smpl_math,
+		.pre_rfap = pre->pre_rfap,
+		.pre_rlap = pre->pre_rlap,
 	};
 
 	regmap_read(data->regmap, MAX77779_BVIM_INT_STS, &diag.int_sts);
@@ -307,6 +326,11 @@ static void max77779_vimon_snapshot_diag(struct max77779_vimon *data, int err)
 	regmap_read(data->regmap, MAX77779_BVIM_RFAP, &diag.rfap);
 	regmap_read(data->regmap, MAX77779_BVIM_RLAP, &diag.rlap);
 
+	diag.delta_osc = (int)FIELD_GET(MAX77779_BVIM_STS_OSC_MASK, diag.sts) -
+			 (int)FIELD_GET(MAX77779_BVIM_STS_OSC_MASK, diag.pre_sts);
+	diag.delta_rsc = (int)FIELD_GET(MAX77779_BVIM_RS_RSC_MASK, diag.rs) -
+			 (int)FIELD_GET(MAX77779_BVIM_RS_RSC_MASK, diag.pre_rs);
+
 	data->diag = diag;
 }
 
@@ -317,7 +341,7 @@ static int max77779_vimon_restore_regs(struct max77779_vimon *data,
 	int ret;
 
 	/* Allow silicon settle time before stopping acquisition */
-	usleep_range(1000, 2000);
+	usleep_range(MAX77779_BVIM_SETTLE_MIN_US, MAX77779_BVIM_SETTLE_MAX_US);
 	ret = regmap_write(data->regmap, MAX77779_BVIM_CTRL, 0);
 	if (ret && !err)
 		err = ret;
@@ -346,7 +370,8 @@ static int max77779_vimon_restore_regs(struct max77779_vimon *data,
 	if (ret && !err)
 		err = ret;
 	if (saved->ctrl)
-		usleep_range(1000, 2000);
+		usleep_range(MAX77779_BVIM_SETTLE_MIN_US,
+			     MAX77779_BVIM_SETTLE_MAX_US);
 	ret = regmap_write(data->regmap, MAX77779_BVIM_CTRL, saved->ctrl);
 	if (ret && !err)
 		err = ret;
@@ -384,11 +409,16 @@ static int max77779_vimon_poll_status(struct max77779_vimon *data,
 
 	/*
 	 * Single-shot capture may also signal completion by self-clearing
-	 * BVIM_CTRL once samples are latched or by asserting bvim_stopped.
+	 * BVIM_CTRL once samples are latched, by asserting bvim_stopped, or
+	 * by advancing rsc to the full requested batch count even if INT_STS
+	 * or CTRL lag behind the SRAM counter update.
 	 */
 	if (!(*ctrl & MAX77779_BVIM_CTRL_TRIG) &&
 	    ((*sts & MAX77779_BVIM_STS_STOPPED) ||
 	     (*rs != pre_rs && FIELD_GET(MAX77779_BVIM_RS_RSC_MASK, *rs))))
+		return 1;
+	if (*rs != pre_rs &&
+	    FIELD_GET(MAX77779_BVIM_RS_RSC_MASK, *rs) >= MAX77779_BVIM_CAPTURE_PAIRS)
 		return 1;
 
 	return 0;
@@ -396,8 +426,8 @@ static int max77779_vimon_poll_status(struct max77779_vimon *data,
 
 static int max77779_vimon_immediate_capture(struct max77779_vimon *data)
 {
+	struct max77779_vimon_capture_diag pre = { 0 };
 	struct max77779_vimon_saved_regs saved;
-	unsigned int pre_rs = 0;
 	unsigned int int_sts = 0;
 	unsigned int ctrl = 0;
 	unsigned int sts = 0;
@@ -407,6 +437,7 @@ static int max77779_vimon_immediate_capture(struct max77779_vimon *data)
 	unsigned int start_entry;
 	unsigned int cfg;
 	unsigned int pairs;
+	ktime_t start_kt;
 	int poll_state = 0;
 	int restore_ret;
 	int ret;
@@ -417,26 +448,49 @@ static int max77779_vimon_immediate_capture(struct max77779_vimon *data)
 	if (ret)
 		goto out_unlock;
 
-	ret = regmap_read(data->regmap, MAX77779_BVIM_RS, &pre_rs);
+	ret = regmap_read(data->regmap, MAX77779_BVIM_STS, &pre.pre_sts);
 	if (ret)
 		goto out_unlock;
+	ret = regmap_read(data->regmap, MAX77779_BVIM_RS, &pre.pre_rs);
+	if (ret)
+		goto out_unlock;
+	ret = regmap_read(data->regmap, MAX77779_BVIM_RFAP, &pre.pre_rfap);
+	if (ret)
+		goto out_unlock;
+	ret = regmap_read(data->regmap, MAX77779_BVIM_RLAP, &pre.pre_rlap);
+	if (ret)
+		goto out_unlock;
+	pre.pre_smpl_math = saved.smpl_math;
 
 	data->saved = saved;
 	data->regs_dirty = true;
+	start_kt = ktime_get();
 
-	/* Hardware requires a brief settle delay before toggling BVIM_CTRL */
-	usleep_range(1000, 2000);
+	/*
+	 * Quiesce any prior partial/aborted capture before re-arming: clear
+	 * TRIG, SMPL_MATH (including leftover smpl_start_add), and CFG while
+	 * BVIM_CTRL is low, with explicit settle delays on both edges.
+	 */
+	usleep_range(MAX77779_BVIM_SETTLE_MIN_US, MAX77779_BVIM_SETTLE_MAX_US);
 	ret = regmap_write(data->regmap, MAX77779_BVIM_CTRL, 0);
 	if (ret)
 		goto out_diag_restore;
 
-	ret = regmap_write(data->regmap, MAX77779_BVIM_TRIG,
-			   MAX77779_BVIM_TRIG_NOW);
+	ret = regmap_write(data->regmap, MAX77779_BVIM_TRIG, 0);
 	if (ret)
 		goto out_diag_restore;
 
-	ret = regmap_update_bits(data->regmap, MAX77779_BVIM_SMPL_MATH,
-				 MAX77779_BVIM_SMPL_MATH_AVG, 0);
+	ret = regmap_write(data->regmap, MAX77779_BVIM_SMPL_MATH, 0);
+	if (ret)
+		goto out_diag_restore;
+
+	ret = regmap_write(data->regmap, MAX77779_BVIM_CFG, 0);
+	if (ret)
+		goto out_diag_restore;
+
+	usleep_range(MAX77779_BVIM_SETTLE_MIN_US, MAX77779_BVIM_SETTLE_MAX_US);
+	ret = regmap_write(data->regmap, MAX77779_BVIM_TRIG,
+			   MAX77779_BVIM_TRIG_NOW);
 	if (ret)
 		goto out_diag_restore;
 
@@ -459,7 +513,7 @@ static int max77779_vimon_immediate_capture(struct max77779_vimon *data)
 		goto out_diag_restore;
 
 	/* Hardware requires settle delay immediately before arming BVIM_CTRL */
-	usleep_range(1000, 2000);
+	usleep_range(MAX77779_BVIM_SETTLE_MIN_US, MAX77779_BVIM_SETTLE_MAX_US);
 	ret = regmap_write(data->regmap, MAX77779_BVIM_CTRL,
 			   MAX77779_BVIM_CTRL_TRIG);
 	if (ret)
@@ -469,7 +523,8 @@ static int max77779_vimon_immediate_capture(struct max77779_vimon *data)
 				poll_state != 0,
 				MAX77779_BVIM_CAPTURE_POLL_US,
 				MAX77779_BVIM_CAPTURE_TIMEOUT_US,
-				false, data, pre_rs, &int_sts, &ctrl, &sts, &rs);
+				false, data, pre.pre_rs, &int_sts, &ctrl, &sts,
+				&rs);
 	if (!ret && poll_state < 0)
 		ret = poll_state;
 	if (ret)
@@ -520,7 +575,7 @@ static int max77779_vimon_immediate_capture(struct max77779_vimon *data)
 
 out_diag_restore:
 	/* Latch post-trigger hardware state before restoring baseline regs */
-	max77779_vimon_snapshot_diag(data, ret);
+	max77779_vimon_snapshot_diag(data, &pre, start_kt, ret);
 	restore_ret = max77779_vimon_restore_regs(data, &saved);
 	if (restore_ret) {
 		dev_warn(data->dev, "failed to restore BVIM registers: %d\n",
@@ -691,6 +746,11 @@ static ssize_t last_capture_diag_show(struct device *dev,
 	len += sysfs_emit_at(buf, len,
 			     "sts=0x%04x rs=0x%04x rfap=0x%04x rlap=0x%04x\n",
 			     diag.sts, diag.rs, diag.rfap, diag.rlap);
+	len += sysfs_emit_at(buf, len,
+			     "elapsed_ms=%u pre_sts=0x%04x pre_rs=0x%04x pre_smpl_math=0x%04x pre_rfap=0x%04x pre_rlap=0x%04x delta_osc=%d delta_rsc=%d\n",
+			     diag.elapsed_ms, diag.pre_sts, diag.pre_rs,
+			     diag.pre_smpl_math, diag.pre_rfap, diag.pre_rlap,
+			     diag.delta_osc, diag.delta_rsc);
 
 	return len;
 }
