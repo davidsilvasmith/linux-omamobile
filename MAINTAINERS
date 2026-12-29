@@ -16298,6 +16298,12 @@ F:	Documentation/devicetree/bindings/power/supply/maxim,max77779-fg.yaml
 F:	drivers/power/supply/max77779_battery*
 F:	drivers/power/supply/max77779_charger*
 
+MAXIM MAX77779 I2C MASTER DRIVER
+M:	David Smith <dave@davidsilvasmith.com>
+L:	linux-i2c@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/i2c/maxim,max77779-i2cm.yaml
+
 MAXIM MAX77779 PMIC BLOCK DRIVERS
 M:	W4HO <87742609+W4HO-ham@users.noreply.github.com>
 L:	linux-kernel@vger.kernel.org

@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/i2c/maxim,max77779-i2cm.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Maxim Integrated MAX77779 SPMI-to-I2C master controller
+
+maintainers:
+  - David Smith <dave@davidsilvasmith.com>
+
+description: |
+  The MAX77779 interface PMIC exposes an I2C master bridge block on its SPMI
+  bus (USID 0x2 on Google Tensor G6 / Malibu platforms) for communicating with
+  companion charging, wireless power, EEPROM, and auxiliary peripherals.
+
+  The mainline compatible string is "maxim,max77779-i2cm-spmi". The vendor
+  device-tree alias "maxim,max77779i2cm-spmi" is also accepted.
+
+allOf:
+  - $ref: /schemas/i2c/i2c-controller.yaml#
+
+properties:
+  compatible:
+    enum:
+      - maxim,max77779-i2cm-spmi
+      - maxim,max77779i2cm-spmi
+
+  reg:
+    maxItems: 1
+    description: SPMI USID and slave-type specifier (typically <0x2 0>).
+
+  interrupts:
+    maxItems: 1
+    description:
+      Optional interrupt line from the MAX77779 PMIC interrupt controller
+      (source 3). When omitted, the driver polls the DONEI status bit.
+
+  clock-frequency:
+    enum: [100000, 300000, 400000, 600000]
+    default: 400000
+
+required:
+  - compatible
+  - reg
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    spmi {
+        #address-cells = <2>;
+        #size-cells = <0>;
+
+        i2c@2 {
+            compatible = "maxim,max77779-i2cm-spmi";
+            reg = <0x2 0>;
+            #address-cells = <1>;
+            #size-cells = <0>;
+            interrupt-parent = <&max77779_pmic>;
+            interrupts = <3 IRQ_TYPE_LEVEL_LOW>;
+            clock-frequency = <400000>;
+        };
+    };
