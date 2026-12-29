@@ -1017,26 +1017,37 @@ static int i2c_dw_suspend(struct device *device)
 static int i2c_dw_runtime_resume(struct device *device)
 {
 	struct dw_i2c_dev *dev = dev_get_drvdata(device);
+	int ret;
 
-	if (!dev->shared_with_punit)
-		i2c_dw_prepare_clk(dev, true);
+	if (!dev->shared_with_punit) {
+		ret = i2c_dw_prepare_clk(dev, true);
+		if (ret)
+			return ret;
+	}
 
-	i2c_dw_init(dev);
+	ret = i2c_dw_init(dev);
+	if (ret && !dev->shared_with_punit)
+		i2c_dw_prepare_clk(dev, false);
 
-	return 0;
+	return ret;
 }
 
 static int i2c_dw_resume(struct device *device)
 {
 	struct dw_i2c_dev *dev = dev_get_drvdata(device);
+	int ret = 0;
 
 	/* Leave a runtime suspended controller to runtime PM. */
-	if (!pm_runtime_status_suspended(device))
-		i2c_dw_runtime_resume(device);
+	if (!pm_runtime_status_suspended(device)) {
+		ret = i2c_dw_runtime_resume(device);
+		/* The clocks are off again, let the next user retry. */
+		if (ret)
+			pm_runtime_set_suspended(device);
+	}
 
 	i2c_mark_adapter_resumed(&dev->adapter);
 
-	return 0;
+	return ret;
 }
 
 EXPORT_GPL_DEV_PM_OPS(i2c_dw_dev_pm_ops) = {
