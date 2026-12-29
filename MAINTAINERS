@@ -25062,6 +25062,7 @@ SGMICRO SGM38122 QUAD CAMERA REGULATOR DRIVER
 M:	David Silva Smith <dave@davidsilvasmith.com>
 S:	Maintained
 F:	Documentation/devicetree/bindings/regulator/sgmicro,sgm38122.yaml
+F:	drivers/regulator/sgm38122-regulator.c
 
 SHARED MEMORY COMMUNICATIONS (SMC) SOCKETS
 M:	D. Wythe <alibuda@linux.alibaba.com>
