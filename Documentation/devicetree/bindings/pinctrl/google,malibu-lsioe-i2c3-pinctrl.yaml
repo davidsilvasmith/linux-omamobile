@@ -53,12 +53,13 @@ patternProperties:
       - if:
           properties:
             function:
-              const: lsioe_i2c
+              enum:
+                - lsioe_i2c
+                - lsioe_i3c
         then:
           required:
             - bias-disable
             - output-enable
-            - output-high
           properties:
             bias-pull-up: false
             output-disable: false
@@ -79,6 +80,10 @@ patternProperties:
           enum:
             - XLSIOE_I23C5_SCL
             - XLSIOE_I23C5_SDA
+            - XLSIOE_I23C6_SCL
+            - XLSIOE_I23C6_SDA
+            - XLSIOE_I23C7_SCL
+            - XLSIOE_I23C7_SDA
             - XLSIOE_I23C8_SCL
             - XLSIOE_I23C8_SDA
             - XLSIOE_I23C9_SCL
@@ -88,6 +93,7 @@ patternProperties:
         enum:
           - lsioe_gpio
           - lsioe_i2c
+          - lsioe_i3c
 
       bias-disable: true
       bias-pull-up:
