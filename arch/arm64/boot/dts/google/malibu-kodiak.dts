@@ -1450,6 +1450,197 @@
 	pinctrl-0 = <&disp0_2_ap_te>;
 };
 
+&odpm {
+	channels {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		channel@0 {
+			reg = <0>;
+			label = "buck_1m";
+		};
+
+		channel@1 {
+			reg = <1>;
+			label = "buck_2m";
+		};
+
+		channel@2 {
+			reg = <2>;
+			label = "buck_3m";
+		};
+
+		channel@3 {
+			reg = <3>;
+			label = "buck_4m";
+		};
+
+		channel@4 {
+			reg = <4>;
+			label = "buck_5m";
+		};
+
+		channel@5 {
+			reg = <5>;
+			label = "buck_6m";
+		};
+
+		channel@6 {
+			reg = <6>;
+			label = "buck_7m";
+		};
+
+		channel@7 {
+			reg = <7>;
+			label = "buck_8m";
+		};
+
+		channel@8 {
+			reg = <8>;
+			label = "buck_9m";
+		};
+
+		channel@9 {
+			reg = <9>;
+			label = "buck_10m";
+		};
+
+		channel@a {
+			reg = <10>;
+			label = "buck_11m";
+		};
+
+		channel@b {
+			reg = <11>;
+			label = "buck_13m";
+		};
+
+		channel@c {
+			reg = <12>;
+			label = "VSYS_CAMERA";
+			google,external-rail;
+			shunt-resistor-micro-ohms = <5000>;
+			google,subsystem-name = "Camera";
+		};
+
+		channel@d {
+			reg = <13>;
+			label = "VSYS_MODEM_G1";
+			google,external-rail;
+			shunt-resistor-micro-ohms = <10000>;
+			google,subsystem-name = "Modem";
+		};
+
+		channel@e {
+			reg = <14>;
+			label = "VSYS_MODEM_G2";
+			google,external-rail;
+			shunt-resistor-micro-ohms = <10000>;
+			google,subsystem-name = "Modem";
+		};
+
+		channel@f {
+			reg = <15>;
+			label = "VSYS_ALL";
+			google,external-rail;
+			shunt-resistor-micro-ohms = <2000>;
+			google,subsystem-name = "Battery";
+		};
+
+		channel@29 {
+			reg = <41>;
+			label = "buck_1s";
+		};
+
+		channel@2a {
+			reg = <42>;
+			label = "buck_2s";
+		};
+
+		channel@2b {
+			reg = <43>;
+			label = "buck_3s";
+		};
+
+		channel@2c {
+			reg = <44>;
+			label = "buck_4s";
+		};
+
+		channel@2d {
+			reg = <45>;
+			label = "buck_5s";
+		};
+
+		channel@2e {
+			reg = <46>;
+			label = "buck_6s";
+		};
+
+		channel@2f {
+			reg = <47>;
+			label = "buck_7s";
+		};
+
+		channel@30 {
+			reg = <48>;
+			label = "buck_8s";
+		};
+
+		channel@31 {
+			reg = <49>;
+			label = "buck_9s";
+		};
+
+		channel@32 {
+			reg = <50>;
+			label = "buck_10s";
+		};
+
+		channel@33 {
+			reg = <51>;
+			label = "buck_11s";
+		};
+
+		channel@34 {
+			reg = <52>;
+			label = "buck_12s";
+		};
+
+		channel@35 {
+			reg = <53>;
+			label = "VSYS_DISPLAY";
+			google,external-rail;
+			shunt-resistor-micro-ohms = <5000>;
+			google,subsystem-name = "Display";
+		};
+
+		channel@36 {
+			reg = <54>;
+			label = "VSYS_TSPKR";
+			google,external-rail;
+			shunt-resistor-micro-ohms = <5000>;
+			google,subsystem-name = "Top_Speaker";
+		};
+
+		channel@37 {
+			reg = <55>;
+			label = "VSYS_RFFE";
+			google,external-rail;
+			shunt-resistor-micro-ohms = <5000>;
+			google,subsystem-name = "Cellular";
+		};
+
+		channel@38 {
+			reg = <56>;
+			label = "VSYS_WLAN_BT_MMWAVE";
+			google,external-rail;
+			shunt-resistor-micro-ohms = <5000>;
+			google,subsystem-name = "WLAN_BT_MMWAVE";
+		};
+	};
+};
+
 &dsi2h0 {
 	panel@0 {
 		compatible = "google,gs-pkkda";

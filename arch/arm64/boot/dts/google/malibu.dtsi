@@ -447,6 +447,15 @@
 			#thermal-sensor-cells = <1>;
 			status = "disabled";
 		};
+
+		odpm: odpm {
+			compatible = "google,malibu-odpm";
+			google,protocol-version = <1>;
+			google,shared-memory-size = <0x400>;
+			google,int-sampling-rate-uhz = <31250000>;
+			google,ext-sampling-rate-uhz = <125000000>;
+			status = "disabled";
+		};
 	};
 
 	lsioe_sgia: interrupt-controller@3a0d2020 {
