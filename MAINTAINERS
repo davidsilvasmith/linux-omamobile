@@ -16294,6 +16294,7 @@ M:	David Smith <dave@davidsilvasmith.com>
 L:	linux-hwmon@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/hwmon/maxim,max77779-vimon.yaml
+F:	drivers/hwmon/max77779-vimon.c
 
 MAXIM MAX77779 FUEL GAUGE AND CHARGER DRIVERS
 M:	W4HO <87742609+W4HO-ham@users.noreply.github.com>
