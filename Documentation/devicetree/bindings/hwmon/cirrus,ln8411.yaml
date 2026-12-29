@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/hwmon/cirrus,ln8411.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Cirrus Logic LN8411 Direct-Charging Charge-Pump Monitor
+
+maintainers:
+  - David Smith <dave@davidsilvasmith.com>
+
+description:
+  The Cirrus Logic (formerly Lion Semiconductor) LN8411 is an I2C-attached
+  switched-capacitor direct-charging charge pump with integrated status,
+  fault, voltage, current, and die-temperature telemetry registers.
+
+properties:
+  compatible:
+    const: cirrus,ln8411
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+
+examples:
+  - |
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        hwmon@6e {
+            compatible = "cirrus,ln8411";
+            reg = <0x6e>;
+        };
+    };
+...
