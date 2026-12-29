@@ -1,0 +1,126 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/hwmon/google,malibu-odpm.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Google Tensor G6 (Malibu) On-Device Power Monitor (ODPM)
+
+maintainers:
+  - David Smith <dave@davidsilvasmith.com>
+
+description: |
+  Read-only Stage-1 hardware monitoring interface for the Google Tensor G6
+  (Malibu) On-Device Power Monitor (ODPM) exposed by the Central Power Manager
+  (CPM) firmware over MBA destination service 0x69. The firmware publishes 32
+  per-rail telemetry slots in shared SRAM covering DA9188 (main) channels 0-15
+  and DA9189 (sub) channels 41-56.
+
+properties:
+  compatible:
+    const: google,malibu-odpm
+
+  google,protocol-version:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Expected ODPM shared-memory protocol version.
+    default: 1
+
+  google,shared-memory-size:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Size in bytes of the CPM-allocated shared telemetry table.
+    minimum: 280
+    maximum: 65536
+    default: 1024
+
+  google,int-sampling-rate-uhz:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Active internal-rail sampling rate in microhertz.
+    minimum: 1
+    default: 31250000
+
+  google,ext-sampling-rate-uhz:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Active external-shunt sampling rate in microhertz.
+    minimum: 1
+    default: 125000000
+
+  channels:
+    type: object
+    description: Optional metadata describing active ODPM telemetry channels.
+    additionalProperties: false
+
+    properties:
+      '#address-cells':
+        const: 1
+
+      '#size-cells':
+        const: 0
+
+    patternProperties:
+      '^channel@([0-9a-f]|2[9a-f]|3[0-8])$':
+        type: object
+        additionalProperties: false
+        description: Single PMIC telemetry channel (0x00-0x0f main, 0x29-0x38 sub).
+
+        properties:
+          reg:
+            maxItems: 1
+            description: Hardware PMIC telemetry channel index.
+
+          label:
+            description: Human-readable rail or schematic label exposed via hwmon.
+
+          google,external-rail:
+            type: boolean
+            description: Marks an external shunt-sense channel (VSEN_C1-VSEN_C8).
+
+          google,ldo-rail:
+            type: boolean
+            description: Selects the LDO power scaling factor instead of buck/shunt.
+
+          shunt-resistor-micro-ohms:
+            minimum: 1500
+            maximum: 96000
+            description: External sense resistor value in microohms (metadata only).
+
+          google,subsystem-name:
+            $ref: /schemas/types.yaml#/definitions/string
+            description: Subsystem grouping name associated with the monitored rail.
+
+        required:
+          - reg
+          - label
+
+    required:
+      - '#address-cells'
+      - '#size-cells'
+
+required:
+  - compatible
+
+additionalProperties: false
+
+examples:
+  - |
+    cpm {
+        odpm {
+            compatible = "google,malibu-odpm";
+            google,protocol-version = <1>;
+            google,shared-memory-size = <0x400>;
+            google,int-sampling-rate-uhz = <31250000>;
+            google,ext-sampling-rate-uhz = <125000000>;
+
+            channels {
+                #address-cells = <1>;
+                #size-cells = <0>;
+
+                channel@c {
+                    reg = <12>;
+                    label = "VSYS_CAMERA";
+                    google,external-rail;
+                    shunt-resistor-micro-ohms = <5000>;
+                    google,subsystem-name = "Camera";
+                };
+            };
+        };
+    };

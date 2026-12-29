@@ -214,6 +214,9 @@ properties:
   ntc-thermal:
     $ref: /schemas/thermal/google,malibu-cpm-thermal.yaml#
 
+  odpm:
+    $ref: /schemas/hwmon/google,malibu-odpm.yaml#
+
 patternProperties:
   '^v?gpio$':
     $ref: /schemas/gpio/google,da9188-gpio.yaml#

@@ -11180,6 +11180,12 @@ F:	drivers/media/i2c/s5kgn1.c
 F:	drivers/media/platform/samsung/gs201-csis/
 F:	drivers/phy/samsung/phy-gs201-mipi-dcphy-rx.c
 
+GOOGLE TENSOR G6 MALIBU ODPM HARDWARE MONITOR
+M:	David Smith <dave@davidsilvasmith.com>
+L:	linux-hwmon@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/hwmon/google,malibu-odpm.yaml
+
 GOOGLE TENSOR SoC SUPPORT
 M:	Peter Griffin <peter.griffin@linaro.org>
 R:	André Draszik <andre.draszik@linaro.org>
