@@ -29,7 +29,7 @@
 /* Slave spi_device related */
 struct dw_spi_chip_data {
 	u32 cr0;
-	u32 rx_sample_dly;	/* RX sample delay */
+	u32 rx_sample_dly_ns;	/* RX sample delay */
 };
 
 #ifdef CONFIG_DEBUG_FS
@@ -347,6 +347,7 @@ void dw_spi_update_config(struct dw_spi *dws, struct spi_device *spi,
 {
 	struct dw_spi_chip_data *chip = spi_get_ctldata(spi);
 	u32 cr0 = chip->cr0;
+	u32 rx_sample_dly;
 	u32 speed_hz;
 	u16 clk_div;
 
@@ -392,9 +393,11 @@ void dw_spi_update_config(struct dw_spi *dws, struct spi_device *spi,
 	}
 
 	/* Update RX sample delay if required */
-	if (dws->cur_rx_sample_dly != chip->rx_sample_dly) {
-		dw_writel(dws, DW_SPI_RX_SAMPLE_DLY, chip->rx_sample_dly);
-		dws->cur_rx_sample_dly = chip->rx_sample_dly;
+	rx_sample_dly = DIV_ROUND_CLOSEST(chip->rx_sample_dly_ns,
+					  NSEC_PER_SEC / dws->max_freq);
+	if (dws->cur_rx_sample_dly != rx_sample_dly) {
+		dw_writel(dws, DW_SPI_RX_SAMPLE_DLY, rx_sample_dly);
+		dws->cur_rx_sample_dly = rx_sample_dly;
 	}
 
 	if (enh_cfg) {
@@ -1098,8 +1101,6 @@ static int dw_spi_setup(struct spi_device *spi)
 	/* Only alloc on first setup */
 	chip = spi_get_ctldata(spi);
 	if (!chip) {
-		u32 rx_sample_dly_ns;
-
 		chip = kzalloc_obj(*chip);
 		if (!chip)
 			return -ENOMEM;
@@ -1107,12 +1108,9 @@ static int dw_spi_setup(struct spi_device *spi)
 		/* Get specific / default rx-sample-delay */
 		if (device_property_read_u32(&spi->dev,
 					     "rx-sample-delay-ns",
-					     &rx_sample_dly_ns) != 0)
+					     &chip->rx_sample_dly_ns) != 0)
 			/* Use default controller value */
-			rx_sample_dly_ns = dws->def_rx_sample_dly_ns;
-		chip->rx_sample_dly = DIV_ROUND_CLOSEST(rx_sample_dly_ns,
-							NSEC_PER_SEC /
-							dws->max_freq);
+			chip->rx_sample_dly_ns = dws->def_rx_sample_dly_ns;
 	}
 
 	/*
