@@ -30,6 +30,7 @@
 #include <linux/iopoll.h>
 #include <linux/jiffies.h>
 #include <linux/ktime.h>
+#include <linux/limits.h>
 #include <linux/list.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -120,6 +121,49 @@ bool t7xx_a900a_auto_fallback_enabled(void)
 bool t7xx_a900a_skip_mdee_hs_enabled(void)
 {
 	return READ_ONCE(a900a_skip_mdee_hs);
+}
+
+bool t7xx_pci_link_accessible(struct t7xx_pci_dev *t7xx_dev)
+{
+	if (!t7xx_dev || !t7xx_dev->pdev)
+		return false;
+
+	if (atomic_read(&t7xx_dev->link_down) ||
+	    pci_channel_offline(t7xx_dev->pdev)) {
+		atomic_inc(&t7xx_dev->link_down_mmio_skips);
+		return false;
+	}
+
+	return true;
+}
+
+void t7xx_pci_mark_link_up(struct t7xx_pci_dev *t7xx_dev)
+{
+	if (t7xx_dev)
+		atomic_set(&t7xx_dev->link_down, 0);
+}
+
+void t7xx_pci_mark_link_down(struct t7xx_pci_dev *t7xx_dev)
+{
+	if (t7xx_dev && atomic_cmpxchg(&t7xx_dev->link_down, 0, 1) == 0 &&
+	    t7xx_dev->pdev)
+		dev_warn_ratelimited(&t7xx_dev->pdev->dev,
+				     "PCIe link down detected; guarding MMIO accesses\n");
+}
+
+bool t7xx_pci_check_mmio_u32(struct t7xx_pci_dev *t7xx_dev, u32 val)
+{
+	if (likely(val != U32_MAX))
+		return true;
+
+	if (t7xx_dev && t7xx_dev->pdev &&
+	    !pci_device_is_present(t7xx_dev->pdev)) {
+		t7xx_pci_mark_link_down(t7xx_dev);
+		atomic_inc(&t7xx_dev->link_down_mmio_skips);
+		return false;
+	}
+
+	return true;
 }
 
 void t7xx_a900a_clear_ex_summary(struct t7xx_pci_dev *t7xx_dev)
@@ -525,7 +569,7 @@ static void t7xx_a900a_format_mipc_ex(struct t7xx_pci_dev *t7xx_dev,
 			     CLDMA_MDRFS_63K_BUFF_SZ;
 
 	scnprintf(buf, sz,
-		  "mipc(en=%d open=%d txs=%u rxs=0x%x ok=%d drop=%d) skip_mdee_hs=%d hs34=%d hs4(req=%d done=%d) upcfg=%d q4_63k=%d rfs_eagain=%d ex_rec=%d ex_q7=%d ex_type=0x%02x ex_core=%u ex_line=%u ex_task=%s ex_file=%s hif_q4=%u/%u hif_q7=%u/%u rfs_ap_eagain=%d",
+		  "mipc(en=%d open=%d txs=%u rxs=0x%x ok=%d drop=%d) skip_mdee_hs=%d hs34=%d hs4(req=%d done=%d) upcfg=%d q4_63k=%d rfs_eagain=%d ex_rec=%d ex_q7=%d ex_type=0x%02x ex_core=%u ex_line=%u ex_task=%s ex_file=%s hif_q4=%u/%u hif_q7=%u/%u rfs_ap_eagain=%d atr_retry=%d atr_fail=%d link_skips=%d",
 		  mdg.chan_enable, mdg.usage_cnt, mdg.tx_seq, mdg.rx_seq,
 		  atomic_read(&t7xx_dev->mipc_rx_ok),
 		  atomic_read(&t7xx_dev->mipc_rx_drop),
@@ -543,13 +587,16 @@ static void t7xx_a900a_format_mipc_ex(struct t7xx_pci_dev *t7xx_dev,
 		  READ_ONCE(t7xx_dev->hif_q4_ul_mtu),
 		  READ_ONCE(t7xx_dev->hif_q7_dl_mtu),
 		  READ_ONCE(t7xx_dev->hif_q7_ul_mtu),
-		  atomic_read(&t7xx_dev->rfs_rx_eagain[1]));
+		  atomic_read(&t7xx_dev->rfs_rx_eagain[1]),
+		  atomic_read(&t7xx_dev->atr_write_retries),
+		  atomic_read(&t7xx_dev->atr_write_failures),
+		  atomic_read(&t7xx_dev->link_down_mmio_skips));
 }
 
 void t7xx_a900a_log_hs_snapshot(struct t7xx_pci_dev *t7xx_dev, const char *tag)
 {
 	u32 raw_sts = 0, raw_mask = 0, sw_sts = 0, sw_mask = 0, dev_sts = 0;
-	char c0[512], c1[512], mx[320];
+	char c0[512], c1[512], mx[512];
 	bool suspended;
 	u64 ts_ns;
 
@@ -610,7 +657,7 @@ static ssize_t a900a_hs_diag_show(struct device *dev,
 	struct pci_dev *pdev = to_pci_dev(dev);
 	struct t7xx_pci_dev *t7xx_dev = pci_get_drvdata(pdev);
 	u32 raw_sts = 0, raw_mask = 0, sw_sts = 0, sw_mask = 0, dev_sts = 0;
-	char c0[512], c1[512], mx[320];
+	char c0[512], c1[512], mx[512];
 	bool suspended;
 	u64 ts_ns;
 	int len = 0;
@@ -736,9 +783,15 @@ static u32 t7xx_pcie_resource_sts_msk(const struct t7xx_pci_dev *t7xx_dev)
 
 static void t7xx_pcie_aspm_l1_ctrl(struct t7xx_pci_dev *t7xx_dev, bool enable)
 {
+	if (!t7xx_pci_link_accessible(t7xx_dev))
+		return;
+
 	if (t7xx_mhccif_is_a900a(t7xx_dev)) {
 		void __iomem *ctrl_reg = IREG_BASE(t7xx_dev) + T7XX_PCIE_MISC_CTRL;
 		u32 value = ioread32(ctrl_reg);
+
+		if (!t7xx_pci_check_mmio_u32(t7xx_dev, value))
+			return;
 
 		if (enable)
 			value &= ~T7XX_PCIE_MISC_M9XX_MAC_ACTIVE_DIS;
@@ -756,6 +809,9 @@ static void t7xx_dev_set_sleep_capability(struct t7xx_pci_dev *t7xx_dev, bool en
 	void __iomem *ctrl_reg = IREG_BASE(t7xx_dev) + T7XX_PCIE_MISC_CTRL;
 	u32 value;
 
+	if (!t7xx_pci_link_accessible(t7xx_dev))
+		return;
+
 	if (t7xx_mhccif_is_a900a(t7xx_dev)) {
 		u32 mac_val = enable ? M9XX_MAC_CTRL_UNLOCK : M9XX_MAC_CTRL_LOCK;
 
@@ -766,6 +822,8 @@ static void t7xx_dev_set_sleep_capability(struct t7xx_pci_dev *t7xx_dev, bool en
 	}
 
 	value = ioread32(ctrl_reg);
+	if (!t7xx_pci_check_mmio_u32(t7xx_dev, value))
+		return;
 
 	if (enable)
 		value &= ~T7XX_PCIE_MISC_MAC_SLEEP_DIS;
@@ -778,12 +836,19 @@ static void t7xx_dev_set_sleep_capability(struct t7xx_pci_dev *t7xx_dev, bool en
 static int t7xx_wait_pm_config(struct t7xx_pci_dev *t7xx_dev)
 {
 	u32 msk = t7xx_pcie_resource_sts_msk(t7xx_dev);
-	int ret, val;
+	u32 val = 0;
+	int ret;
+
+	if (!t7xx_pci_link_accessible(t7xx_dev))
+		return -ENODEV;
 
 	ret = read_poll_timeout(ioread32, val,
-				(val & msk) == msk,
+				(val & msk) == msk ||
+				!t7xx_pci_check_mmio_u32(t7xx_dev, val),
 				PM_RESOURCE_POLL_STEP_US, PM_RESOURCE_POLL_TIMEOUT_US, true,
 				IREG_BASE(t7xx_dev) + T7XX_PCIE_RESOURCE_STATUS);
+	if (!t7xx_pci_link_accessible(t7xx_dev))
+		return -ENODEV;
 	if (ret == -ETIMEDOUT)
 		dev_err(&t7xx_dev->pdev->dev,
 			"PM configuration timed out (res_sts=0x%08x msk=0x%08x)\n",
@@ -963,11 +1028,15 @@ void t7xx_pci_disable_sleep(struct t7xx_pci_dev *t7xx_dev)
 		if (t7xx_mhccif_is_a900a(t7xx_dev))
 			cancel_delayed_work(&t7xx_dev->ds_unlock_work);
 
+		if (!t7xx_pci_link_accessible(t7xx_dev))
+			goto unlock_and_complete;
+
 		reinit_completion(&t7xx_dev->sleep_lock_acquire);
 		t7xx_dev_set_sleep_capability(t7xx_dev, false);
 
 		status = ioread32(IREG_BASE(t7xx_dev) + T7XX_PCIE_RESOURCE_STATUS);
-		if (t7xx_mhccif_is_a900a(t7xx_dev) ? ((status & msk) == msk) : (status & msk))
+		if (!t7xx_pci_check_mmio_u32(t7xx_dev, status) ||
+		    (t7xx_mhccif_is_a900a(t7xx_dev) ? ((status & msk) == msk) : (status & msk)))
 			goto unlock_and_complete;
 
 		t7xx_mhccif_h2d_swint_trigger(t7xx_dev, H2D_CH_DS_LOCK);
@@ -1132,6 +1201,7 @@ static int t7xx_pcie_reinit(struct t7xx_pci_dev *t7xx_dev, bool is_d3)
 	if (ret)
 		return ret;
 
+	t7xx_pci_mark_link_up(t7xx_dev);
 	t7xx_pcie_mac_atr_init(t7xx_dev);
 	t7xx_pcie_interrupt_reinit(t7xx_dev);
 
@@ -1424,10 +1494,16 @@ static irqreturn_t t7xx_vec_isr_handler(int irq, void *data)
 	struct t7xx_pci_dev *t7xx_dev = vec->t7xx_dev;
 	u8 idx = vec->idx;
 
+	if (!t7xx_pci_link_accessible(t7xx_dev))
+		return IRQ_HANDLED;
+
 	atomic_inc(&t7xx_dev->irq_counts[idx]);
 	if (!t7xx_dev->intr_handler[idx]) {
 		u32 istat = ioread32(IREG_BASE(t7xx_dev) +
 				     MSIX_ISTAT_HST_GRP0_0);
+
+		if (!t7xx_pci_check_mmio_u32(t7xx_dev, istat))
+			return IRQ_HANDLED;
 
 		atomic_inc(&t7xx_dev->spurious_shared_irqs);
 		if (t7xx_dev->chip && t7xx_dev->chip->is_a900a) {
@@ -1468,7 +1544,12 @@ static irqreturn_t t7xx_shared_isr_handler(int irq, void *data)
 	u32 istat;
 	int i;
 
+	if (!t7xx_pci_link_accessible(t7xx_dev))
+		return IRQ_NONE;
+
 	istat = ioread32(IREG_BASE(t7xx_dev) + MSIX_ISTAT_HST_GRP0_0);
+	if (!t7xx_pci_check_mmio_u32(t7xx_dev, istat))
+		return IRQ_NONE;
 	for (i = 0; i < EXT_INT_NUM; i++) {
 		irqreturn_t ret;
 
@@ -1834,6 +1915,8 @@ static pci_ers_result_t t7xx_pci_error_detected(struct pci_dev *pdev,
 
 	if (t7xx_dev) {
 		atomic_inc(&t7xx_dev->aer_errors);
+		if (state != pci_channel_io_normal)
+			t7xx_pci_mark_link_down(t7xx_dev);
 		if (t7xx_dev->md)
 			t7xx_pci_pm_exp_detected(t7xx_dev);
 	}
@@ -1861,8 +1944,10 @@ static pci_ers_result_t t7xx_pci_slot_reset(struct pci_dev *pdev)
 	}
 
 	pci_set_master(pdev);
-	if (t7xx_dev)
+	if (t7xx_dev) {
+		t7xx_pci_mark_link_up(t7xx_dev);
 		t7xx_pcie_mac_atr_init(t7xx_dev);
+	}
 
 	return PCI_ERS_RESULT_RECOVERED;
 }
@@ -1898,6 +1983,10 @@ static int t7xx_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 			 (const struct t7xx_chip_cfg *)id->driver_data :
 			 &t7xx_chip_t700;
 	atomic_set(&t7xx_dev->aer_errors, 0);
+	atomic_set(&t7xx_dev->link_down, 0);
+	atomic_set(&t7xx_dev->atr_write_retries, 0);
+	atomic_set(&t7xx_dev->atr_write_failures, 0);
+	atomic_set(&t7xx_dev->link_down_mmio_skips, 0);
 
 	ret = pcim_enable_device(pdev);
 	if (ret)

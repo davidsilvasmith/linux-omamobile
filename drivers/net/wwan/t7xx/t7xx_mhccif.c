@@ -76,6 +76,9 @@ static void t7xx_mhccif_clear_interrupts(struct t7xx_pci_dev *t7xx_dev, u32 mask
 	u32 hw_mask = t7xx_is_a900a(t7xx_dev) ?
 		      t7xx_a900a_ep2rc_sw_to_hw(mask) : mask;
 
+	if (!t7xx_pci_link_accessible(t7xx_dev))
+		return;
+
 	/* Clear level 2 interrupt */
 	iowrite32(hw_mask, mhccif_pbase + REG_EP2RC_SW_INT_ACK);
 	/* Ensure write is complete */
@@ -116,7 +119,13 @@ static void t7xx_a900a_mac_active_ctrl(struct t7xx_pci_dev *t7xx_dev, bool disab
 	void __iomem *ctrl_reg = IREG_BASE(t7xx_dev) + T7XX_PCIE_MISC_CTRL;
 	u32 val;
 
+	if (!t7xx_pci_link_accessible(t7xx_dev))
+		return;
+
 	val = ioread32(ctrl_reg);
+	if (!t7xx_pci_check_mmio_u32(t7xx_dev, val))
+		return;
+
 	if (disable)
 		val |= T7XX_PCIE_MISC_M9XX_MAC_ACTIVE_DIS;
 	else
@@ -132,13 +141,20 @@ static irqreturn_t t7xx_mhccif_isr_thread(int irq, void *data)
 	u32 int_status, val, sr_ack;
 	u64 ts_ns;
 
+	if (!t7xx_pci_link_accessible(t7xx_dev))
+		return IRQ_HANDLED;
+
 	if (t7xx_is_a900a(t7xx_dev))
 		t7xx_a900a_mac_active_ctrl(t7xx_dev, true);
+	if (!t7xx_pci_link_accessible(t7xx_dev))
+		return IRQ_HANDLED;
 	val = T7XX_L1_1_BIT(1) | T7XX_L1_2_BIT(1);
 	iowrite32(val, IREG_BASE(t7xx_dev) + DISABLE_ASPM_LOWPWR);
 
 	ts_ns = ktime_get_ns();
 	raw_sts = t7xx_mhccif_read_raw_int_sts(t7xx_dev);
+	if (!t7xx_pci_link_accessible(t7xx_dev))
+		return IRQ_HANDLED;
 	raw_mask = t7xx_mhccif_raw_mask_get(t7xx_dev);
 	int_status = t7xx_is_a900a(t7xx_dev) ?
 		     t7xx_a900a_ep2rc_hw_to_sw(raw_sts) : raw_sts;
@@ -188,16 +204,21 @@ static irqreturn_t t7xx_mhccif_isr_thread(int irq, void *data)
 	if (int_status & sr_ack)
 		complete(&t7xx_dev->pm_sr_ack);
 
+	if (!t7xx_pci_link_accessible(t7xx_dev))
+		return IRQ_HANDLED;
+
 	if (t7xx_is_a900a(t7xx_dev))
 		t7xx_a900a_mac_active_ctrl(t7xx_dev, false);
-	iowrite32(T7XX_L1_BIT(1), IREG_BASE(t7xx_dev) + ENABLE_ASPM_LOWPWR);
+	if (t7xx_pci_link_accessible(t7xx_dev))
+		iowrite32(T7XX_L1_BIT(1), IREG_BASE(t7xx_dev) + ENABLE_ASPM_LOWPWR);
 
 	int_status = t7xx_mhccif_read_sw_int_sts(t7xx_dev);
-	if (!int_status) {
+	if (!int_status && t7xx_pci_link_accessible(t7xx_dev)) {
 		if (t7xx_is_a900a(t7xx_dev))
 			t7xx_a900a_mac_active_ctrl(t7xx_dev, false);
 		val = T7XX_L1_1_BIT(1) | T7XX_L1_2_BIT(1);
-		iowrite32(val, IREG_BASE(t7xx_dev) + ENABLE_ASPM_LOWPWR);
+		if (t7xx_pci_link_accessible(t7xx_dev))
+			iowrite32(val, IREG_BASE(t7xx_dev) + ENABLE_ASPM_LOWPWR);
 	}
 
 	t7xx_pcie_mac_set_int(t7xx_dev, MHCCIF_INT);
@@ -206,7 +227,16 @@ static irqreturn_t t7xx_mhccif_isr_thread(int irq, void *data)
 
 u32 t7xx_mhccif_read_raw_int_sts(struct t7xx_pci_dev *t7xx_dev)
 {
-	return ioread32(t7xx_dev->base_addr.mhccif_rc_base + REG_EP2RC_SW_INT_STS);
+	u32 val;
+
+	if (!t7xx_pci_link_accessible(t7xx_dev))
+		return 0;
+
+	val = ioread32(t7xx_dev->base_addr.mhccif_rc_base + REG_EP2RC_SW_INT_STS);
+	if (!t7xx_pci_check_mmio_u32(t7xx_dev, val))
+		return 0;
+
+	return val;
 }
 
 u32 t7xx_mhccif_read_sw_int_sts(struct t7xx_pci_dev *t7xx_dev)
@@ -221,6 +251,9 @@ void t7xx_mhccif_ack_sw_int(struct t7xx_pci_dev *t7xx_dev, u32 mask)
 	u32 hw_mask = t7xx_is_a900a(t7xx_dev) ?
 		      t7xx_a900a_ep2rc_sw_to_hw(mask) : mask;
 
+	if (!t7xx_pci_link_accessible(t7xx_dev))
+		return;
+
 	iowrite32(hw_mask, t7xx_dev->base_addr.mhccif_rc_base + REG_EP2RC_SW_INT_ACK);
 }
 
@@ -228,6 +261,9 @@ void t7xx_mhccif_mask_set(struct t7xx_pci_dev *t7xx_dev, u32 val)
 {
 	u32 hw_val = t7xx_is_a900a(t7xx_dev) ?
 		     t7xx_a900a_ep2rc_sw_to_hw(val) : val;
+
+	if (!t7xx_pci_link_accessible(t7xx_dev))
+		return;
 
 	iowrite32(hw_val, t7xx_dev->base_addr.mhccif_rc_base + REG_EP2RC_SW_INT_EAP_MASK_SET);
 }
@@ -237,12 +273,24 @@ void t7xx_mhccif_mask_clr(struct t7xx_pci_dev *t7xx_dev, u32 val)
 	u32 hw_val = t7xx_is_a900a(t7xx_dev) ?
 		     t7xx_a900a_ep2rc_sw_to_hw(val) : val;
 
+	if (!t7xx_pci_link_accessible(t7xx_dev))
+		return;
+
 	iowrite32(hw_val, t7xx_dev->base_addr.mhccif_rc_base + REG_EP2RC_SW_INT_EAP_MASK_CLR);
 }
 
 u32 t7xx_mhccif_raw_mask_get(struct t7xx_pci_dev *t7xx_dev)
 {
-	return ioread32(t7xx_dev->base_addr.mhccif_rc_base + REG_EP2RC_SW_INT_EAP_MASK);
+	u32 val;
+
+	if (!t7xx_pci_link_accessible(t7xx_dev))
+		return 0;
+
+	val = ioread32(t7xx_dev->base_addr.mhccif_rc_base + REG_EP2RC_SW_INT_EAP_MASK);
+	if (!t7xx_pci_check_mmio_u32(t7xx_dev, val))
+		return 0;
+
+	return val;
 }
 
 u32 t7xx_mhccif_mask_get(struct t7xx_pci_dev *t7xx_dev)
@@ -275,6 +323,9 @@ void t7xx_mhccif_h2d_swint_trigger(struct t7xx_pci_dev *t7xx_dev, u32 channel)
 {
 	void __iomem *mhccif_pbase = t7xx_dev->base_addr.mhccif_rc_base;
 	u32 hw_bit;
+
+	if (!t7xx_pci_link_accessible(t7xx_dev))
+		return;
 
 	if (t7xx_is_a900a(t7xx_dev)) {
 		hw_bit = t7xx_a900a_rc2ep_sw_to_hw(t7xx_a900a_h2d_sw_bit(channel));

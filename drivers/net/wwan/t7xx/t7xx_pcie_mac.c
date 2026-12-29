@@ -16,8 +16,10 @@
 
 #include <linux/bits.h>
 #include <linux/bitops.h>
+#include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/io-64-nonatomic-lo-hi.h>
+#include <linux/limits.h>
 #include <linux/pci.h>
 #include <linux/string.h>
 #include <linux/types.h>
@@ -38,6 +40,8 @@
 #define T7XX_PCIE_DEV_DMA_SRC_ADDR	0
 #define T7XX_PCIE_DEV_DMA_TRANSPARENT	1
 #define T7XX_PCIE_DEV_DMA_SIZE		0
+#define T7XX_ATR_WRITE_RETRIES		3
+#define T7XX_ATR_WRITE_RETRY_US		10
 
 enum t7xx_atr_src_port {
 	ATR_SRC_PCI_WIN0,
@@ -67,15 +71,84 @@ struct t7xx_atr_config {
 	u32			transparent;
 };
 
-static void t7xx_pcie_mac_atr_tables_dis(void __iomem *pbase, enum t7xx_atr_src_port port)
+static int t7xx_pcie_mac_atr_write32_retry(struct t7xx_pci_dev *t7xx_dev,
+					   void __iomem *reg, u32 val)
 {
+	unsigned int attempt;
+	u32 readback = 0;
+
+	if (!t7xx_pci_link_accessible(t7xx_dev))
+		return -ENODEV;
+
+	for (attempt = 0; attempt <= T7XX_ATR_WRITE_RETRIES; attempt++) {
+		iowrite32(val, reg);
+		readback = ioread32(reg);
+		if (readback == val)
+			return 0;
+
+		if (!t7xx_pci_check_mmio_u32(t7xx_dev, readback))
+			return -ENODEV;
+
+		if (attempt < T7XX_ATR_WRITE_RETRIES) {
+			atomic_inc(&t7xx_dev->atr_write_retries);
+			udelay(T7XX_ATR_WRITE_RETRY_US);
+		}
+	}
+
+	atomic_inc(&t7xx_dev->atr_write_failures);
+	dev_warn_ratelimited(&t7xx_dev->pdev->dev,
+			     "ATR 32-bit write verify failed (wrote=0x%08x read=0x%08x)\n",
+			     val, readback);
+	return -EIO;
+}
+
+static int t7xx_pcie_mac_atr_write64_retry(struct t7xx_pci_dev *t7xx_dev,
+					   void __iomem *reg, u64 val)
+{
+	unsigned int attempt;
+	u64 readback = 0;
+
+	if (!t7xx_pci_link_accessible(t7xx_dev))
+		return -ENODEV;
+
+	for (attempt = 0; attempt <= T7XX_ATR_WRITE_RETRIES; attempt++) {
+		iowrite64_lo_hi(val, reg);
+		readback = ioread64_lo_hi(reg);
+		if (readback == val)
+			return 0;
+
+		if (readback == U64_MAX &&
+		    !t7xx_pci_check_mmio_u32(t7xx_dev, U32_MAX))
+			return -ENODEV;
+
+		if (attempt < T7XX_ATR_WRITE_RETRIES) {
+			atomic_inc(&t7xx_dev->atr_write_retries);
+			udelay(T7XX_ATR_WRITE_RETRY_US);
+		}
+	}
+
+	atomic_inc(&t7xx_dev->atr_write_failures);
+	dev_warn_ratelimited(&t7xx_dev->pdev->dev,
+			     "ATR 64-bit write verify failed (wrote=0x%016llx read=0x%016llx)\n",
+			     val, readback);
+	return -EIO;
+}
+
+static void t7xx_pcie_mac_atr_tables_dis(struct t7xx_pci_dev *t7xx_dev,
+					 enum t7xx_atr_src_port port)
+{
+	void __iomem *pbase = IREG_BASE(t7xx_dev);
 	void __iomem *reg;
 	int i, offset;
+
+	if (!t7xx_pci_link_accessible(t7xx_dev))
+		return;
 
 	for (i = 0; i < ATR_TABLE_NUM_PER_ATR; i++) {
 		offset = ATR_PORT_OFFSET * port + ATR_TABLE_OFFSET * i;
 		reg = pbase + ATR_PCIE_WIN0_T0_ATR_PARAM_SRC_ADDR + offset;
-		iowrite64_lo_hi(0, reg);
+		if (t7xx_pcie_mac_atr_write64_retry(t7xx_dev, reg, 0) == -ENODEV)
+			return;
 	}
 }
 
@@ -112,17 +185,18 @@ static int t7xx_pcie_mac_atr_cfg(struct t7xx_pci_dev *t7xx_dev, struct t7xx_atr_
 
 	reg = pbase + ATR_PCIE_WIN0_T0_TRSL_ADDR + offset;
 	value = cfg->trsl_addr & ATR_PCIE_WIN0_ADDR_ALGMT;
-	iowrite64_lo_hi(value, reg);
+	if (t7xx_pcie_mac_atr_write64_retry(t7xx_dev, reg, value) == -ENODEV)
+		return -ENODEV;
 
 	reg = pbase + ATR_PCIE_WIN0_T0_TRSL_PARAM + offset;
-	iowrite32(cfg->trsl_id, reg);
+	if (t7xx_pcie_mac_atr_write32_retry(t7xx_dev, reg, cfg->trsl_id) == -ENODEV)
+		return -ENODEV;
 
 	reg = pbase + ATR_PCIE_WIN0_T0_ATR_PARAM_SRC_ADDR + offset;
 	value = (cfg->src_addr & ATR_PCIE_WIN0_ADDR_ALGMT) | (atr_size << 1) | BIT(0);
-	iowrite64_lo_hi(value, reg);
+	if (t7xx_pcie_mac_atr_write64_retry(t7xx_dev, reg, value) == -ENODEV)
+		return -ENODEV;
 
-	/* Ensure ATR is set */
-	ioread64_lo_hi(reg);
 	return 0;
 }
 
@@ -133,11 +207,14 @@ static void t7xx_pcie_mac_a900a_bar4_atr(struct t7xx_pci_dev *t7xx_dev)
 	pci_bus_addr_t bar4_bus;
 	u32 dev_sts;
 
-	if (pci_resource_len(pdev, 4) < M9XX_BAR4_MIN_SIZE)
+	if (pci_resource_len(pdev, 4) < M9XX_BAR4_MIN_SIZE ||
+	    !t7xx_pci_link_accessible(t7xx_dev))
 		return;
 
 	bar4_bus = pci_bus_address(pdev, 4);
 	dev_sts = ioread32(IREG_BASE(t7xx_dev) + T7XX_PCIE_MISC_DEV_STATUS);
+	if (!t7xx_pci_check_mmio_u32(t7xx_dev, dev_sts))
+		return;
 
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.port = ATR_SRC_PCI_WIN1;
@@ -186,9 +263,12 @@ void t7xx_pcie_mac_atr_init(struct t7xx_pci_dev *t7xx_dev)
 	struct t7xx_atr_config cfg;
 	u32 i;
 
+	if (!t7xx_pci_link_accessible(t7xx_dev))
+		return;
+
 	/* Disable for all ports */
 	for (i = ATR_SRC_PCI_WIN0; i <= ATR_SRC_AXIS_3; i++)
-		t7xx_pcie_mac_atr_tables_dis(IREG_BASE(t7xx_dev), i);
+		t7xx_pcie_mac_atr_tables_dis(t7xx_dev, i);
 
 	memset(&cfg, 0, sizeof(cfg));
 	/*
@@ -203,7 +283,7 @@ void t7xx_pcie_mac_atr_init(struct t7xx_pci_dev *t7xx_dev)
 	cfg.table = t7xx_dev->chip ? t7xx_dev->chip->reg_atr_table :
 				     T7XX_PCIE_REG_TABLE_NUM;
 	cfg.trsl_id = T7XX_PCIE_REG_TRSL_PORT;
-	t7xx_pcie_mac_atr_tables_dis(IREG_BASE(t7xx_dev), cfg.port);
+	t7xx_pcie_mac_atr_tables_dis(t7xx_dev, cfg.port);
 	t7xx_pcie_mac_atr_cfg(t7xx_dev, &cfg);
 
 	t7xx_dev->base_addr.pcie_dev_reg_trsl_addr = T7XX_PCIE_REG_TRSL_ADDR_CHIP;
@@ -221,7 +301,7 @@ void t7xx_pcie_mac_atr_init(struct t7xx_pci_dev *t7xx_dev)
 		cfg.table = T7XX_PCIE_DEV_DMA_TABLE_NUM;
 		cfg.trsl_id = ATR_DST_PCI_TRX;
 		cfg.transparent = T7XX_PCIE_DEV_DMA_TRANSPARENT;
-		t7xx_pcie_mac_atr_tables_dis(IREG_BASE(t7xx_dev), cfg.port);
+		t7xx_pcie_mac_atr_tables_dis(t7xx_dev, cfg.port);
 		t7xx_pcie_mac_atr_cfg(t7xx_dev, &cfg);
 	}
 }
@@ -239,7 +319,12 @@ static void t7xx_pcie_mac_enable_disable_int(struct t7xx_pci_dev *t7xx_dev, bool
 				   ISTAT_HST_CTRL;
 	u32 value;
 
+	if (!t7xx_pci_link_accessible(t7xx_dev))
+		return;
+
 	value = ioread32(IREG_BASE(t7xx_dev) + reg);
+	if (!t7xx_pci_check_mmio_u32(t7xx_dev, value))
+		return;
 
 	if (enable)
 		value &= ~ISTAT_HST_CTRL_DIS;
@@ -272,6 +357,9 @@ static void t7xx_pcie_mac_clear_set_raw_int(struct t7xx_pci_dev *t7xx_dev,
 {
 	void __iomem *reg;
 
+	if (!t7xx_pci_link_accessible(t7xx_dev))
+		return;
+
 	if (clear)
 		reg = IREG_BASE(t7xx_dev) + IMASK_HOST_MSIX_CLR_GRP0_0;
 	else
@@ -292,6 +380,9 @@ void t7xx_pcie_mac_set_raw_int(struct t7xx_pci_dev *t7xx_dev, u32 mask)
 
 void t7xx_pcie_mac_clear_raw_int_status(struct t7xx_pci_dev *t7xx_dev, u32 mask)
 {
+	if (!t7xx_pci_link_accessible(t7xx_dev))
+		return;
+
 	iowrite32(mask, IREG_BASE(t7xx_dev) + MSIX_ISTAT_HST_GRP0_0);
 }
 
@@ -327,6 +418,9 @@ void t7xx_pcie_mac_clear_int_status(struct t7xx_pci_dev *t7xx_dev, enum t7xx_int
 void t7xx_pcie_set_mac_msix_cfg(struct t7xx_pci_dev *t7xx_dev, unsigned int irq_count)
 {
 	u32 val = ffs(irq_count) * 2 - 1;
+
+	if (!t7xx_pci_link_accessible(t7xx_dev))
+		return;
 
 	iowrite32(val, IREG_BASE(t7xx_dev) + T7XX_PCIE_CFG_MSIX);
 }

@@ -597,7 +597,8 @@ static bool t7xx_cldma_dev_mmio_ready(struct cldma_ctrl *md_ctrl)
 {
 	struct pci_dev *pdev = md_ctrl->t7xx_dev ? md_ctrl->t7xx_dev->pdev : NULL;
 
-	if (!pdev || !pci_device_is_present(pdev))
+	if (!pdev || !t7xx_pci_link_accessible(md_ctrl->t7xx_dev) ||
+	    !pci_device_is_present(pdev))
 		return false;
 
 	return !pm_runtime_status_suspended(&pdev->dev) &&
@@ -634,7 +635,11 @@ static void t7xx_cldma_irq_work_dispatch(struct cldma_ctrl *md_ctrl, bool ignore
 
 	/* L2 raw interrupt status */
 	l2_tx_int = ioread32(hw_info->ap_pdn_base + REG_CLDMA_L2TISAR0);
+	if (!t7xx_pci_check_mmio_u32(md_ctrl->t7xx_dev, l2_tx_int))
+		return;
 	l2_rx_int = ioread32(hw_info->ap_pdn_base + REG_CLDMA_L2RISAR0);
+	if (!t7xx_pci_check_mmio_u32(md_ctrl->t7xx_dev, l2_rx_int))
+		return;
 	if (!ignore_mask) {
 		l2_tx_int_msk = ioread32(hw_info->ap_pdn_base + REG_CLDMA_L2TIMR0);
 		l2_rx_int_msk = ioread32(hw_info->ap_ao_base +
@@ -985,7 +990,7 @@ void t7xx_cldma_start(struct cldma_ctrl *md_ctrl)
 	spin_unlock_irqrestore(&md_ctrl->irq_work_lock, flags);
 
 	spin_lock_irqsave(&md_ctrl->cldma_lock, flags);
-	if (md_ctrl->is_late_init) {
+	if (md_ctrl->is_late_init && t7xx_cldma_hw_accessible(md_ctrl)) {
 		struct t7xx_cldma_hw *hw_info = &md_ctrl->hw_info;
 		int i;
 
@@ -1092,15 +1097,20 @@ void t7xx_cldma_stop_all_qs(struct cldma_ctrl *md_ctrl, enum mtk_txrx tx_rx)
 {
 	struct t7xx_cldma_hw *hw_info = &md_ctrl->hw_info;
 	unsigned long flags;
+	bool hw_acc;
 
 	spin_lock_irqsave(&md_ctrl->cldma_lock, flags);
-	t7xx_cldma_hw_irq_dis_eq(hw_info, CLDMA_ALL_Q, tx_rx);
-	t7xx_cldma_hw_irq_dis_txrx(hw_info, CLDMA_ALL_Q, tx_rx);
+	hw_acc = t7xx_cldma_hw_accessible(md_ctrl);
+	if (hw_acc) {
+		t7xx_cldma_hw_irq_dis_eq(hw_info, CLDMA_ALL_Q, tx_rx);
+		t7xx_cldma_hw_irq_dis_txrx(hw_info, CLDMA_ALL_Q, tx_rx);
+	}
 	if (tx_rx == MTK_RX)
 		md_ctrl->rxq_active &= ~TXRX_STATUS_BITMASK;
 	else
 		md_ctrl->txq_active &= ~TXRX_STATUS_BITMASK;
-	t7xx_cldma_hw_stop_all_qs(hw_info, tx_rx);
+	if (hw_acc)
+		t7xx_cldma_hw_stop_all_qs(hw_info, tx_rx);
 	spin_unlock_irqrestore(&md_ctrl->cldma_lock, flags);
 }
 

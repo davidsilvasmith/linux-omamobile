@@ -134,6 +134,10 @@ struct t7xx_pci_dev {
 	struct completion	init_done;
 	atomic_t		rpm_probe_ref;
 	atomic_t		aer_errors;
+	atomic_t		link_down;
+	atomic_t		atr_write_retries;
+	atomic_t		atr_write_failures;
+	atomic_t		link_down_mmio_skips;
 
 	/* Low Power Items */
 	struct list_head	md_pm_entities;
@@ -197,5 +201,9 @@ bool t7xx_a900a_hs34_enabled(void);
 bool t7xx_a900a_q4_63k_enabled(void);
 void t7xx_a900a_clear_ex_summary(struct t7xx_pci_dev *t7xx_dev);
 void t7xx_a900a_log_hs_snapshot(struct t7xx_pci_dev *t7xx_dev, const char *tag);
+bool t7xx_pci_link_accessible(struct t7xx_pci_dev *t7xx_dev);
+bool t7xx_pci_check_mmio_u32(struct t7xx_pci_dev *t7xx_dev, u32 val);
+void t7xx_pci_mark_link_up(struct t7xx_pci_dev *t7xx_dev);
+void t7xx_pci_mark_link_down(struct t7xx_pci_dev *t7xx_dev);
 
 #endif /* __T7XX_PCI_H__ */
