@@ -262,6 +262,9 @@ static int incall_capture_enable_ctl_get(struct snd_kcontrol *kcontrol,
 	int stream = mc->shift_l;
 	int err = 0;
 
+	if (stream < 0 || stream >= MAX_NUM_OF_INCALL_CAPTURE_STREAM)
+		return -EINVAL;
+
 	if (mutex_lock_interruptible(&chip->audio_mutex))
 		return -EINTR;
 
@@ -279,12 +282,18 @@ static int incall_capture_enable_ctl_set(struct snd_kcontrol *kcontrol,
 	struct aoc_chip *chip = snd_kcontrol_chip(kcontrol);
 	struct soc_enum *mc = (struct soc_enum *)kcontrol->private_value;
 	int stream = mc->shift_l;
+	long val = ucontrol->value.integer.value[0];
 	int err = 0;
+
+	if (stream < 0 || stream >= MAX_NUM_OF_INCALL_CAPTURE_STREAM)
+		return -EINVAL;
+	if (val < 0 || val >= mc->items)
+		return -EINVAL;
 
 	if (mutex_lock_interruptible(&chip->audio_mutex))
 		return -EINTR;
 
-	err = aoc_incall_capture_enable_set(chip, stream, ucontrol->value.integer.value[0]);
+	err = aoc_incall_capture_enable_set(chip, stream, val);
 	if (err < 0)
 		pr_err("ERR:%d set voice call capture stream %d fail\n", err, stream);
 
@@ -2530,7 +2539,9 @@ static const char *audio_dsp_state_switch_texts[] = { "Ambient", "Record", "Tele
 static SOC_ENUM_SINGLE_DECL(audio_dsp_state_switch_enum, 1, 0, audio_dsp_state_switch_texts);
 
 /* incall capture stream state */
-static const char *incall_capture_stream_texts[] = { "Off", "UL", "DL", "UL_DL", "3MIC" };
+static const char * const incall_capture_stream_texts[] = {
+	"Off", "UL", "DL", "UL_DL", "3MIC", "2MIC"
+};
 static SOC_ENUM_SINGLE_DECL(incall_capture_stream0_enum, 1, 0, incall_capture_stream_texts);
 static SOC_ENUM_SINGLE_DECL(incall_capture_stream1_enum, 1, 1, incall_capture_stream_texts);
 static SOC_ENUM_SINGLE_DECL(incall_capture_stream2_enum, 1, 2, incall_capture_stream_texts);

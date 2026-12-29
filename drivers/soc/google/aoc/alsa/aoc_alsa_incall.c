@@ -252,13 +252,16 @@ static int snd_aoc_pcm_open(struct snd_soc_component *component,
 		chip->incall_capture_state[0] == INCALL_CAPTURE_3MIC) {
 		alsa_stream->reused_for_voip = true;
 	} else if (rtd->dai_link->id == IDX_INCALL_CAP3_TX &&
-		chip->incall_capture_state[3] == INCALL_CAPTURE_3MIC) {
+		   (chip->incall_capture_state[3] == INCALL_CAPTURE_3MIC ||
+		    chip->incall_capture_state[3] == INCALL_CAPTURE_2MIC)) {
 		alsa_stream->reused_for_voip = true;
 	}
 	mutex_unlock(&chip->audio_mutex);
 
 	return 0;
 out:
+	runtime->private_data = NULL;
+	runtime->private_free = NULL;
 	if (alsa_stream) {
 		if (alsa_stream->incall_period_wq) {
 			flush_workqueue(alsa_stream->incall_period_wq);
@@ -284,14 +287,21 @@ static int snd_aoc_pcm_close(struct snd_soc_component *component,
 {
 	struct snd_soc_pcm_runtime *rtd = substream->private_data;
 	struct snd_pcm_runtime *runtime = substream->runtime;
-	struct aoc_alsa_stream *alsa_stream = runtime->private_data;
-	struct aoc_chip *chip = alsa_stream->chip;
+	struct aoc_alsa_stream *alsa_stream;
+	struct aoc_chip *chip;
 	int err;
+
+	if (!runtime || !runtime->private_data)
+		return 0;
+
+	alsa_stream = runtime->private_data;
+	chip = alsa_stream->chip;
 
 	dev_dbg(component->dev, "name %s substream %pK", rtd->dai_link->name, substream);
 	aoc_timer_stop_sync(alsa_stream);
 	atomic_set(&alsa_stream->cancel_work_active, 1);
 	audio_free_isr(alsa_stream->dev);
+	cancel_work_sync(&alsa_stream->pcm_period_work);
 	if (alsa_stream->incall_period_wq) {
 		flush_workqueue(alsa_stream->incall_period_wq);
 		destroy_workqueue(alsa_stream->incall_period_wq);
@@ -299,13 +309,14 @@ static int snd_aoc_pcm_close(struct snd_soc_component *component,
 	}
 	atomic_set(&alsa_stream->cancel_work_active, 0);
 
-	if (mutex_lock_interruptible(&chip->audio_mutex)) {
-		dev_err(component->dev, "ERR: interrupted while waiting for lock\n");
-		return -EINTR;
-	}
+	mutex_lock(&chip->audio_mutex);
 
 	runtime = substream->runtime;
-	alsa_stream = runtime->private_data;
+	alsa_stream = runtime ? runtime->private_data : NULL;
+	if (!alsa_stream) {
+		mutex_unlock(&chip->audio_mutex);
+		return 0;
+	}
 
 	dev_dbg(component->dev, "alsa pcm close\n");
 	free_aoc_audio_service(rtd->dai_link->name, alsa_stream->dev);
@@ -360,9 +371,9 @@ static long get_wait_time(struct snd_pcm_substream *substream)
 	case IDX_INCALL_CAP1_TX:
 	case IDX_INCALL_CAP2_TX:
 	case IDX_INCALL_CAP3_TX:
-		return msecs_to_jiffies(chip->voice_pcm_wait_time_in_ms);
+		return chip->voice_pcm_wait_time_in_ms;
 	default:
-		return msecs_to_jiffies(chip->pcm_wait_time_in_ms);
+		return chip->pcm_wait_time_in_ms;
 	}
 }
 

@@ -835,7 +835,11 @@ int aoc_incall_capture_enable_get(struct aoc_chip *chip, int stream, long *val)
 	int err;
 	struct CMD_AUDIO_OUTPUT_TELE_CAPT cmd;
 
-#if IS_ENABLED(CONFIG_SOC_GS101) || IS_ENABLED(CONFIG_SOC_GS201)
+	if (stream < 0 || stream >= MAX_NUM_OF_INCALL_CAPTURE_STREAM)
+		return -EINVAL;
+
+#if (IS_ENABLED(CONFIG_SOC_GS101) || IS_ENABLED(CONFIG_SOC_GS201)) && \
+	!defined(CONFIG_AOC_HAS_INCALL_CAP3)
 	if (stream == 3) {
 		*val = chip->incall_capture_state[stream];
 		return 0;
@@ -866,7 +870,13 @@ int aoc_incall_capture_enable_set(struct aoc_chip *chip, int stream, long val)
 	int err;
 	struct CMD_AUDIO_OUTPUT_TELE_CAPT cmd;
 
-#if IS_ENABLED(CONFIG_SOC_GS101) || IS_ENABLED(CONFIG_SOC_GS201)
+	if (stream < 0 || stream >= MAX_NUM_OF_INCALL_CAPTURE_STREAM)
+		return -EINVAL;
+	if (val < INCALL_CAPTURE_OFF || val > INCALL_CAPTURE_2MIC)
+		return -EINVAL;
+
+#if (IS_ENABLED(CONFIG_SOC_GS101) || IS_ENABLED(CONFIG_SOC_GS201)) && \
+	!defined(CONFIG_AOC_HAS_INCALL_CAP3)
 	if (stream == 3) {
 		chip->incall_capture_state[stream] = val;
 		pr_info("%s: Not support stream 3\n", __func__);
