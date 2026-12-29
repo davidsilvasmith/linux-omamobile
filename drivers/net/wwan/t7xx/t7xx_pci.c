@@ -44,6 +44,7 @@
 #include "t7xx_hif_cldma.h"
 #include "t7xx_mhccif.h"
 #include "t7xx_modem_ops.h"
+#include "t7xx_netdev.h"
 #include "t7xx_pci.h"
 #include "t7xx_pcie_mac.h"
 #include "t7xx_reg.h"
@@ -610,9 +611,83 @@ static void t7xx_a900a_format_mipc_ex(struct t7xx_pci_dev *t7xx_dev,
 		  atomic_read(&t7xx_dev->mdrfs_tx_meta_underflow));
 }
 
+struct t7xx_dpmaif_mmio_snap {
+	bool mmio_ok;
+	u32 ul_busy;
+	u32 dl_busy;
+	u32 ul_imr;
+	u32 dl_imr;
+};
+
+static void t7xx_a900a_sample_dpmaif_mmio(struct t7xx_pci_dev *t7xx_dev,
+					  bool mmio_suspended,
+					  struct t7xx_dpmaif_mmio_snap *snap)
+{
+	struct t7xx_ccmni_ctrl *ctlb = t7xx_dev->ccmni_ctlb;
+	struct dpmaif_ctrl *dpmaif = ctlb ? ctlb->hif_ctrl : NULL;
+	void __iomem *pbase, *ao;
+	u32 ul_busy;
+
+	memset(snap, 0, sizeof(*snap));
+	if (mmio_suspended || !dpmaif ||
+	    READ_ONCE(dpmaif->state) != DPMAIF_STATE_PWRON ||
+	    !dpmaif->hw_info.pcie_base ||
+	    !t7xx_pci_link_accessible(t7xx_dev))
+		return;
+
+	pbase = dpmaif->hw_info.pcie_base;
+	ao = pbase + dpmaif->hw_info.ao_base;
+	ul_busy = ioread32(pbase + DPMAIF_UL_CHK_BUSY);
+	if (!t7xx_pci_check_mmio_u32(t7xx_dev, ul_busy))
+		return;
+
+	snap->ul_busy = ul_busy;
+	snap->dl_busy = ioread32(pbase + DPMAIF_DL_CHK_BUSY);
+	snap->dl_imr = ioread32(ao + (DPMAIF_AO_UL_APDL_L2TIMR0 - DPMAIF_AO_BASE));
+	snap->ul_imr = ioread32(dpmaif->hw_info.is_m9xx ?
+				pbase + M9XX_DPMAIF_PD_UL_AP_L2TIMR0 :
+				ao + (DPMAIF_AO_UL_AP_L2TIMR0 - DPMAIF_AO_BASE));
+	snap->mmio_ok = true;
+}
+
+static void t7xx_a900a_format_dpmaif(struct t7xx_pci_dev *t7xx_dev,
+				     const struct t7xx_dpmaif_mmio_snap *snap,
+				     char *buf, size_t sz)
+{
+	struct t7xx_ccmni_ctrl *ctlb = t7xx_dev->ccmni_ctlb;
+	struct dpmaif_ctrl *dpmaif = ctlb ? ctlb->hif_ctrl : NULL;
+	unsigned int netdev_cnt = 0, i;
+
+	if (!ctlb || !dpmaif) {
+		scnprintf(buf, sz,
+			  "dpmaif(state=-1 sw_init=0 isr_num=0 wwan_reg=0 netdev=0 up=0 napi=0 ul_irqs=0 dl_irqs=0 mmio=0 ul_busy=0x00000000 dl_busy=0x00000000 ul_imr=0x00000000 dl_imr=0x00000000)");
+		return;
+	}
+
+	for (i = 0; i < NIC_DEV_MAX; i++) {
+		if (READ_ONCE(ctlb->ccmni_inst[i]))
+			netdev_cnt++;
+	}
+
+	scnprintf(buf, sz,
+		  "dpmaif(state=%d sw_init=%d isr_num=%u wwan_reg=%d netdev=%u up=%d napi=%d ul_irqs=%d dl_irqs=%d mmio=%d ul_busy=0x%08x dl_busy=0x%08x ul_imr=0x%08x dl_imr=0x%08x)",
+		  (int)READ_ONCE(dpmaif->state),
+		  READ_ONCE(dpmaif->dpmaif_sw_init_done),
+		  READ_ONCE(dpmaif->isr_num),
+		  READ_ONCE(ctlb->wwan_is_registered),
+		  netdev_cnt,
+		  atomic_read(&ctlb->napi_usr_refcnt),
+		  READ_ONCE(ctlb->is_napi_en),
+		  atomic_read(&dpmaif->ul_irq_cnt),
+		  atomic_read(&dpmaif->dl_irq_cnt),
+		  snap->mmio_ok, snap->ul_busy, snap->dl_busy,
+		  snap->ul_imr, snap->dl_imr);
+}
+
 void t7xx_a900a_log_hs_snapshot(struct t7xx_pci_dev *t7xx_dev, const char *tag)
 {
 	u32 raw_sts = 0, raw_mask = 0, sw_sts = 0, sw_mask = 0, dev_sts = 0;
+	struct t7xx_dpmaif_mmio_snap dp_snap;
 	char c0[512], c1[512], mx[512];
 	bool suspended;
 	u64 ts_ns;
@@ -631,6 +706,7 @@ void t7xx_a900a_log_hs_snapshot(struct t7xx_pci_dev *t7xx_dev, const char *tag)
 	}
 	t7xx_a900a_format_cldma(t7xx_dev, CLDMA_ID_AP, suspended, c0, sizeof(c0));
 	t7xx_a900a_format_cldma(t7xx_dev, CLDMA_ID_MD, suspended, c1, sizeof(c1));
+	t7xx_a900a_sample_dpmaif_mmio(t7xx_dev, suspended, &dp_snap);
 	if (!suspended)
 		t7xx_a900a_mmio_put(t7xx_dev);
 	t7xx_a900a_format_mipc_ex(t7xx_dev, mx, sizeof(mx));
@@ -665,6 +741,10 @@ void t7xx_a900a_log_hs_snapshot(struct t7xx_pci_dev *t7xx_dev, const char *tag)
 	dev_info(&t7xx_dev->pdev->dev,
 		 "a900a_hs_trace snap[%s] t_ns=%llu %s\n",
 		 tag ? tag : "snap", (unsigned long long)ts_ns, mx);
+	t7xx_a900a_format_dpmaif(t7xx_dev, &dp_snap, mx, sizeof(mx));
+	dev_info(&t7xx_dev->pdev->dev,
+		 "a900a_hs_trace snap[%s] t_ns=%llu %s\n",
+		 tag ? tag : "snap", (unsigned long long)ts_ns, mx);
 }
 
 static ssize_t a900a_hs_diag_show(struct device *dev,
@@ -674,6 +754,7 @@ static ssize_t a900a_hs_diag_show(struct device *dev,
 	struct pci_dev *pdev = to_pci_dev(dev);
 	struct t7xx_pci_dev *t7xx_dev = pci_get_drvdata(pdev);
 	u32 raw_sts = 0, raw_mask = 0, sw_sts = 0, sw_mask = 0, dev_sts = 0;
+	struct t7xx_dpmaif_mmio_snap dp_snap;
 	char c0[512], c1[512], mx[512];
 	bool suspended;
 	u64 ts_ns;
@@ -696,6 +777,7 @@ static ssize_t a900a_hs_diag_show(struct device *dev,
 	}
 	t7xx_a900a_format_cldma(t7xx_dev, CLDMA_ID_AP, suspended, c0, sizeof(c0));
 	t7xx_a900a_format_cldma(t7xx_dev, CLDMA_ID_MD, suspended, c1, sizeof(c1));
+	t7xx_a900a_sample_dpmaif_mmio(t7xx_dev, suspended, &dp_snap);
 	if (!suspended)
 		t7xx_a900a_mmio_put(t7xx_dev);
 	t7xx_a900a_format_mipc_ex(t7xx_dev, mx, sizeof(mx));
@@ -763,6 +845,8 @@ static ssize_t a900a_hs_diag_show(struct device *dev,
 				     atomic_read(&t7xx_dev->irq_counts[6]),
 				     atomic_read(&t7xx_dev->irq_counts[7]));
 	len += sysfs_emit_at(buf, len, "%s\n%s\n%s\n", c0, c1, mx);
+	t7xx_a900a_format_dpmaif(t7xx_dev, &dp_snap, mx, sizeof(mx));
+	len += sysfs_emit_at(buf, len, "%s\n", mx);
 	return len;
 }
 

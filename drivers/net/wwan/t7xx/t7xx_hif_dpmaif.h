@@ -18,6 +18,7 @@
 #ifndef __T7XX_HIF_DPMAIF_H__
 #define __T7XX_HIF_DPMAIF_H__
 
+#include <linux/atomic.h>
 #include <linux/bitmap.h>
 #include <linux/mm_types.h>
 #include <linux/netdevice.h>
@@ -181,6 +182,8 @@ struct dpmaif_ctrl {
 	unsigned char			rxq_int_mapping[DPMAIF_RXQ_NUM];
 	unsigned int			isr_num;
 	struct dpmaif_isr_para		isr_para[M9XX_DPMAIF_DLQ_MAX_ISR];
+	atomic_t			ul_irq_cnt;
+	atomic_t			dl_irq_cnt;
 
 	struct dpmaif_bat_request	bat_req;
 	struct dpmaif_bat_request	bat_frag;

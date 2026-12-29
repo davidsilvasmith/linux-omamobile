@@ -98,6 +98,7 @@ static void t7xx_dpmaif_irq_cb(struct dpmaif_isr_para *isr_para)
 	for (i = 0; i < intr_status.intr_cnt; i++) {
 		switch (intr_status.intr_types[i]) {
 		case DPF_INTR_UL_DONE:
+			atomic_inc(&dpmaif_ctrl->ul_irq_cnt);
 			t7xx_dpmaif_irq_tx_done(dpmaif_ctrl, intr_status.intr_queues[i]);
 			break;
 
@@ -130,6 +131,7 @@ static void t7xx_dpmaif_irq_cb(struct dpmaif_isr_para *isr_para)
 		case DPF_INTR_DL_DONE:
 		case DPF_INTR_DL_Q0_DONE:
 		case DPF_INTR_DL_Q1_DONE:
+			atomic_inc(&dpmaif_ctrl->dl_irq_cnt);
 			t7xx_dpmaif_irq_rx_done(dpmaif_ctrl, intr_status.intr_queues[i]);
 			break;
 
@@ -576,6 +578,8 @@ struct dpmaif_ctrl *t7xx_dpmaif_hif_init(struct t7xx_pci_dev *t7xx_dev,
 	dpmaif_ctrl->callbacks = callbacks;
 	dpmaif_ctrl->dev = dev;
 	dpmaif_ctrl->dpmaif_sw_init_done = false;
+	atomic_set(&dpmaif_ctrl->ul_irq_cnt, 0);
+	atomic_set(&dpmaif_ctrl->dl_irq_cnt, 0);
 	dpmaif_ctrl->hw_info.dev = dev;
 	dpmaif_ctrl->hw_info.is_m9xx = t7xx_dev->chip && t7xx_dev->chip->is_a900a;
 	dpmaif_ctrl->hw_info.ao_base = dpmaif_ctrl->hw_info.is_m9xx ?
