@@ -100,11 +100,18 @@ struct malibu_cpu_cluster {
 	unsigned int idx;
 	struct malibu_domain_meta meta;
 	cpumask_t cpus;
-	cpumask_t opp_cpus;
+	unsigned int opp_leader_cpu;
+	bool opp_added;
 	struct cpufreq_frequency_table *freq_table;
 	unsigned int nr_table_entries;
 	u32 boot_perf_state;
 	u32 boot_curr_state;
+};
+
+enum malibu_restore_status {
+	MBU_RESTORE_EXACT = 0,
+	MBU_RESTORE_FLOOR_CLAMPED,
+	MBU_RESTORE_STALLED,
 };
 
 struct malibu_cpufreq {
@@ -350,7 +357,7 @@ static int malibu_cpufreq_map_cpus(struct malibu_cpufreq *priv)
 
 	for (i = 0; i < MBU_CPU_CLUSTERS; i++) {
 		cpumask_clear(&priv->clusters[i].cpus);
-		cpumask_clear(&priv->clusters[i].opp_cpus);
+		priv->clusters[i].opp_added = false;
 	}
 
 	for_each_possible_cpu(cpu) {
@@ -403,71 +410,110 @@ static int malibu_cpufreq_map_cpus(struct malibu_cpufreq *priv)
 
 static void malibu_cpufreq_remove_opps(struct malibu_cpufreq *priv)
 {
-	unsigned int i, cpu;
+	unsigned int i;
 
 	for (i = 0; i < MBU_CPU_CLUSTERS; i++) {
 		struct malibu_cpu_cluster *cluster = &priv->clusters[i];
+		struct device *cpu_dev;
 
-		for_each_cpu(cpu, &cluster->opp_cpus) {
-			struct device *cpu_dev = get_cpu_device(cpu);
+		if (!cluster->opp_added)
+			continue;
 
-			if (cpu_dev)
-				dev_pm_opp_remove_all_dynamic(cpu_dev);
-		}
-		cpumask_clear(&cluster->opp_cpus);
+		cpu_dev = get_cpu_device(cluster->opp_leader_cpu);
+		if (cpu_dev)
+			dev_pm_opp_remove_all_dynamic(cpu_dev);
+		cluster->opp_added = false;
 	}
 }
 
 static int malibu_cpufreq_add_opps(struct malibu_cpufreq *priv)
 {
-	unsigned int i, j, cpu;
-	int ret;
+	cpumask_var_t shared_cpus;
+	cpumask_var_t missing_cpus;
+	unsigned int i, j;
+	int ret = 0;
+
+	if (!zalloc_cpumask_var(&shared_cpus, GFP_KERNEL))
+		return -ENOMEM;
+	if (!zalloc_cpumask_var(&missing_cpus, GFP_KERNEL)) {
+		free_cpumask_var(shared_cpus);
+		return -ENOMEM;
+	}
 
 	for (i = 0; i < MBU_CPU_CLUSTERS; i++) {
 		struct malibu_cpu_cluster *cluster = &priv->clusters[i];
+		unsigned int leader_cpu = cpumask_first(&cluster->cpus);
+		struct device *leader_dev;
+		bool added_any = false;
 
-		for_each_cpu(cpu, &cluster->cpus) {
-			struct device *cpu_dev = get_cpu_device(cpu);
-			bool added_any = false;
+		if (leader_cpu >= nr_cpu_ids)
+			continue;
 
-			if (!cpu_dev)
-				continue;
+		leader_dev = get_cpu_device(leader_cpu);
+		if (!leader_dev)
+			continue;
 
-			for (j = 0; j < cluster->nr_table_entries; j++) {
-				struct dev_pm_opp_data opp_data = { };
-				unsigned int k;
-				u8 level = (u8)cluster->freq_table[j].driver_data;
+		for (j = 0; j < cluster->nr_table_entries; j++) {
+			struct dev_pm_opp_data opp_data = { };
+			unsigned int k;
+			u8 level = (u8)cluster->freq_table[j].driver_data;
 
-				opp_data.freq = (unsigned long)cluster->freq_table[j].frequency *
-						1000UL;
-				opp_data.level = level;
+			opp_data.freq = (unsigned long)cluster->freq_table[j].frequency *
+					1000UL;
+			opp_data.level = level;
 
-				for (k = 0; k < cluster->meta.nr_opps; k++) {
-					if (cluster->meta.opps[k].level == level) {
-						opp_data.u_volt = cluster->meta.opps[k].u_volt;
-						break;
-					}
-				}
-
-				ret = dev_pm_opp_add_dynamic(cpu_dev, &opp_data);
-				if (!ret) {
-					added_any = true;
-				} else if (ret != -EEXIST) {
-					dev_err(priv->dev,
-						"cpu%u failed to add OPP %lu Hz (lvl %u): %d\n",
-						cpu, opp_data.freq, level, ret);
-					if (added_any)
-						cpumask_set_cpu(cpu, &cluster->opp_cpus);
-					malibu_cpufreq_remove_opps(priv);
-					return ret;
+			for (k = 0; k < cluster->meta.nr_opps; k++) {
+				if (cluster->meta.opps[k].level == level) {
+					opp_data.u_volt = cluster->meta.opps[k].u_volt;
+					break;
 				}
 			}
-			if (added_any)
-				cpumask_set_cpu(cpu, &cluster->opp_cpus);
+
+			ret = dev_pm_opp_add_dynamic(leader_dev, &opp_data);
+			if (!ret) {
+				added_any = true;
+			} else if (ret != -EEXIST) {
+				dev_err(priv->dev,
+					"cpu%u failed to add OPP %lu Hz (lvl %u): %d\n",
+					leader_cpu, opp_data.freq, level, ret);
+				if (added_any) {
+					cluster->opp_leader_cpu = leader_cpu;
+					cluster->opp_added = true;
+				}
+				malibu_cpufreq_remove_opps(priv);
+				goto out_free;
+			}
+		}
+
+		if (added_any) {
+			cluster->opp_leader_cpu = leader_cpu;
+			cluster->opp_added = true;
+		}
+
+		if (dev_pm_opp_get_sharing_cpus(leader_dev, shared_cpus)) {
+			cpumask_clear(shared_cpus);
+			cpumask_set_cpu(leader_cpu, shared_cpus);
+		}
+		cpumask_andnot(missing_cpus, &cluster->cpus, shared_cpus);
+		if (!cpumask_empty(missing_cpus)) {
+			ret = dev_pm_opp_set_sharing_cpus(leader_dev,
+							  missing_cpus);
+			if (ret) {
+				dev_err(priv->dev,
+					"cpu%u failed to share OPPs: %d\n",
+					leader_cpu, ret);
+				malibu_cpufreq_remove_opps(priv);
+				goto out_free;
+			}
 		}
 	}
 
-	return 0;
+	ret = 0;
+
+out_free:
+	free_cpumask_var(missing_cpus);
+	free_cpumask_var(shared_cpus);
+	return ret;
 }
 
 static struct malibu_cpu_cluster *
@@ -725,6 +771,24 @@ static struct attribute *malibu_cpufreq_attrs[] = {
 };
 ATTRIBUTE_GROUPS(malibu_cpufreq);
 
+static enum malibu_restore_status
+malibu_cpufreq_classify_restore(u32 target, u32 perf, u32 curr)
+{
+	if (perf != target)
+		return MBU_RESTORE_STALLED;
+	if (curr == target)
+		return MBU_RESTORE_EXACT;
+	/*
+	 * Malibu OPP indices decrease as frequency increases (0x00 is fastest).
+	 * When CPM enforces a hardware frequency floor (e.g. agg=[0..9] on
+	 * cpu0), PERF_STATE latches the restored target while CURR_STATE stays
+	 * clamped at curr < target (higher-or-equal frequency).
+	 */
+	if (curr < target)
+		return MBU_RESTORE_FLOOR_CLAMPED;
+	return MBU_RESTORE_STALLED;
+}
+
 static void malibu_cpufreq_restore_boot_votes(struct malibu_cpufreq *priv)
 {
 	unsigned int i;
@@ -734,7 +798,8 @@ static void malibu_cpufreq_restore_boot_votes(struct malibu_cpufreq *priv)
 			     MBU_PF_LEVEL_MASK;
 		ktime_t deadline = ktime_add_us(ktime_get(),
 						MBU_RESTORE_TIMEOUT_US);
-		u32 curr;
+		enum malibu_restore_status status;
+		u32 perf, curr;
 
 		writel(target, priv->base + MBU_CPUFREQ_PERF_OFF(i));
 
@@ -743,14 +808,26 @@ static void malibu_cpufreq_restore_boot_votes(struct malibu_cpufreq *priv)
 			       MBU_PF_LEVEL_MASK;
 			if (curr == target)
 				break;
-			if (ktime_after(ktime_get(), deadline)) {
-				dev_warn(priv->dev,
-					 "%s restore timed out (target=0x%02x curr=0x%02x)\n",
-					 priv->clusters[i].meta.name,
-					 target, curr);
+			if (ktime_after(ktime_get(), deadline))
 				break;
-			}
 			usleep_range(50, 100);
+		}
+
+		perf = readl(priv->base + MBU_CPUFREQ_PERF_OFF(i)) &
+		       MBU_PF_LEVEL_MASK;
+		curr = readl(priv->base + MBU_CPUFREQ_CURR_OFF(i)) &
+		       MBU_PF_LEVEL_MASK;
+		status = malibu_cpufreq_classify_restore(target, perf, curr);
+
+		if (status == MBU_RESTORE_FLOOR_CLAMPED) {
+			dev_info(priv->dev,
+				 "%s boot vote restored (perf=0x%02x, floor-clamped curr=0x%02x)\n",
+				 priv->clusters[i].meta.name, perf, curr);
+		} else if (status == MBU_RESTORE_STALLED) {
+			dev_warn(priv->dev,
+				 "%s restore timed out (target=0x%02x perf=0x%02x curr=0x%02x)\n",
+				 priv->clusters[i].meta.name,
+				 target, perf, curr);
 		}
 	}
 }
@@ -762,6 +839,16 @@ static int malibu_cpufreq_probe(struct platform_device *pdev)
 	struct resource *res;
 	unsigned int i;
 	int ret;
+
+	/*
+	 * Legacy DT nodes may share compatible "google,malibu-cpufreq" without
+	 * MMIO reg or google,cpm resources. Reject them quietly with -ENODEV so
+	 * driver core does not emit spurious -EINVAL errors alongside the real
+	 * MMIO cpufreq@200c0790 device.
+	 */
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	if (!res || !of_property_present(dev->of_node, "google,cpm"))
+		return -ENODEV;
 
 	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
 	if (!priv)
@@ -787,7 +874,7 @@ static int malibu_cpufreq_probe(struct platform_device *pdev)
 	if (IS_ERR(priv->cpm_dev))
 		return PTR_ERR(priv->cpm_dev);
 
-	priv->base = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
+	priv->base = devm_ioremap_resource(dev, res);
 	if (IS_ERR(priv->base))
 		return PTR_ERR(priv->base);
 
