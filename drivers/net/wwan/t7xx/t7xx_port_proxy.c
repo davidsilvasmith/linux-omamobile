@@ -19,6 +19,7 @@
 
 #include <linux/bits.h>
 #include <linux/bitfield.h>
+#include <linux/build_bug.h>
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/fs.h>
@@ -215,6 +216,17 @@ static int t7xx_rfs_copy_skb_to_user(char __user *buf, const struct sk_buff *skb
 	return 0;
 }
 
+struct t7xx_rfs_skb_cb {
+	u32 pkt_hdr;
+	u32 ex_msg;
+};
+
+static inline struct t7xx_rfs_skb_cb *t7xx_rfs_skb_cb(struct sk_buff *skb)
+{
+	static_assert(sizeof(struct t7xx_rfs_skb_cb) <= sizeof_field(struct sk_buff, cb));
+	return (struct t7xx_rfs_skb_cb *)skb->cb;
+}
+
 static int t7xx_port_rfs_open(struct inode *inode, struct file *file)
 {
 	struct miscdevice *mdev = file->private_data;
@@ -224,7 +236,15 @@ static int t7xx_port_rfs_open(struct inode *inode, struct file *file)
 		return -ENODEV;
 
 	file->private_data = port;
-	atomic_inc(&port->usage_cnt);
+	if (atomic_inc_return(&port->usage_cnt) == 1 &&
+	    port->port_conf->rx_ch == PORT_CH_MD_RFS_RX) {
+		unsigned long flags;
+
+		spin_lock_irqsave(&port->port_update_lock, flags);
+		port->rfs.meta_head = 0;
+		port->rfs.meta_tail = 0;
+		spin_unlock_irqrestore(&port->port_update_lock, flags);
+	}
 	return nonseekable_open(inode, file);
 }
 
@@ -278,6 +298,25 @@ static ssize_t t7xx_port_rfs_read(struct file *file, char __user *buf,
 		return ret;
 	}
 
+	if (port->port_conf->rx_ch == PORT_CH_MD_RFS_RX &&
+	    t7xx_a900a_mdrfs_slots_enabled()) {
+		struct t7xx_rfs_skb_cb *cb = t7xx_rfs_skb_cb(skb);
+		unsigned long flags;
+		u32 fidx;
+
+		spin_lock_irqsave(&port->port_update_lock, flags);
+		if (port->rfs.meta_head - port->rfs.meta_tail >= T7XX_MDRFS_META_FIFO_SZ) {
+			port->rfs.meta_tail++;
+			dev_warn_ratelimited(port->dev,
+					     "mdrfs meta FIFO full; dropping oldest entry\n");
+		}
+		fidx = port->rfs.meta_head & (T7XX_MDRFS_META_FIFO_SZ - 1);
+		port->rfs.meta_fifo[fidx].ex_msg = cb->ex_msg;
+		port->rfs.meta_fifo[fidx].pkt_hdr_lo31 = cb->pkt_hdr & ~BIT(31);
+		port->rfs.meta_head++;
+		spin_unlock_irqrestore(&port->port_update_lock, flags);
+	}
+
 	total = skb->len;
 	consume_skb(skb);
 	return total;
@@ -290,6 +329,7 @@ static ssize_t t7xx_port_rfs_write(struct file *file, const char __user *buf,
 	const struct t7xx_port_conf *port_conf;
 	struct t7xx_pci_dev *t7xx_dev;
 	unsigned int mtu, max_payload, chunk_max, idx;
+	unsigned int tx_ex_msg = 0, tx_pkt_hdr_lo31 = 0;
 	bool is_saprfs, is_mdrfs;
 	__le32 md_op = 0;
 	size_t offset = 0;
@@ -324,9 +364,30 @@ static ssize_t t7xx_port_rfs_write(struct file *file, const char __user *buf,
 
 	idx = port_conf->path_id == CLDMA_ID_MD ? 0 : 1;
 
+	if (is_mdrfs && t7xx_a900a_mdrfs_slots_enabled()) {
+		unsigned long flags;
+
+		spin_lock_irqsave(&port->port_update_lock, flags);
+		if (port->rfs.meta_head != port->rfs.meta_tail) {
+			u32 fidx = port->rfs.meta_tail & (T7XX_MDRFS_META_FIFO_SZ - 1);
+
+			tx_ex_msg = port->rfs.meta_fifo[fidx].ex_msg;
+			tx_pkt_hdr_lo31 = port->rfs.meta_fifo[fidx].pkt_hdr_lo31;
+			port->rfs.meta_tail++;
+		} else {
+			atomic_inc(&t7xx_dev->mdrfs_tx_meta_underflow);
+			dev_warn_ratelimited(port->dev,
+					     "mdrfs TX meta FIFO underflow; defaulting ex_msg=0\n");
+		}
+		spin_unlock_irqrestore(&port->port_update_lock, flags);
+
+		if (tx_ex_msg)
+			atomic_inc(&t7xx_dev->mdrfs_tx_nonzero_ex_msg);
+	}
+
 	while (offset < count) {
 		size_t data_chunk, prefix_len = 0;
-		unsigned int pkt_header = 0;
+		unsigned int pkt_header = is_mdrfs ? tx_pkt_hdr_lo31 : 0;
 		struct sk_buff *skb;
 		u32 word0 = 0;
 
@@ -344,7 +405,7 @@ static ssize_t t7xx_port_rfs_write(struct file *file, const char __user *buf,
 							 chunk_max));
 			}
 			if (offset + data_chunk < count)
-				pkt_header = BIT(31);
+				pkt_header |= BIT(31);
 		} else {
 			data_chunk = min_t(size_t, count - offset, chunk_max);
 		}
@@ -378,7 +439,8 @@ static ssize_t t7xx_port_rfs_write(struct file *file, const char __user *buf,
 					 min_t(int, skb->len, 48), skb->data);
 		}
 
-		ret = t7xx_port_send_skb(port, skb, pkt_header, 0);
+		ret = t7xx_port_send_skb(port, skb, pkt_header,
+					 is_mdrfs ? tx_ex_msg : 0);
 		if (ret) {
 			dev_err_ratelimited(port->dev,
 					    "a900a_hs_trace rfs_tx err port=%s len=%zu off=%zu ret=%d\n",
@@ -455,8 +517,10 @@ static int t7xx_port_rfs_init(struct t7xx_port *port)
 
 static void t7xx_port_rfs_uninit(struct t7xx_port *port)
 {
+	struct sk_buff *slot_heads[T7XX_MDRFS_MAX_SLOTS];
 	struct sk_buff *reasm;
 	unsigned long flags;
+	unsigned int i;
 
 	if (!port->rfs.misc_registered)
 		return;
@@ -470,13 +534,136 @@ static void t7xx_port_rfs_uninit(struct t7xx_port *port)
 	port->rfs.rx_reasm_head = NULL;
 	port->rfs.rx_reasm_tail = NULL;
 	port->rfs.rx_reasm_expected = 0;
+	for (i = 0; i < T7XX_MDRFS_MAX_SLOTS; i++) {
+		slot_heads[i] = port->rfs.mdrfs_slots[i].head;
+		port->rfs.mdrfs_slots[i].head = NULL;
+		port->rfs.mdrfs_slots[i].tail = NULL;
+	}
+	port->rfs.meta_head = 0;
+	port->rfs.meta_tail = 0;
 	spin_unlock_irqrestore(&port->port_update_lock, flags);
 	if (reasm)
 		dev_kfree_skb_any(reasm);
+	for (i = 0; i < T7XX_MDRFS_MAX_SLOTS; i++) {
+		if (slot_heads[i])
+			dev_kfree_skb_any(slot_heads[i]);
+	}
 
 	skb_queue_purge(&port->rx_skb_list);
 	kfree(port->rfs.miscdev.name);
 	port->rfs.miscdev.name = NULL;
+}
+
+static struct sk_buff *t7xx_port_rfs_reasm_mdrfs_slots(struct t7xx_port *port,
+						       struct sk_buff *skb)
+{
+	struct t7xx_pci_dev *t7xx_dev = port->t7xx_dev;
+	struct t7xx_rfs_skb_cb *cb = t7xx_rfs_skb_cb(skb);
+	u32 pkt_hdr = cb->pkt_hdr;
+	u32 ex_msg = cb->ex_msg;
+	bool more = !!(pkt_hdr & BIT(31));
+	bool interleaved = false;
+	struct t7xx_mdrfs_reasm_slot *slot;
+	struct sk_buff *head, *stale = NULL;
+	unsigned long flags;
+	u32 slot_idx, i;
+
+	if (ex_msg >= T7XX_MDRFS_MAX_SLOTS) {
+		atomic_inc(&t7xx_dev->mdrfs_rx_bad_slot);
+		dev_warn_ratelimited(port->dev,
+				     "mdrfs RX ex_msg=0x%x out of range 0..%u\n",
+				     ex_msg, T7XX_MDRFS_MAX_SLOTS - 1);
+		slot_idx = 0;
+	} else {
+		slot_idx = ex_msg;
+	}
+
+	spin_lock_irqsave(&port->port_update_lock, flags);
+	for (i = 0; i < T7XX_MDRFS_MAX_SLOTS; i++) {
+		if (i != slot_idx && port->rfs.mdrfs_slots[i].head) {
+			interleaved = true;
+			break;
+		}
+	}
+
+	slot = &port->rfs.mdrfs_slots[slot_idx];
+	head = slot->head;
+	if (!head) {
+		if (!more) {
+			cb->pkt_hdr = pkt_hdr & ~BIT(31);
+			cb->ex_msg = ex_msg;
+			spin_unlock_irqrestore(&port->port_update_lock, flags);
+			goto done_frame;
+		}
+
+		skb->next = NULL;
+		slot->head = skb;
+		slot->tail = NULL;
+		spin_unlock_irqrestore(&port->port_update_lock, flags);
+		if (interleaved)
+			atomic_inc(&t7xx_dev->mdrfs_rx_interleaved_slots);
+		return NULL;
+	}
+
+	if (head->len + skb->len > T7XX_SAPRFS_MAX_FRAME_LEN) {
+		stale = head;
+		slot->head = NULL;
+		slot->tail = NULL;
+		spin_unlock_irqrestore(&port->port_update_lock, flags);
+		dev_warn_ratelimited(port->dev,
+				     "mdrfs slot %u reassembly overflow (%u + %u)\n",
+				     slot_idx, stale->len, skb->len);
+		dev_kfree_skb_any(stale);
+		dev_kfree_skb_any(skb);
+		return NULL;
+	}
+
+	/* Repeated 4-byte op header on continuation fragments. */
+	if (skb_headlen(head) >= sizeof(u32) &&
+	    skb_headlen(skb) >= sizeof(u32)) {
+		u32 head_op = get_unaligned_le32(head->data);
+		u32 cur_op = get_unaligned_le32(skb->data);
+
+		if (cur_op == head_op)
+			skb_pull(skb, sizeof(u32));
+	}
+
+	skb->next = NULL;
+	if (!slot->tail)
+		skb_shinfo(head)->frag_list = skb;
+	else
+		slot->tail->next = skb;
+	slot->tail = skb;
+	head->len += skb->len;
+	head->data_len += skb->len;
+
+	if (more) {
+		spin_unlock_irqrestore(&port->port_update_lock, flags);
+		if (interleaved)
+			atomic_inc(&t7xx_dev->mdrfs_rx_interleaved_slots);
+		return NULL;
+	}
+
+	cb = t7xx_rfs_skb_cb(head);
+	cb->pkt_hdr = pkt_hdr & ~BIT(31);
+	cb->ex_msg = ex_msg;
+	slot->head = NULL;
+	slot->tail = NULL;
+	spin_unlock_irqrestore(&port->port_update_lock, flags);
+	skb = head;
+
+done_frame:
+	atomic_or(BIT(slot_idx), &t7xx_dev->mdrfs_rx_slot_mask);
+	if (interleaved)
+		atomic_inc(&t7xx_dev->mdrfs_rx_interleaved_slots);
+	if (ex_msg) {
+		atomic_inc(&t7xx_dev->mdrfs_rx_nonzero_ex_msg);
+		dev_info_ratelimited(port->dev,
+				     "a900a_hs_trace mdrfs_slot_rx slot=%u ex_msg=0x%x pkt_hdr=0x%08x len=%u ilv=%d\n",
+				     slot_idx, ex_msg, pkt_hdr, skb->len,
+				     interleaved);
+	}
+	return skb;
 }
 
 static struct sk_buff *t7xx_port_rfs_reasm_rx(struct t7xx_port *port,
@@ -492,6 +679,9 @@ static struct sk_buff *t7xx_port_rfs_reasm_rx(struct t7xx_port *port,
 
 	if (!is_saprfs && !is_mdrfs)
 		return skb;
+
+	if (is_mdrfs && t7xx_a900a_mdrfs_slots_enabled())
+		return t7xx_port_rfs_reasm_mdrfs_slots(port, skb);
 
 	has_hdr = is_saprfs ?
 		  t7xx_saprfs_expected_len(skb->data, skb->len, &expected) :
@@ -616,6 +806,17 @@ static int t7xx_port_rfs_recv_skb(struct t7xx_port *port, struct sk_buff *skb)
 		skb = t7xx_port_rfs_reasm_rx(port, skb);
 		if (!skb)
 			return 0;
+	} else if (port_conf->rx_ch == PORT_CH_MD_RFS_RX &&
+		   t7xx_a900a_mdrfs_slots_enabled()) {
+		struct t7xx_rfs_skb_cb *cb = t7xx_rfs_skb_cb(skb);
+
+		cb->pkt_hdr &= ~BIT(31);
+		if (cb->ex_msg < T7XX_MDRFS_MAX_SLOTS)
+			atomic_or(BIT(cb->ex_msg), &t7xx_dev->mdrfs_rx_slot_mask);
+		else
+			atomic_inc(&t7xx_dev->mdrfs_rx_bad_slot);
+		if (cb->ex_msg)
+			atomic_inc(&t7xx_dev->mdrfs_rx_nonzero_ex_msg);
 	}
 
 	if (skb_headlen(skb) >= sizeof(u32))
@@ -1493,6 +1694,13 @@ int t7xx_port_proxy_recv_skb(struct cldma_queue *queue, struct sk_buff *skb)
 
 	seq_num = t7xx_port_next_rx_seq_num(port, ccci_h);
 	port_conf = port->port_conf;
+	if (port_conf->rx_ch == PORT_CH_MD_RFS_RX &&
+	    t7xx_a900a_mdrfs_slots_enabled()) {
+		struct t7xx_rfs_skb_cb *cb = t7xx_rfs_skb_cb(skb);
+
+		cb->pkt_hdr = le32_to_cpu(ccci_h->packet_header);
+		cb->ex_msg = le32_to_cpu(ccci_h->ex_msg);
+	}
 	skb_pull(skb, sizeof(*ccci_h));
 
 	ret = port_conf->ops->recv_skb(port, skb);

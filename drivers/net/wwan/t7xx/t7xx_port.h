@@ -92,6 +92,19 @@ enum port_ch {
 	PORT_CH_UNIMPORTANT = 0xffff,
 };
 
+#define T7XX_MDRFS_MAX_SLOTS		7
+#define T7XX_MDRFS_META_FIFO_SZ		32
+
+struct t7xx_mdrfs_reasm_slot {
+	struct sk_buff			*head;
+	struct sk_buff			*tail;
+};
+
+struct t7xx_mdrfs_meta {
+	u32				ex_msg;
+	u32				pkt_hdr_lo31;
+};
+
 struct t7xx_port;
 struct port_ops {
 	int (*init)(struct t7xx_port *port);
@@ -154,6 +167,10 @@ struct t7xx_port {
 			struct sk_buff			*rx_reasm_head;
 			struct sk_buff			*rx_reasm_tail;
 			u32				rx_reasm_expected;
+			struct t7xx_mdrfs_reasm_slot	mdrfs_slots[T7XX_MDRFS_MAX_SLOTS];
+			struct t7xx_mdrfs_meta		meta_fifo[T7XX_MDRFS_META_FIFO_SZ];
+			u32				meta_head;
+			u32				meta_tail;
 		} rfs;
 	};
 };

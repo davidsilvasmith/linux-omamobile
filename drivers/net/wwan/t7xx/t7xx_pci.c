@@ -107,6 +107,16 @@ bool t7xx_a900a_q4_63k_enabled(void)
 	return READ_ONCE(a900a_q4_63k_enable);
 }
 
+static bool a900a_mdrfs_slots_enable;
+module_param(a900a_mdrfs_slots_enable, bool, 0644);
+MODULE_PARM_DESC(a900a_mdrfs_slots_enable,
+		 "A900A: preserve CCCI ex_msg (0..6) and packet_header metadata across 7-slot MDRFS RX reassembly and TX replies (default: off)");
+
+bool t7xx_a900a_mdrfs_slots_enabled(void)
+{
+	return READ_ONCE(a900a_mdrfs_slots_enable);
+}
+
 bool t7xx_a900a_brom_poll_enabled(void)
 {
 	return READ_ONCE(a900a_brom_poll) > 0;
@@ -569,7 +579,7 @@ static void t7xx_a900a_format_mipc_ex(struct t7xx_pci_dev *t7xx_dev,
 			     CLDMA_MDRFS_63K_BUFF_SZ;
 
 	scnprintf(buf, sz,
-		  "mipc(en=%d open=%d txs=%u rxs=0x%x ok=%d drop=%d) skip_mdee_hs=%d hs34=%d hs4(req=%d done=%d) upcfg=%d q4_63k=%d rfs_eagain=%d ex_rec=%d ex_q7=%d ex_type=0x%02x ex_core=%u ex_line=%u ex_task=%s ex_file=%s hif_q4=%u/%u hif_q7=%u/%u rfs_ap_eagain=%d atr_retry=%d atr_fail=%d link_skips=%d",
+		  "mipc(en=%d open=%d txs=%u rxs=0x%x ok=%d drop=%d) skip_mdee_hs=%d hs34=%d hs4(req=%d done=%d) upcfg=%d q4_63k=%d rfs_eagain=%d ex_rec=%d ex_q7=%d ex_type=0x%02x ex_core=%u ex_line=%u ex_task=%s ex_file=%s hif_q4=%u/%u hif_q7=%u/%u rfs_ap_eagain=%d atr_retry=%d atr_fail=%d link_skips=%d mdrfs_slots=%d(rx_nz=%d tx_nz=%d smask=0x%x ilv=%d bad=%d udf=%d)",
 		  mdg.chan_enable, mdg.usage_cnt, mdg.tx_seq, mdg.rx_seq,
 		  atomic_read(&t7xx_dev->mipc_rx_ok),
 		  atomic_read(&t7xx_dev->mipc_rx_drop),
@@ -590,7 +600,14 @@ static void t7xx_a900a_format_mipc_ex(struct t7xx_pci_dev *t7xx_dev,
 		  atomic_read(&t7xx_dev->rfs_rx_eagain[1]),
 		  atomic_read(&t7xx_dev->atr_write_retries),
 		  atomic_read(&t7xx_dev->atr_write_failures),
-		  atomic_read(&t7xx_dev->link_down_mmio_skips));
+		  atomic_read(&t7xx_dev->link_down_mmio_skips),
+		  t7xx_a900a_mdrfs_slots_enabled(),
+		  atomic_read(&t7xx_dev->mdrfs_rx_nonzero_ex_msg),
+		  atomic_read(&t7xx_dev->mdrfs_tx_nonzero_ex_msg),
+		  atomic_read(&t7xx_dev->mdrfs_rx_slot_mask),
+		  atomic_read(&t7xx_dev->mdrfs_rx_interleaved_slots),
+		  atomic_read(&t7xx_dev->mdrfs_rx_bad_slot),
+		  atomic_read(&t7xx_dev->mdrfs_tx_meta_underflow));
 }
 
 void t7xx_a900a_log_hs_snapshot(struct t7xx_pci_dev *t7xx_dev, const char *tag)
@@ -1987,6 +2004,12 @@ static int t7xx_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	atomic_set(&t7xx_dev->atr_write_retries, 0);
 	atomic_set(&t7xx_dev->atr_write_failures, 0);
 	atomic_set(&t7xx_dev->link_down_mmio_skips, 0);
+	atomic_set(&t7xx_dev->mdrfs_rx_nonzero_ex_msg, 0);
+	atomic_set(&t7xx_dev->mdrfs_rx_slot_mask, 0);
+	atomic_set(&t7xx_dev->mdrfs_rx_interleaved_slots, 0);
+	atomic_set(&t7xx_dev->mdrfs_tx_nonzero_ex_msg, 0);
+	atomic_set(&t7xx_dev->mdrfs_rx_bad_slot, 0);
+	atomic_set(&t7xx_dev->mdrfs_tx_meta_underflow, 0);
 
 	ret = pcim_enable_device(pdev);
 	if (ret)

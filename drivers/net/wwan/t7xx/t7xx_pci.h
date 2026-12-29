@@ -138,6 +138,12 @@ struct t7xx_pci_dev {
 	atomic_t		atr_write_retries;
 	atomic_t		atr_write_failures;
 	atomic_t		link_down_mmio_skips;
+	atomic_t		mdrfs_rx_nonzero_ex_msg;
+	atomic_t		mdrfs_rx_slot_mask;
+	atomic_t		mdrfs_rx_interleaved_slots;
+	atomic_t		mdrfs_tx_nonzero_ex_msg;
+	atomic_t		mdrfs_rx_bad_slot;
+	atomic_t		mdrfs_tx_meta_underflow;
 
 	/* Low Power Items */
 	struct list_head	md_pm_entities;
@@ -199,6 +205,7 @@ bool t7xx_a900a_auto_fallback_enabled(void);
 bool t7xx_a900a_skip_mdee_hs_enabled(void);
 bool t7xx_a900a_hs34_enabled(void);
 bool t7xx_a900a_q4_63k_enabled(void);
+bool t7xx_a900a_mdrfs_slots_enabled(void);
 void t7xx_a900a_clear_ex_summary(struct t7xx_pci_dev *t7xx_dev);
 void t7xx_a900a_log_hs_snapshot(struct t7xx_pci_dev *t7xx_dev, const char *tag);
 bool t7xx_pci_link_accessible(struct t7xx_pci_dev *t7xx_dev);
