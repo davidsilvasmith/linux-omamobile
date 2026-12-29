@@ -19,6 +19,7 @@
 
 #include <linux/bits.h>
 #include <linux/bitfield.h>
+#include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/fs.h>
 #include <linux/gfp.h>
@@ -167,6 +168,29 @@ static bool t7xx_mdrfs_expected_len(const u8 *data, unsigned int len, u32 *out_l
 	return true;
 }
 
+/*
+ * MDRFS runs in single-packet 63K mode only when CLDMA1 queue 4 is both
+ * configured for 0xfc00-byte packets and advertised by the modem with DL/UL
+ * MTU >= 0xfc00. On 3840-byte modems this stays false so 3.5 KiB chunking
+ * and reassembly remain active.
+ */
+static bool t7xx_port_mdrfs_63k(struct t7xx_port *port)
+{
+	const struct t7xx_port_conf *port_conf = port->port_conf;
+	struct t7xx_pci_dev *t7xx_dev = port->t7xx_dev;
+	struct cldma_ctrl *md_ctrl;
+
+	if (port_conf->rx_ch != PORT_CH_MD_RFS_RX || port_conf->path_id != CLDMA_ID_MD)
+		return false;
+
+	if (READ_ONCE(t7xx_dev->hif_q4_dl_mtu) < CLDMA_MDRFS_63K_BUFF_SZ ||
+	    READ_ONCE(t7xx_dev->hif_q4_ul_mtu) < CLDMA_MDRFS_63K_BUFF_SZ)
+		return false;
+
+	md_ctrl = t7xx_dev->md->md_ctrl[CLDMA_ID_MD];
+	return md_ctrl->rx_ring[port_conf->rxq_index].pkt_size == CLDMA_MDRFS_63K_BUFF_SZ;
+}
+
 static int t7xx_rfs_copy_skb_to_user(char __user *buf, const struct sk_buff *skb)
 {
 	unsigned int headlen = skb_headlen(skb);
@@ -284,8 +308,16 @@ static ssize_t t7xx_port_rfs_write(struct file *file, const char __user *buf,
 
 	is_saprfs = port_conf->tx_ch == PORT_CH_AP_RFS_TX;
 	is_mdrfs = port_conf->tx_ch == PORT_CH_MD_RFS_TX;
+	if (is_mdrfs) {
+		u32 ul_mtu = READ_ONCE(t7xx_dev->hif_q4_ul_mtu);
+
+		if (ul_mtu > sizeof(struct ccci_header))
+			max_payload = min_t(unsigned int, max_payload,
+					    ul_mtu - sizeof(struct ccci_header));
+	}
 	chunk_max = max_payload;
-	if ((is_saprfs || is_mdrfs) && chunk_max > T7XX_SAPRFS_TX_CHUNK_MAX)
+	if ((is_saprfs || (is_mdrfs && !t7xx_port_mdrfs_63k(port))) &&
+	    chunk_max > T7XX_SAPRFS_TX_CHUNK_MAX)
 		chunk_max = T7XX_SAPRFS_TX_CHUNK_MAX;
 	if (is_mdrfs && count > sizeof(md_op) && max_payload <= sizeof(md_op))
 		return -EMSGSIZE;
@@ -567,9 +599,24 @@ static int t7xx_port_rfs_recv_skb(struct t7xx_port *port, struct sk_buff *skb)
 		return 0;
 	}
 
-	skb = t7xx_port_rfs_reasm_rx(port, skb);
-	if (!skb)
-		return 0;
+	/*
+	 * Apply backpressure before reassembly so returning -EAGAIN leaves
+	 * the unmodified packet in the CLDMA RX ring for the worker to retry
+	 * without dropping frames or mutating reassembly state.
+	 */
+	if (skb_queue_len(&port->rx_skb_list) >= port->rx_length_th) {
+		atomic_inc(&t7xx_dev->rfs_rx_eagain[idx]);
+		wake_up_interruptible(&port->rx_wq);
+		/* Called from the CLDMA RX worker; pace its requeue loop */
+		usleep_range(500, 1000);
+		return -EAGAIN;
+	}
+
+	if (!t7xx_port_mdrfs_63k(port)) {
+		skb = t7xx_port_rfs_reasm_rx(port, skb);
+		if (!skb)
+			return 0;
+	}
 
 	if (skb_headlen(skb) >= sizeof(u32))
 		word0 = le32_to_cpu(*(__le32 *)skb->data);
@@ -589,13 +636,7 @@ static int t7xx_port_rfs_recv_skb(struct t7xx_port *port, struct sk_buff *skb)
 				     port_conf->name, port_conf->rx_ch, skb->len, word0,
 				     atomic_read(&t7xx_dev->rfs_rx_cnt[idx]));
 
-	if (!READ_ONCE(port->rfs.misc_registered) ||
-	    skb_queue_len(&port->rx_skb_list) >= port->rx_length_th) {
-		dev_warn_ratelimited(port->dev,
-				     "Drop %s RFS packet len=%u (reg=%d qlen=%u)\n",
-				     port_conf->name, skb->len,
-				     READ_ONCE(port->rfs.misc_registered),
-				     skb_queue_len(&port->rx_skb_list));
+	if (!READ_ONCE(port->rfs.misc_registered)) {
 		dev_kfree_skb_any(skb);
 		return 0;
 	}

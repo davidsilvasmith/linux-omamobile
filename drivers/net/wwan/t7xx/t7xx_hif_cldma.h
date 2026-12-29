@@ -33,6 +33,9 @@
 #include "t7xx_pci.h"
 
 #define CLDMA_JUMBO_BUFF_SZ		(63 * 1024 + sizeof(struct ccci_header))
+/* Maximum optional single-packet MDRFS buffer size (only when advertised by MD) */
+#define CLDMA_MDRFS_63K_BUFF_SZ		0xfc00
+#define CLDMA_Q_IDX_MDRFS		4
 #define CLDMA_SHARED_Q_BUFF_SZ		3584
 #define CLDMA_DEDICATED_Q_BUFF_SZ	2048
 

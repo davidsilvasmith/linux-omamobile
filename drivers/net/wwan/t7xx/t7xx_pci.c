@@ -40,6 +40,7 @@
 #include <linux/workqueue.h>
 
 #include "t7xx_a900a_fw.h"
+#include "t7xx_hif_cldma.h"
 #include "t7xx_mhccif.h"
 #include "t7xx_modem_ops.h"
 #include "t7xx_pci.h"
@@ -93,6 +94,16 @@ MODULE_PARM_DESC(a900a_hs34_enable,
 bool t7xx_a900a_hs34_enabled(void)
 {
 	return READ_ONCE(a900a_hs34_enable);
+}
+
+static bool a900a_q4_63k_enable;
+module_param(a900a_q4_63k_enable, bool, 0644);
+MODULE_PARM_DESC(a900a_q4_63k_enable,
+		 "A900A: allow 0xfc00-byte single-packet CLDMA1 queue 4 (MDRFS) mode only when advertised by UNIFIED_PORT_CFG HIF MTU >= 0xfc00 (default: off; fail-closed to 3584B shared ring on 3840B modems)");
+
+bool t7xx_a900a_q4_63k_enabled(void)
+{
+	return READ_ONCE(a900a_q4_63k_enable);
 }
 
 bool t7xx_a900a_brom_poll_enabled(void)
@@ -507,8 +518,14 @@ static void t7xx_a900a_format_mipc_ex(struct t7xx_pci_dev *t7xx_dev,
 		sizeof(ex_file));
 	spin_unlock_irqrestore(&t7xx_dev->ex_rec_lock, flags);
 
+	struct cldma_ctrl *md_cldma = t7xx_dev->md ?
+				      t7xx_dev->md->md_ctrl[CLDMA_ID_MD] : NULL;
+	bool q4_63k_active = md_cldma &&
+			     md_cldma->rx_ring[CLDMA_Q_IDX_MDRFS].pkt_size ==
+			     CLDMA_MDRFS_63K_BUFF_SZ;
+
 	scnprintf(buf, sz,
-		  "mipc(en=%d open=%d txs=%u rxs=0x%x ok=%d drop=%d) skip_mdee_hs=%d hs34=%d hs4(req=%d done=%d) upcfg=%d ex_rec=%d ex_q7=%d ex_type=0x%02x ex_core=%u ex_line=%u ex_task=%s ex_file=%s hif_q4=%u/%u hif_q7=%u/%u",
+		  "mipc(en=%d open=%d txs=%u rxs=0x%x ok=%d drop=%d) skip_mdee_hs=%d hs34=%d hs4(req=%d done=%d) upcfg=%d q4_63k=%d rfs_eagain=%d ex_rec=%d ex_q7=%d ex_type=0x%02x ex_core=%u ex_line=%u ex_task=%s ex_file=%s hif_q4=%u/%u hif_q7=%u/%u rfs_ap_eagain=%d",
 		  mdg.chan_enable, mdg.usage_cnt, mdg.tx_seq, mdg.rx_seq,
 		  atomic_read(&t7xx_dev->mipc_rx_ok),
 		  atomic_read(&t7xx_dev->mipc_rx_drop),
@@ -517,13 +534,16 @@ static void t7xx_a900a_format_mipc_ex(struct t7xx_pci_dev *t7xx_dev,
 		  t7xx_dev->md ? READ_ONCE(t7xx_dev->md->core_md.hs4_required) : 0,
 		  t7xx_dev->md ? READ_ONCE(t7xx_dev->md->core_md.hs4_done) : 0,
 		  atomic_read(&t7xx_dev->unified_port_cfg_cnt),
+		  q4_63k_active,
+		  atomic_read(&t7xx_dev->rfs_rx_eagain[0]),
 		  atomic_read(&t7xx_dev->ex_rec_ready),
 		  atomic_read(&t7xx_dev->ex_q7_frames),
 		  ex_type, ex_core, ex_line, ex_task, ex_file,
 		  READ_ONCE(t7xx_dev->hif_q4_dl_mtu),
 		  READ_ONCE(t7xx_dev->hif_q4_ul_mtu),
 		  READ_ONCE(t7xx_dev->hif_q7_dl_mtu),
-		  READ_ONCE(t7xx_dev->hif_q7_ul_mtu));
+		  READ_ONCE(t7xx_dev->hif_q7_ul_mtu),
+		  atomic_read(&t7xx_dev->rfs_rx_eagain[1]));
 }
 
 void t7xx_a900a_log_hs_snapshot(struct t7xx_pci_dev *t7xx_dev, const char *tag)

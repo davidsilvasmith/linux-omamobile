@@ -104,6 +104,7 @@ struct t7xx_pci_dev {
 	u32			rfs_last_len[2];
 	u32			rfs_last_op[2];
 	atomic_t		rfs_tx_cnt[2];
+	atomic_t		rfs_rx_eagain[2];
 	u32			rfs_last_tx_op[2];
 	atomic_t		mipc_rx_ok;
 	atomic_t		mipc_rx_drop;
@@ -193,6 +194,7 @@ bool t7xx_a900a_brom_poll_enabled(void);
 bool t7xx_a900a_auto_fallback_enabled(void);
 bool t7xx_a900a_skip_mdee_hs_enabled(void);
 bool t7xx_a900a_hs34_enabled(void);
+bool t7xx_a900a_q4_63k_enabled(void);
 void t7xx_a900a_clear_ex_summary(struct t7xx_pci_dev *t7xx_dev);
 void t7xx_a900a_log_hs_snapshot(struct t7xx_pci_dev *t7xx_dev, const char *tag);
 

@@ -24,6 +24,7 @@
 #include <linux/skbuff.h>
 #include <linux/spinlock.h>
 
+#include "t7xx_hif_cldma.h"
 #include "t7xx_pci.h"
 #include "t7xx_port.h"
 #include "t7xx_port_proxy.h"
@@ -310,14 +311,23 @@ static int t7xx_port_unified_cfg_handler(struct t7xx_port *port, u32 ex_msg,
 				u32 ul_mtu = le32_to_cpu(hif->ul_hw_queue_mtu);
 
 				if (hif->peer_id == PORT_CFG_HIF_PEER_CLDMA1) {
-					if (hif->dl_hw_queue == 4)
+					if (hif->dl_hw_queue == CLDMA_Q_IDX_MDRFS)
 						WRITE_ONCE(t7xx_dev->hif_q4_dl_mtu, dl_mtu);
-					if (hif->ul_hw_queue == 4)
+					if (hif->ul_hw_queue == CLDMA_Q_IDX_MDRFS)
 						WRITE_ONCE(t7xx_dev->hif_q4_ul_mtu, ul_mtu);
 					if (hif->dl_hw_queue == 7)
 						WRITE_ONCE(t7xx_dev->hif_q7_dl_mtu, dl_mtu);
 					if (hif->ul_hw_queue == 7)
 						WRITE_ONCE(t7xx_dev->hif_q7_ul_mtu, ul_mtu);
+					if ((hif->dl_hw_queue == CLDMA_Q_IDX_MDRFS ||
+					     hif->ul_hw_queue == CLDMA_Q_IDX_MDRFS) &&
+					    t7xx_a900a_q4_63k_enabled() &&
+					    (dl_mtu < CLDMA_MDRFS_63K_BUFF_SZ ||
+					     ul_mtu < CLDMA_MDRFS_63K_BUFF_SZ))
+						dev_warn_once(port->dev,
+							      "a900a_hs_trace q4_jumbo_blocked dl_mtu=%u ul_mtu=%u min=%u\n",
+							      dl_mtu, ul_mtu,
+							      CLDMA_MDRFS_63K_BUFF_SZ);
 				}
 
 				dev_info(port->dev,

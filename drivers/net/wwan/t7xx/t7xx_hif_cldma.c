@@ -191,6 +191,8 @@ static int t7xx_cldma_gpd_rx_from_q(struct cldma_queue *queue, int budget, bool 
 		gpd = req->gpd;
 		t7xx_cldma_gpd_set_data_ptr(gpd, req->mapped_buff);
 		gpd->data_buff_len = 0;
+		/* Buffer pointer and length must be visible before HWO=1 */
+		dma_wmb();
 		gpd->flags = GPD_FLAGS_IOC | GPD_FLAGS_HWO;
 
 		spin_lock_irqsave(&queue->ring_lock, flags);
@@ -1314,6 +1316,27 @@ static int t7xx_cldma_default_recv_skb(struct cldma_queue *queue, struct sk_buff
 	return 0;
 }
 
+static bool t7xx_cldma_q4_jumbo_allowed(struct cldma_ctrl *md_ctrl)
+{
+	struct t7xx_pci_dev *t7xx_dev = md_ctrl->t7xx_dev;
+	u32 dl_mtu, ul_mtu;
+
+	if (!t7xx_a900a_q4_63k_enabled())
+		return false;
+
+	dl_mtu = READ_ONCE(t7xx_dev->hif_q4_dl_mtu);
+	ul_mtu = READ_ONCE(t7xx_dev->hif_q4_ul_mtu);
+	if (dl_mtu < CLDMA_MDRFS_63K_BUFF_SZ || ul_mtu < CLDMA_MDRFS_63K_BUFF_SZ) {
+		dev_warn_once(md_ctrl->dev,
+			      "Rejecting CLDMA1 Q4 0xfc00 jumbo request (advertised MTU dl=%u ul=%u < %u); keeping %uB ring\n",
+			      dl_mtu, ul_mtu, CLDMA_MDRFS_63K_BUFF_SZ,
+			      CLDMA_SHARED_Q_BUFF_SZ);
+		return false;
+	}
+
+	return true;
+}
+
 static void t7xx_cldma_adjust_config(struct cldma_ctrl *md_ctrl, enum cldma_cfg cfg_id)
 {
 	int qno;
@@ -1339,10 +1362,15 @@ static void t7xx_cldma_adjust_config(struct cldma_ctrl *md_ctrl, enum cldma_cfg 
 		t7xx_cldma_set_recv_skb(&md_ctrl->rxq[0], t7xx_cldma_default_recv_skb);
 	}
 
+	/*
+	 * Honor live UNIFIED_PORT_CFG HIF MTUs on A900A: CLDMA1 Q4 defaults to
+	 * CLDMA_SHARED_Q_BUFF_SZ (3584B for a 3840B modem MTU) and only enables
+	 * 0xfc00 jumbo packets when explicitly requested and advertised by MD.
+	 */
 	if (cfg_id != CLDMA_BROM_FW_CFG && md_ctrl->hw_info.is_m9xx &&
-	    md_ctrl->hif_id == CLDMA_ID_MD) {
-		md_ctrl->tx_ring[4].pkt_size = CLDMA_JUMBO_BUFF_SZ;
-		md_ctrl->rx_ring[4].pkt_size = CLDMA_JUMBO_BUFF_SZ;
+	    md_ctrl->hif_id == CLDMA_ID_MD && t7xx_cldma_q4_jumbo_allowed(md_ctrl)) {
+		md_ctrl->tx_ring[CLDMA_Q_IDX_MDRFS].pkt_size = CLDMA_MDRFS_63K_BUFF_SZ;
+		md_ctrl->rx_ring[CLDMA_Q_IDX_MDRFS].pkt_size = CLDMA_MDRFS_63K_BUFF_SZ;
 	}
 }
 
