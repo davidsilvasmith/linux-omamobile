@@ -16289,6 +16289,12 @@ L:	linux-kernel@vger.kernel.org
 S:	Maintained
 F:	drivers/power/supply/max77759_charger*
 
+MAXIM MAX77779 BATTVIMON HWMON DRIVER
+M:	David Smith <dave@davidsilvasmith.com>
+L:	linux-hwmon@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/hwmon/maxim,max77779-vimon.yaml
+
 MAXIM MAX77779 FUEL GAUGE AND CHARGER DRIVERS
 M:	W4HO <87742609+W4HO-ham@users.noreply.github.com>
 L:	linux-pm@vger.kernel.org

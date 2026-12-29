@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/hwmon/maxim,max77779-vimon.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Maxim MAX77779 BATTVIMON Battery Voltage and Current Monitor
+
+maintainers:
+  - David Smith <dave@davidsilvasmith.com>
+
+description: |
+  The Maxim MAX77779 IF-PMIC includes a Battery Voltage and Current Monitor
+  (BATTVIMON) peripheral on the SPMI bus that captures interleaved 16-bit
+  battery voltage and current waveform samples across a four-page buffer.
+
+properties:
+  compatible:
+    enum:
+      - maxim,max77779-vimon-spmi
+      - maxim,max77779vimon-spmi
+
+  reg:
+    maxItems: 1
+    description: SPMI unique slave identifier (USID) and peripheral type.
+
+  interrupts:
+    maxItems: 1
+    description: |
+      Optional samples-ready interrupt routed from the parent MAX77779 PMIC
+      interrupt controller (MAX77779_PMIC_INT_BATTVIMON). When omitted, the
+      driver operates without registering an interrupt handler.
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    spmi {
+        #address-cells = <2>;
+        #size-cells = <0>;
+
+        vimon@5 {
+            compatible = "maxim,max77779-vimon-spmi";
+            reg = <5 0>;
+            interrupt-parent = <&max77779_pmic>;
+            interrupts = <4 IRQ_TYPE_LEVEL_LOW>;
+        };
+    };
