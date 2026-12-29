@@ -12,6 +12,7 @@
 #include <linux/err.h>
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/pci-pwrctrl.h>
 #include <linux/platform_device.h>
@@ -31,6 +32,8 @@ MODULE_PARM_DESC(a900a_apawake_enable,
 struct mtk_a900a_pwrctrl {
 	struct pci_pwrctrl pwrctrl;
 	struct device *dev;
+	struct mutex power_lock; /* Serializes power_on/power_off transitions */
+	bool powered_on;
 	struct gpio_desc *pmic_en_gpio;
 	struct gpio_desc *pmic_reset_gpio;
 	struct gpio_desc *apawake_gpio;
@@ -41,6 +44,12 @@ static int mtk_a900a_pwrctrl_power_on(struct pci_pwrctrl *pwrctrl)
 	struct mtk_a900a_pwrctrl *ctx =
 		container_of(pwrctrl, struct mtk_a900a_pwrctrl, pwrctrl);
 	bool drive_apawake = READ_ONCE(a900a_apawake_enable) && ctx->apawake_gpio;
+
+	mutex_lock(&ctx->power_lock);
+	if (ctx->powered_on) {
+		mutex_unlock(&ctx->power_lock);
+		return 0;
+	}
 
 	/*
 	 * Keep PMIC reset asserted (logical 1 on GPIO_ACTIVE_LOW reset line)
@@ -63,6 +72,9 @@ static int mtk_a900a_pwrctrl_power_on(struct pci_pwrctrl *pwrctrl)
 	if (ctx->apawake_gpio)
 		gpiod_set_value_cansleep(ctx->apawake_gpio, drive_apawake ? 1 : 0);
 
+	ctx->powered_on = true;
+	mutex_unlock(&ctx->power_lock);
+
 	dev_info(ctx->dev,
 		 "a900a pwrctrl power_on done (en_ms=%u rst_ms=%u apawake=%d)\n",
 		 MTK_A900A_PMIC_EN_SETTLE_MS, MTK_A900A_PMIC_RESET_SETTLE_MS,
@@ -75,6 +87,12 @@ static int mtk_a900a_pwrctrl_power_off(struct pci_pwrctrl *pwrctrl)
 {
 	struct mtk_a900a_pwrctrl *ctx =
 		container_of(pwrctrl, struct mtk_a900a_pwrctrl, pwrctrl);
+
+	mutex_lock(&ctx->power_lock);
+	if (!ctx->powered_on) {
+		mutex_unlock(&ctx->power_lock);
+		return 0;
+	}
 
 	/*
 	 * Drop AP-awake and PMIC enable first, wait 1 ms, then assert
@@ -95,11 +113,21 @@ static int mtk_a900a_pwrctrl_power_off(struct pci_pwrctrl *pwrctrl)
 
 	msleep(MTK_A900A_PMIC_DISCHARGE_MS);
 
+	ctx->powered_on = false;
+	mutex_unlock(&ctx->power_lock);
+
 	dev_info(ctx->dev,
 		 "a900a pwrctrl power_off done (discharge_ms=%u apawake=%d)\n",
 		 MTK_A900A_PMIC_DISCHARGE_MS, ctx->apawake_gpio ? 0 : -1);
 
 	return 0;
+}
+
+static void mtk_a900a_pwrctrl_devm_power_off(void *data)
+{
+	struct mtk_a900a_pwrctrl *ctx = data;
+
+	mtk_a900a_pwrctrl_power_off(&ctx->pwrctrl);
 }
 
 static int mtk_a900a_pwrctrl_probe(struct platform_device *pdev)
@@ -113,6 +141,7 @@ static int mtk_a900a_pwrctrl_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	ctx->dev = dev;
+	mutex_init(&ctx->power_lock);
 
 	ctx->pmic_en_gpio = devm_gpiod_get_optional(dev, "pmic-en",
 						    GPIOD_OUT_LOW);
@@ -139,6 +168,11 @@ static int mtk_a900a_pwrctrl_probe(struct platform_device *pdev)
 	ctx->pwrctrl.power_off = mtk_a900a_pwrctrl_power_off;
 
 	pci_pwrctrl_init(&ctx->pwrctrl, dev);
+
+	ret = devm_add_action_or_reset(dev, mtk_a900a_pwrctrl_devm_power_off,
+				       ctx);
+	if (ret)
+		return ret;
 
 	ret = devm_pci_pwrctrl_device_set_ready(dev, &ctx->pwrctrl);
 	if (ret)
