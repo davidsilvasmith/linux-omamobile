@@ -175,6 +175,13 @@ static int t7xx_port_wwan_init(struct t7xx_port *port)
 {
 	const struct t7xx_port_conf *port_conf = port->port_conf;
 
+	/* MIPC7 only exists on A900A modems */
+	if (port_conf->rx_ch == PORT_CH_MIPC7_RX &&
+	    !(port->t7xx_dev->chip && port->t7xx_dev->chip->is_a900a)) {
+		port->rx_length_th = 0;
+		return 0;
+	}
+
 	if (port_conf->port_type == WWAN_PORT_FASTBOOT ||
 	    port_conf->port_type == WWAN_PORT_ADB ||
 	    port_conf->port_type == WWAN_PORT_MIPC)

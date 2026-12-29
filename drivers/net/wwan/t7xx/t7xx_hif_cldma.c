@@ -31,6 +31,7 @@
 #include <linux/irqreturn.h>
 #include <linux/kernel.h>
 #include <linux/kthread.h>
+#include <linux/ktime.h>
 #include <linux/list.h>
 #include <linux/netdevice.h>
 #include <linux/pci.h>
@@ -716,13 +717,31 @@ bool t7xx_cldma_is_accessible(struct cldma_ctrl *md_ctrl)
 	return md_ctrl && t7xx_cldma_hw_accessible(md_ctrl);
 }
 
+bool t7xx_cldma_is_irq_suppressed(struct cldma_ctrl *md_ctrl)
+{
+	return md_ctrl && READ_ONCE(md_ctrl->irq_suppressed);
+}
+
 void t7xx_cldma_unmask_if_accessible(struct cldma_ctrl *md_ctrl)
 {
-	if (!md_ctrl || !md_ctrl->irq_suppressed || !t7xx_cldma_hw_accessible(md_ctrl))
+	unsigned long flags;
+	bool unmasked = false;
+
+	if (!md_ctrl)
 		return;
 
-	md_ctrl->irq_suppressed = false;
-	t7xx_cldma_enable_irq(md_ctrl);
+	spin_lock_irqsave(&md_ctrl->irq_work_lock, flags);
+	if (READ_ONCE(md_ctrl->irq_suppressed) && t7xx_cldma_hw_accessible(md_ctrl)) {
+		WRITE_ONCE(md_ctrl->irq_suppressed, false);
+		t7xx_cldma_enable_irq(md_ctrl);
+		unmasked = true;
+	}
+	spin_unlock_irqrestore(&md_ctrl->irq_work_lock, flags);
+
+	if (unmasked)
+		dev_info(md_ctrl->dev,
+			 "a900a_hs_trace cldma_unmask t_ns=%llu hif=%d\n",
+			 (unsigned long long)ktime_get_ns(), md_ctrl->hif_id);
 }
 
 void t7xx_cldma_diag_dump(struct cldma_ctrl *md_ctrl, u32 *l2risar0, u32 *l2rimr0,
@@ -958,6 +977,10 @@ void t7xx_cldma_reset(struct cldma_ctrl *md_ctrl)
 void t7xx_cldma_start(struct cldma_ctrl *md_ctrl)
 {
 	unsigned long flags;
+
+	spin_lock_irqsave(&md_ctrl->irq_work_lock, flags);
+	WRITE_ONCE(md_ctrl->irq_suppressed, false);
+	spin_unlock_irqrestore(&md_ctrl->irq_work_lock, flags);
 
 	spin_lock_irqsave(&md_ctrl->cldma_lock, flags);
 	if (md_ctrl->is_late_init) {
@@ -1606,14 +1629,15 @@ static irqreturn_t t7xx_cldma_isr_handler(int irq, void *data)
 
 	interrupt = md_ctrl->hw_info.phy_interrupt_id;
 	t7xx_pcie_mac_clear_int(md_ctrl->t7xx_dev, interrupt);
+	spin_lock_irqsave(&md_ctrl->irq_work_lock, flags);
 	if (!t7xx_cldma_hw_accessible(md_ctrl)) {
 		/* Avoid unacked MSI-X re-fire storm while stage != LINUX on A900A */
-		md_ctrl->irq_suppressed = true;
+		WRITE_ONCE(md_ctrl->irq_suppressed, true);
 		t7xx_pcie_mac_clear_int_status(md_ctrl->t7xx_dev, interrupt);
+		spin_unlock_irqrestore(&md_ctrl->irq_work_lock, flags);
 		return IRQ_HANDLED;
 	}
-	md_ctrl->irq_suppressed = false;
-	spin_lock_irqsave(&md_ctrl->irq_work_lock, flags);
+	WRITE_ONCE(md_ctrl->irq_suppressed, false);
 	t7xx_cldma_irq_work_cb(md_ctrl);
 	spin_unlock_irqrestore(&md_ctrl->irq_work_lock, flags);
 	t7xx_pcie_mac_clear_int_status(md_ctrl->t7xx_dev, interrupt);

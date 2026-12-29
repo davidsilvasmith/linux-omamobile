@@ -70,12 +70,45 @@ struct ctrl_msg_header {
 #define CTL_ID_HS1_MSG		0x0
 #define CTL_ID_HS2_MSG		0x1
 #define CTL_ID_HS3_MSG		0x2
-#define CTL_ID_HS3_ACK		0x3
+/* MD->AP handshake 4: sent after the MD accepts the AP HS3 runtime data */
+#define CTL_ID_HS4_MSG		0x3
 #define CTL_ID_MD_EX		0x4
 #define CTL_ID_DRV_VER_ERROR	0x5
 #define CTL_ID_MD_EX_ACK	0x6
 #define CTL_ID_MD_EX_PASS	0x8
 #define CTL_ID_PORT_ENUM	0x9
+/* MD->AP unified port configuration request, echoed back as the response */
+#define CTL_ID_UNIFIED_PORT_CFG	0xb
+
+/* Unified port configuration payload (A900A), little endian on the wire */
+#define PORT_CFG_TYPE_RPC	1
+#define PORT_CFG_TYPE_FS	2
+#define PORT_CFG_TYPE_SYSMSG	3
+#define PORT_CFG_TYPE_CH_INFO	4
+#define PORT_CFG_TYPE_HIF_INFO	5
+
+#define PORT_CFG_MSG_REQUEST	1
+#define PORT_CFG_MSG_RESPONSE	2
+
+#define PORT_CFG_HIF_PEER_CLDMA1	2
+
+struct port_cfg_header {
+	__le16	cfg_len;
+	u8	cfg_type;
+	u8	msg_type;
+	u8	is_enable;
+	u8	reserved[3];
+	u8	data[];
+} __packed;
+
+struct port_cfg_hif_info {
+	u8	dl_hw_queue;
+	u8	ul_hw_queue;
+	u8	peer_id;
+	u8	reserved;
+	__le32	dl_hw_queue_mtu;
+	__le32	ul_hw_queue_mtu;
+} __packed;
 
 /* Modem exception check identification code - "EXCP" */
 #define MD_EX_CHK_ID		0x45584350

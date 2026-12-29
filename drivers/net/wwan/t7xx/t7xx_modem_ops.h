@@ -58,6 +58,8 @@ enum md_event_id {
 struct t7xx_sys_info {
 	bool				ready;
 	bool				handshake_ongoing;
+	bool				hs4_required;
+	bool				hs4_done;
 	u8				feature_set[FEATURE_COUNT];
 	struct t7xx_port		*ctl_port;
 };

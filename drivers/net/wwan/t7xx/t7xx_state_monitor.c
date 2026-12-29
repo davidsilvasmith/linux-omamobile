@@ -331,33 +331,109 @@ static void fsm_routine_ready(struct t7xx_fsm_ctl *ctl)
 	t7xx_md_event_notify(md, FSM_READY);
 }
 
+/*
+ * On A900A the device asks for the MD HS4 notification before the modem may
+ * be considered ready by setting MISC_DEV_STATUS_FIRMWARE_CFG in the Linux
+ * stage device status.
+ */
+static bool t7xx_fsm_hs4_required(struct t7xx_modem *md, u32 *dev_sts)
+{
+	struct t7xx_pci_dev *t7xx_dev = md->t7xx_dev;
+
+	*dev_sts = 0;
+	if (!t7xx_dev->chip || !t7xx_dev->chip->is_a900a || !t7xx_a900a_hs34_enabled())
+		return false;
+
+	*dev_sts = ioread32(IREG_BASE(t7xx_dev) + T7XX_PCIE_MISC_DEV_STATUS);
+	return !!(*dev_sts & MISC_DEV_STATUS_FIRMWARE_CFG);
+}
+
 static int fsm_routine_starting(struct t7xx_fsm_ctl *ctl)
 {
 	struct t7xx_modem *md = ctl->md;
-	struct device *dev = &md->t7xx_dev->pdev->dev;
+	struct t7xx_pci_dev *t7xx_dev = md->t7xx_dev;
+	struct device *dev = &t7xx_dev->pdev->dev;
+	unsigned long deadline = jiffies + HZ * 60;
+	bool hs4_required;
+	u32 dev_sts;
 	long rem;
 
 	ctl->curr_state = FSM_STATE_STARTING;
 
+	WRITE_ONCE(md->core_md.hs4_done, false);
+	WRITE_ONCE(t7xx_dev->hif_q4_dl_mtu, 0);
+	WRITE_ONCE(t7xx_dev->hif_q4_ul_mtu, 0);
+	WRITE_ONCE(t7xx_dev->hif_q7_dl_mtu, 0);
+	WRITE_ONCE(t7xx_dev->hif_q7_ul_mtu, 0);
+	hs4_required = t7xx_fsm_hs4_required(md, &dev_sts);
+	WRITE_ONCE(md->core_md.hs4_required, hs4_required);
+	if (t7xx_dev->chip && t7xx_dev->chip->is_a900a)
+		dev_info(dev, "a900a_hs_trace hs4_gate t_ns=%llu dev_sts=0x%08x required=%d hs34=%d\n",
+			 (unsigned long long)ktime_get_ns(), dev_sts, hs4_required,
+			 t7xx_a900a_hs34_enabled());
+
 	dev_info(dev, "a900a_hs_trace fsm_starting_enter t_ns=%llu\n",
 		 (unsigned long long)ktime_get_ns());
-	t7xx_a900a_log_hs_snapshot(md->t7xx_dev, "fsm_starting_enter");
+	t7xx_a900a_log_hs_snapshot(t7xx_dev, "fsm_starting_enter");
 
 	t7xx_fsm_broadcast_state(ctl, MD_STATE_WAITING_FOR_HS1);
 	t7xx_md_event_notify(md, FSM_START);
 
+	/* Phase 1: wait for MD and sAP HS2/HS3 completion */
 	rem = wait_event_interruptible_timeout(ctl->async_hk_wq,
-					       (md->core_md.ready && md->core_ap.ready) ||
-						ctl->exp_flg ||
-						READ_ONCE(ctl->stopping) ||
-						kthread_should_stop(), HZ * 60);
+					       (READ_ONCE(md->core_md.ready) &&
+						READ_ONCE(md->core_ap.ready)) ||
+					       ctl->exp_flg ||
+					       READ_ONCE(ctl->stopping) ||
+					       kthread_should_stop(), HZ * 60);
+
+	/*
+	 * Phase 2: unmask CLDMA1/CLDMA0 in case an IRQ fired during a transient
+	 * stage dip before sAP init, then let pre-HS4 RFS run until MD emits HS4.
+	 */
+	if (hs4_required && READ_ONCE(md->core_md.ready) &&
+	    READ_ONCE(md->core_ap.ready) && !ctl->exp_flg &&
+	    !READ_ONCE(ctl->stopping) && !kthread_should_stop()) {
+		t7xx_cldma_unmask_if_accessible(md->md_ctrl[CLDMA_ID_MD]);
+		t7xx_cldma_unmask_if_accessible(md->md_ctrl[CLDMA_ID_AP]);
+		dev_info(dev,
+			 "a900a_hs_trace hs4_wait_enter t_ns=%llu md_sup=%d ap_sup=%d\n",
+			 (unsigned long long)ktime_get_ns(),
+			 t7xx_cldma_is_irq_suppressed(md->md_ctrl[CLDMA_ID_MD]),
+			 t7xx_cldma_is_irq_suppressed(md->md_ctrl[CLDMA_ID_AP]));
+
+		while (!READ_ONCE(md->core_md.hs4_done) && !ctl->exp_flg &&
+		       !READ_ONCE(ctl->stopping) && !kthread_should_stop()) {
+			long left = (long)(deadline - jiffies);
+			long slice;
+
+			if (left <= 0) {
+				rem = 0;
+				break;
+			}
+			slice = min_t(long, left, msecs_to_jiffies(250));
+			rem = wait_event_interruptible_timeout(ctl->async_hk_wq,
+							       READ_ONCE(md->core_md.hs4_done) ||
+							       ctl->exp_flg ||
+							       READ_ONCE(ctl->stopping) ||
+							       kthread_should_stop(),
+							       slice);
+			if (rem < 0)
+				break;
+			t7xx_cldma_unmask_if_accessible(md->md_ctrl[CLDMA_ID_MD]);
+			t7xx_cldma_unmask_if_accessible(md->md_ctrl[CLDMA_ID_AP]);
+		}
+		if (rem >= 0)
+			rem = max_t(long, 0, (long)(deadline - jiffies));
+	}
 
 	dev_info(dev,
-		 "a900a_hs_trace fsm_starting_exit t_ns=%llu rem=%ld md_ready=%d ap_ready=%d exp_flg=%d stopping=%d\n",
+		 "a900a_hs_trace fsm_starting_exit t_ns=%llu rem=%ld md_ready=%d ap_ready=%d hs4_req=%d hs4_done=%d exp_flg=%d stopping=%d\n",
 		 (unsigned long long)ktime_get_ns(), rem,
-		 md->core_md.ready, md->core_ap.ready,
+		 READ_ONCE(md->core_md.ready), READ_ONCE(md->core_ap.ready),
+		 hs4_required, READ_ONCE(md->core_md.hs4_done),
 		 ctl->exp_flg, READ_ONCE(ctl->stopping));
-	t7xx_a900a_log_hs_snapshot(md->t7xx_dev, "fsm_starting_exit");
+	t7xx_a900a_log_hs_snapshot(t7xx_dev, "fsm_starting_exit");
 
 	if (READ_ONCE(ctl->stopping) || kthread_should_stop())
 		return -ECANCELED;
@@ -365,23 +441,28 @@ static int fsm_routine_starting(struct t7xx_fsm_ctl *ctl)
 	if (ctl->exp_flg)
 		dev_err(dev, "MD exception is captured during handshake\n");
 
-	if (!md->core_md.ready) {
+	if (!READ_ONCE(md->core_md.ready)) {
 		dev_err(dev, "MD handshake timeout\n");
 		if (md->core_md.handshake_ongoing)
 			t7xx_fsm_append_event(ctl, FSM_EVENT_MD_HS2_EXIT, NULL, 0);
 
 		fsm_routine_exception(ctl, NULL, EXCEPTION_HS_TIMEOUT);
 		return -ETIMEDOUT;
-	} else if (!md->core_ap.ready) {
+	} else if (!READ_ONCE(md->core_ap.ready)) {
 		dev_err(dev, "AP handshake timeout\n");
 		if (md->core_ap.handshake_ongoing)
 			t7xx_fsm_append_event(ctl, FSM_EVENT_AP_HS2_EXIT, NULL, 0);
 
 		fsm_routine_exception(ctl, NULL, EXCEPTION_HS_TIMEOUT);
 		return -ETIMEDOUT;
+	} else if (hs4_required && !READ_ONCE(md->core_md.hs4_done)) {
+		if (!ctl->exp_flg)
+			dev_err(dev, "MD handshake 4 timeout\n");
+		fsm_routine_exception(ctl, NULL, EXCEPTION_HS_TIMEOUT);
+		return -ETIMEDOUT;
 	}
 
-	t7xx_pci_pm_init_late(md->t7xx_dev);
+	t7xx_pci_pm_init_late(t7xx_dev);
 	fsm_routine_ready(ctl);
 	return 0;
 }

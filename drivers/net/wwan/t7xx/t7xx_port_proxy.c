@@ -735,6 +735,18 @@ static const struct t7xx_port_conf t7xx_port_conf[] = {
 		.name = "mipc",
 		.port_type = WWAN_PORT_MIPC,
 	}, {
+		/* A900A only; kept after "mipc" so MIPC0 stays wwan0mipc0 */
+		.tx_ch = PORT_CH_MIPC7_TX,
+		.rx_ch = PORT_CH_MIPC7_RX,
+		.txq_index = Q_IDX_MBIM_MIPC,
+		.rxq_index = Q_IDX_MBIM_MIPC,
+		.txq_exp_index = Q_IDX_MBIM_MIPC,
+		.rxq_exp_index = Q_IDX_MBIM_MIPC,
+		.path_id = CLDMA_ID_MD,
+		.ops = &wwan_sub_port_ops,
+		.name = "mipc7",
+		.port_type = WWAN_PORT_MIPC,
+	}, {
 		.tx_ch = PORT_CH_MD_RFS_TX,
 		.rx_ch = PORT_CH_MD_RFS_RX,
 		.txq_index = Q_IDX_MD_RFS,
@@ -982,14 +994,29 @@ int t7xx_port_send_skb(struct t7xx_port *port, struct sk_buff *skb, unsigned int
 
 		switch (md_state) {
 		case MD_STATE_EXCEPTION:
+			/* Ports the modem keeps serving during exception handling */
 			if (port_conf->tx_ch != PORT_CH_MD_LOG_TX &&
 			    port_conf->tx_ch != PORT_CH_MD_RFS_TX &&
-			    port_conf->tx_ch != PORT_CH_AP_RFS_TX)
+			    port_conf->tx_ch != PORT_CH_AP_RFS_TX &&
+			    port_conf->tx_ch != PORT_CH_MIPC7_TX)
 				return -EBUSY;
 			break;
 
-		case MD_STATE_WAITING_FOR_HS1:
 		case MD_STATE_WAITING_FOR_HS2:
+			/*
+			 * Allow RFS replies once the corresponding core has
+			 * finished HS2/HS3 so the modem can complete bootload
+			 * RFS and emit HS4; keep MIPC/MBIM/WWAN gated on READY.
+			 */
+			if (port_conf->tx_ch == PORT_CH_MD_RFS_TX &&
+			    READ_ONCE(port->t7xx_dev->md->core_md.ready))
+				break;
+			if (port_conf->tx_ch == PORT_CH_AP_RFS_TX &&
+			    READ_ONCE(port->t7xx_dev->md->core_ap.ready))
+				break;
+			return -ENODEV;
+
+		case MD_STATE_WAITING_FOR_HS1:
 		case MD_STATE_STOPPED:
 		case MD_STATE_WAITING_TO_STOP:
 		case MD_STATE_INVALID:

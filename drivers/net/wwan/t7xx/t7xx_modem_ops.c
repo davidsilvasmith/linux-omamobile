@@ -46,11 +46,19 @@
 
 #define RT_ID_MD_PORT_ENUM	0
 #define RT_ID_AP_PORT_ENUM	1
-/* A900A MD->AP HS2 runtime feature query indices (from Stock D1 support_rtft_action) */
+/* A900A MD->AP HS2 runtime feature query indices */
 #define RT_ID_MD_SBP_ID		0
+#define RT_ID_MD_DSD		1
 #define RT_ID_MD_TIMESYNC	2
 #define RT_ID_MD_SKIP_MDEE_HS	3
 #define RT_TIMESYNC_PAYLOAD_LEN	32
+/*
+ * A900A HS3 SBP_ID payload length. The modem expects a single byte carrying
+ * the (zero) SBP ID on the wire.
+ */
+#define RT_SBP_ID_PAYLOAD_LEN	1
+/* A900A AP->MD HS1 query index advertising unified port configuration */
+#define RT_ID_MD_PORT_CFG	2
 /* Modem feature query identification code - "ICCC" */
 #define MD_FEATURE_QUERY_ID	0x49434343
 
@@ -461,6 +469,25 @@ struct feature_query {
 	__le32 tail_pattern;
 };
 
+/* A900A TIMESYNC runtime feature payload, RT_TIMESYNC_PAYLOAD_LEN bytes */
+struct t7xx_rt_timesync {
+	__le64 utc_sec;
+	__le32 tz_minuteswest;
+	__le32 tz_dsttime;
+	__le64 hrt_utc_us;
+	__le64 hrt_app_ref;
+} __packed;
+
+static_assert(sizeof(struct t7xx_rt_timesync) == RT_TIMESYNC_PAYLOAD_LEN);
+
+static bool t7xx_core_is_a900a_md(struct t7xx_sys_info *core)
+{
+	struct t7xx_pci_dev *t7xx_dev = core->ctl_port ? core->ctl_port->t7xx_dev : NULL;
+
+	return t7xx_dev && t7xx_dev->chip && t7xx_dev->chip->is_a900a &&
+	       t7xx_dev->md && core == &t7xx_dev->md->core_md;
+}
+
 static void t7xx_prepare_host_rt_data_query(struct t7xx_sys_info *core)
 {
 	struct feature_query *ft_query;
@@ -476,6 +503,11 @@ static void t7xx_prepare_host_rt_data_query(struct t7xx_sys_info *core)
 	ft_query->head_pattern = cpu_to_le32(MD_FEATURE_QUERY_ID);
 	memcpy(ft_query->feature_set, core->feature_set, FEATURE_COUNT);
 	ft_query->tail_pattern = cpu_to_le32(MD_FEATURE_QUERY_ID);
+
+	/* Tell the A900A MD that CTL_ID_UNIFIED_PORT_CFG is understood */
+	if (t7xx_core_is_a900a_md(core) && t7xx_a900a_hs34_enabled())
+		ft_query->feature_set[RT_ID_MD_PORT_CFG] =
+			FIELD_PREP(FEATURE_MSK, MTK_FEATURE_OPTIONAL_SUPPORT);
 
 	/* Send HS1 message to device */
 	ret = t7xx_port_send_ctl_skb(core->ctl_port, skb, CTL_ID_HS1_MSG, 0);
@@ -511,6 +543,61 @@ static u8 t7xx_a900a_rtft_resolve(u8 md_ft, unsigned int ft_id)
 	return FIELD_PREP(FEATURE_MSK, MTK_FEATURE_DOES_NOT_EXIST);
 }
 
+static bool t7xx_a900a_hs34_has_action(unsigned int ft_id)
+{
+	/* DSD needs a reserved md_mddebug_emi region, absent on this platform */
+	return ft_id == RT_ID_MD_SBP_ID || ft_id == RT_ID_MD_TIMESYNC ||
+	       ft_id == RT_ID_MD_SKIP_MDEE_HS;
+}
+
+/**
+ * t7xx_a900a_hs34_resolve() - Resolve one MD HS2 runtime feature for HS3.
+ * @md_ft: Feature byte from the MD query (type in bits 3:0, version 7:4).
+ * @ft_id: Feature index.
+ *
+ * The host implements version 0 of SBP_ID, TIMESYNC and SKIP_MDEE_HS. Any
+ * feature that resolves to MUST_BE_SUPPORTED without a host implementation
+ * (including DSD) is explicitly declined as NOT_SUPPORTED instead of being
+ * accepted with an empty payload.
+ *
+ * Return: Feature byte to place in the HS3 runtime feature entry.
+ */
+static u8 t7xx_a900a_hs34_resolve(u8 md_ft, unsigned int ft_id)
+{
+	u8 md_type = FIELD_GET(FEATURE_MSK, md_ft);
+	u8 md_ver = FIELD_GET(FEATURE_VER, md_ft);
+	u8 out;
+
+	switch (md_type) {
+	case MTK_FEATURE_DOES_NOT_EXIST:
+	case MTK_FEATURE_NOT_SUPPORTED:
+		return md_ft;
+
+	case MTK_FEATURE_MUST_BE_SUPPORTED:
+		out = md_ft;
+		break;
+
+	case MTK_FEATURE_OPTIONAL_SUPPORT:
+		out = FIELD_PREP(FEATURE_MSK, md_ver == 0 && t7xx_a900a_hs34_has_action(ft_id) ?
+				 MTK_FEATURE_MUST_BE_SUPPORTED : MTK_FEATURE_NOT_SUPPORTED);
+		break;
+
+	case MTK_FEATURE_SUPPORT_W_OPTIONAL:
+		/* Backward compatible: any MD version >= host version 0 */
+		out = FIELD_PREP(FEATURE_MSK, MTK_FEATURE_MUST_BE_SUPPORTED);
+		break;
+
+	default:
+		return FIELD_PREP(FEATURE_MSK, MTK_FEATURE_NOT_SUPPORTED);
+	}
+
+	if (FIELD_GET(FEATURE_MSK, out) == MTK_FEATURE_MUST_BE_SUPPORTED &&
+	    !t7xx_a900a_hs34_has_action(ft_id))
+		out = FIELD_PREP(FEATURE_MSK, MTK_FEATURE_NOT_SUPPORTED);
+
+	return out;
+}
+
 static unsigned int t7xx_a900a_rtft_data_len(unsigned int ft_id, u8 resolved)
 {
 	if (FIELD_GET(FEATURE_MSK, resolved) != MTK_FEATURE_MUST_BE_SUPPORTED)
@@ -518,7 +605,7 @@ static unsigned int t7xx_a900a_rtft_data_len(unsigned int ft_id, u8 resolved)
 
 	switch (ft_id) {
 	case RT_ID_MD_SBP_ID:
-		return 1;
+		return RT_SBP_ID_PAYLOAD_LEN;
 	case RT_ID_MD_TIMESYNC:
 		return RT_TIMESYNC_PAYLOAD_LEN;
 	case RT_ID_MD_SKIP_MDEE_HS:
@@ -531,9 +618,8 @@ static unsigned int t7xx_a900a_rtft_data_len(unsigned int ft_id, u8 resolved)
 static int t7xx_prepare_device_rt_data(struct t7xx_sys_info *core, struct device *dev,
 				       void *data)
 {
-	struct t7xx_pci_dev *t7xx_dev = core->ctl_port ? core->ctl_port->t7xx_dev : NULL;
-	bool is_a900a_md = t7xx_dev && t7xx_dev->chip && t7xx_dev->chip->is_a900a &&
-			   t7xx_dev->md && core == &t7xx_dev->md->core_md;
+	bool is_a900a_md = t7xx_core_is_a900a_md(core);
+	bool hs34 = is_a900a_md && t7xx_a900a_hs34_enabled();
 	struct feature_query *md_feature = data;
 	struct mtk_runtime_feature *rt_feature;
 	unsigned int i, rt_data_len = 0;
@@ -557,7 +643,8 @@ static int t7xx_prepare_device_rt_data(struct t7xx_sys_info *core, struct device
 		u8 md_ft = md_feature->feature_set[i];
 
 		if (is_a900a_md) {
-			u8 resolved = t7xx_a900a_rtft_resolve(md_ft, i);
+			u8 resolved = hs34 ? t7xx_a900a_hs34_resolve(md_ft, i) :
+					     t7xx_a900a_rtft_resolve(md_ft, i);
 
 			rt_data_len += sizeof(*rt_feature) +
 				       t7xx_a900a_rtft_data_len(i, resolved);
@@ -579,7 +666,8 @@ static int t7xx_prepare_device_rt_data(struct t7xx_sys_info *core, struct device
 		u8 md_feature_mask = FIELD_GET(FEATURE_MSK, md_ft);
 
 		if (is_a900a_md) {
-			u8 resolved = t7xx_a900a_rtft_resolve(md_ft, i);
+			u8 resolved = hs34 ? t7xx_a900a_hs34_resolve(md_ft, i) :
+					     t7xx_a900a_rtft_resolve(md_ft, i);
 			unsigned int payload_len = t7xx_a900a_rtft_data_len(i, resolved);
 			struct mtk_runtime_feature entry = {
 				.feature_id = i,
@@ -589,13 +677,21 @@ static int t7xx_prepare_device_rt_data(struct t7xx_sys_info *core, struct device
 
 			memcpy(cursor, &entry, sizeof(entry));
 			if (payload_len && i == RT_ID_MD_TIMESYNC) {
+				struct t7xx_rt_timesync tsync = {};
 				struct timespec64 ts;
-				__le64 tv_sec;
 
 				ktime_get_real_ts64(&ts);
-				tv_sec = cpu_to_le64((u64)ts.tv_sec);
-				memcpy(cursor + sizeof(entry), &tv_sec, sizeof(tv_sec));
+				tsync.utc_sec = cpu_to_le64((u64)ts.tv_sec);
+				memcpy(cursor + sizeof(entry), &tsync, sizeof(tsync));
+			} else if (payload_len && hs34 && i == RT_ID_MD_SKIP_MDEE_HS) {
+				__le32 skip = cpu_to_le32(t7xx_a900a_skip_mdee_hs_enabled());
+
+				memcpy(cursor + sizeof(entry), &skip, sizeof(skip));
 			}
+			if (hs34 && (md_ft || i <= RT_ID_MD_SKIP_MDEE_HS))
+				dev_info(dev,
+					 "a900a_hs_trace hs3_rtft id=%u md=0x%02x ap=0x%02x len=%u\n",
+					 i, md_ft, resolved, payload_len);
 			cursor += sizeof(entry) + payload_len;
 			continue;
 		}
@@ -682,8 +778,9 @@ static int t7xx_core_info_reset(struct t7xx_fsm_ctl *ctl,
 {
 	bool ongoing = core->handshake_ongoing;
 
-	core->ready = false;
+	WRITE_ONCE(core->ready, false);
 	core->handshake_ongoing = false;
+	WRITE_ONCE(core->hs4_done, false);
 	if (!ongoing || !ctl)
 		return 0;
 
@@ -790,8 +887,10 @@ static void t7xx_core_hk_handler(struct t7xx_modem *md, struct t7xx_sys_info *co
 		goto err_free_event;
 	}
 
-	core_info->ready = true;
+	WRITE_ONCE(core_info->ready, true);
 	core_info->handshake_ongoing = false;
+	t7xx_cldma_unmask_if_accessible(md->md_ctrl[CLDMA_ID_MD]);
+	t7xx_cldma_unmask_if_accessible(md->md_ctrl[CLDMA_ID_AP]);
 	dev_info(dev,
 		 "a900a_hs_trace hs_complete t_ns=%llu port=%s\n",
 		 (unsigned long long)ktime_get_ns(),
@@ -832,6 +931,8 @@ static void t7xx_ap_hk_wq(struct work_struct *work)
 	t7xx_cldma_stop(md->md_ctrl[CLDMA_ID_AP]);
 	t7xx_cldma_switch_cfg(md->md_ctrl[CLDMA_ID_AP], CLDMA_SHARED_Q_CFG);
 	t7xx_cldma_start(md->md_ctrl[CLDMA_ID_AP]);
+	/* Re-arm CLDMA1 if its IRQ was suppressed during sAP boot */
+	t7xx_cldma_unmask_if_accessible(md->md_ctrl[CLDMA_ID_MD]);
 	t7xx_a900a_log_hs_snapshot(md->t7xx_dev, "ap_hk_wq_started");
 	md->core_ap.handshake_ongoing = true;
 	t7xx_core_hk_handler(md, &md->core_ap, ctl, FSM_EVENT_AP_HS2, FSM_EVENT_AP_HS2_EXIT);

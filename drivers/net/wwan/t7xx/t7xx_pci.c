@@ -85,6 +85,16 @@ module_param(a900a_skip_mdee_hs, bool, 0644);
 MODULE_PARM_DESC(a900a_skip_mdee_hs,
 		 "Negotiate RT_ID_MD_SKIP_MDEE_HS as MUST_BE_SUPPORTED on A900A (default: off so MD runs full CCIF + CLDMA1 EXCP/EREC exception handshake)");
 
+static bool a900a_hs34_enable = true;
+module_param(a900a_hs34_enable, bool, 0644);
+MODULE_PARM_DESC(a900a_hs34_enable,
+		 "A900A: answer HS2 runtime features with HS3 payloads, advertise and acknowledge CTL_ID_UNIFIED_PORT_CFG, and gate MD_STATE_READY on CTL_ID_HS4_MSG when DEV_STATUS FIRMWARE_CFG is set (default: on; takes effect on the next modem handshake)");
+
+bool t7xx_a900a_hs34_enabled(void)
+{
+	return READ_ONCE(a900a_hs34_enable);
+}
+
 bool t7xx_a900a_brom_poll_enabled(void)
 {
 	return READ_ONCE(a900a_brom_poll) > 0;
@@ -498,20 +508,28 @@ static void t7xx_a900a_format_mipc_ex(struct t7xx_pci_dev *t7xx_dev,
 	spin_unlock_irqrestore(&t7xx_dev->ex_rec_lock, flags);
 
 	scnprintf(buf, sz,
-		  "mipc(en=%d open=%d txs=%u rxs=0x%x ok=%d drop=%d) skip_mdee_hs=%d ex_rec=%d ex_q7=%d ex_type=0x%02x ex_core=%u ex_line=%u ex_task=%s ex_file=%s",
+		  "mipc(en=%d open=%d txs=%u rxs=0x%x ok=%d drop=%d) skip_mdee_hs=%d hs34=%d hs4(req=%d done=%d) upcfg=%d ex_rec=%d ex_q7=%d ex_type=0x%02x ex_core=%u ex_line=%u ex_task=%s ex_file=%s hif_q4=%u/%u hif_q7=%u/%u",
 		  mdg.chan_enable, mdg.usage_cnt, mdg.tx_seq, mdg.rx_seq,
 		  atomic_read(&t7xx_dev->mipc_rx_ok),
 		  atomic_read(&t7xx_dev->mipc_rx_drop),
 		  t7xx_a900a_skip_mdee_hs_enabled(),
+		  t7xx_a900a_hs34_enabled(),
+		  t7xx_dev->md ? READ_ONCE(t7xx_dev->md->core_md.hs4_required) : 0,
+		  t7xx_dev->md ? READ_ONCE(t7xx_dev->md->core_md.hs4_done) : 0,
+		  atomic_read(&t7xx_dev->unified_port_cfg_cnt),
 		  atomic_read(&t7xx_dev->ex_rec_ready),
 		  atomic_read(&t7xx_dev->ex_q7_frames),
-		  ex_type, ex_core, ex_line, ex_task, ex_file);
+		  ex_type, ex_core, ex_line, ex_task, ex_file,
+		  READ_ONCE(t7xx_dev->hif_q4_dl_mtu),
+		  READ_ONCE(t7xx_dev->hif_q4_ul_mtu),
+		  READ_ONCE(t7xx_dev->hif_q7_dl_mtu),
+		  READ_ONCE(t7xx_dev->hif_q7_ul_mtu));
 }
 
 void t7xx_a900a_log_hs_snapshot(struct t7xx_pci_dev *t7xx_dev, const char *tag)
 {
 	u32 raw_sts = 0, raw_mask = 0, sw_sts = 0, sw_mask = 0, dev_sts = 0;
-	char c0[512], c1[512], mx[256];
+	char c0[512], c1[512], mx[320];
 	bool suspended;
 	u64 ts_ns;
 
@@ -572,7 +590,7 @@ static ssize_t a900a_hs_diag_show(struct device *dev,
 	struct pci_dev *pdev = to_pci_dev(dev);
 	struct t7xx_pci_dev *t7xx_dev = pci_get_drvdata(pdev);
 	u32 raw_sts = 0, raw_mask = 0, sw_sts = 0, sw_mask = 0, dev_sts = 0;
-	char c0[512], c1[512], mx[256];
+	char c0[512], c1[512], mx[320];
 	bool suspended;
 	u64 ts_ns;
 	int len = 0;

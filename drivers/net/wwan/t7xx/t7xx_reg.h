@@ -142,6 +142,11 @@ enum host_event_e {
 
 #define T7XX_PCIE_MISC_DEV_STATUS		0x0d1c
 #define MISC_STAGE_MASK				GENMASK(2, 0)
+/*
+ * Linux stage: device requests the MD HS4 handshake before READY. The same
+ * bit reports ATF_HI while the device is in BROM/PL stage.
+ */
+#define MISC_DEV_STATUS_FIRMWARE_CFG		BIT(16)
 #define MISC_RESET_TYPE_PLDR			BIT(26)
 #define MISC_RESET_TYPE_FLDR			BIT(27)
 #define MISC_RESET_TYPE_PLDR			BIT(26)

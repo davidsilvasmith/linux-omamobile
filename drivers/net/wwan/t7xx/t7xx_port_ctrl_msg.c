@@ -24,6 +24,7 @@
 #include <linux/skbuff.h>
 #include <linux/spinlock.h>
 
+#include "t7xx_pci.h"
 #include "t7xx_port.h"
 #include "t7xx_port_proxy.h"
 #include "t7xx_state_monitor.h"
@@ -231,6 +232,128 @@ int t7xx_port_enum_msg_handler(struct t7xx_modem *md, void *msg, size_t msg_len)
 	return 0;
 }
 
+static bool t7xx_ctrl_hs34_active(struct t7xx_port *port)
+{
+	struct t7xx_pci_dev *t7xx_dev = port->t7xx_dev;
+
+	return t7xx_dev && t7xx_dev->chip && t7xx_dev->chip->is_a900a &&
+	       t7xx_a900a_hs34_enabled();
+}
+
+/**
+ * t7xx_port_hs4_msg_handler() - Record the MD handshake 4 notification.
+ * @port: Control port the message arrived on.
+ *
+ * HS4 has no payload. Only the MD control channel takes part in HS4; the
+ * notification is ignored on the sAP control channel.
+ */
+static void t7xx_port_hs4_msg_handler(struct t7xx_port *port)
+{
+	struct t7xx_modem *md = port->t7xx_dev->md;
+
+	if (port->port_conf->rx_ch != PORT_CH_CONTROL_RX || !t7xx_ctrl_hs34_active(port))
+		return;
+
+	WRITE_ONCE(md->core_md.hs4_done, true);
+	wake_up(&md->fsm_ctl->async_hk_wq);
+}
+
+/**
+ * t7xx_port_unified_cfg_handler() - Answer a unified port configuration request.
+ * @port: Control port the request arrived on.
+ * @ex_msg: ex_msg field of the request, echoed back.
+ * @data: Payload following the control message header.
+ * @len: Payload length in bytes.
+ *
+ * The request carries a port_cfg_header followed by channel or HIF queue
+ * descriptions. The static port table already describes every channel the
+ * driver serves, so channel and HIF descriptions are accepted and answered
+ * with msg_type RESPONSE while recording advertised CLDMA1 queue 4 and queue 7
+ * MTUs. RPC, FS and SYSMSG descriptions are declined by clearing is_enable.
+ * The payload is echoed back to the modem with the same control message ID.
+ *
+ * Return: 0 on success or a negative error code.
+ */
+static int t7xx_port_unified_cfg_handler(struct t7xx_port *port, u32 ex_msg,
+					 const u8 *data, size_t len)
+{
+	struct t7xx_pci_dev *t7xx_dev = port->t7xx_dev;
+	struct port_cfg_header *hdr;
+	size_t cfg_len, off;
+	struct sk_buff *skb;
+	int ret = 0;
+
+	if (len < sizeof(*hdr))
+		return -EPROTO;
+
+	skb = t7xx_ctrl_alloc_skb(len);
+	if (!skb)
+		return -ENOMEM;
+
+	hdr = skb_put_data(skb, data, len);
+	cfg_len = min_t(size_t, le16_to_cpu(hdr->cfg_len), len - sizeof(*hdr));
+
+	if (hdr->msg_type != PORT_CFG_MSG_REQUEST || hdr->is_enable != 1) {
+		ret = -EPROTO;
+	} else {
+		switch (hdr->cfg_type) {
+		case PORT_CFG_TYPE_CH_INFO:
+			hdr->msg_type = PORT_CFG_MSG_RESPONSE;
+			break;
+
+		case PORT_CFG_TYPE_HIF_INFO:
+			for (off = 0; off + sizeof(struct port_cfg_hif_info) <= cfg_len;
+			     off += sizeof(struct port_cfg_hif_info)) {
+				const struct port_cfg_hif_info *hif =
+					(const void *)(hdr->data + off);
+				u32 dl_mtu = le32_to_cpu(hif->dl_hw_queue_mtu);
+				u32 ul_mtu = le32_to_cpu(hif->ul_hw_queue_mtu);
+
+				if (hif->peer_id == PORT_CFG_HIF_PEER_CLDMA1) {
+					if (hif->dl_hw_queue == 4)
+						WRITE_ONCE(t7xx_dev->hif_q4_dl_mtu, dl_mtu);
+					if (hif->ul_hw_queue == 4)
+						WRITE_ONCE(t7xx_dev->hif_q4_ul_mtu, ul_mtu);
+					if (hif->dl_hw_queue == 7)
+						WRITE_ONCE(t7xx_dev->hif_q7_dl_mtu, dl_mtu);
+					if (hif->ul_hw_queue == 7)
+						WRITE_ONCE(t7xx_dev->hif_q7_ul_mtu, ul_mtu);
+				}
+
+				dev_info(port->dev,
+					 "a900a_hs_trace unified_port_cfg hif dlq=%u ulq=%u peer=%u dl_mtu=%u ul_mtu=%u\n",
+					 hif->dl_hw_queue, hif->ul_hw_queue, hif->peer_id,
+					 dl_mtu, ul_mtu);
+			}
+			hdr->msg_type = PORT_CFG_MSG_RESPONSE;
+			break;
+
+		case PORT_CFG_TYPE_RPC:
+		case PORT_CFG_TYPE_FS:
+		case PORT_CFG_TYPE_SYSMSG:
+			hdr->is_enable = 0;
+			break;
+
+		default:
+			hdr->is_enable = 0;
+			ret = -EPROTO;
+			break;
+		}
+	}
+
+	atomic_inc(&t7xx_dev->unified_port_cfg_cnt);
+	dev_info(port->dev,
+		 "a900a_hs_trace unified_port_cfg type=%u msg=%u en=%u cfg_len=%zu len=%zu ret=%d\n",
+		 hdr->cfg_type, hdr->msg_type, hdr->is_enable, cfg_len, len, ret);
+
+	if (t7xx_port_send_ctl_skb(port, skb, CTL_ID_UNIFIED_PORT_CFG, ex_msg)) {
+		dev_kfree_skb_any(skb);
+		return -EIO;
+	}
+
+	return ret;
+}
+
 static int control_msg_handler(struct t7xx_port *port, struct sk_buff *skb)
 {
 	const struct t7xx_port_conf *port_conf = port->port_conf;
@@ -263,7 +386,22 @@ static int control_msg_handler(struct t7xx_port *port, struct sk_buff *skb)
 		break;
 
 	case CTL_ID_HS3_MSG:
-	case CTL_ID_HS3_ACK:
+		dev_kfree_skb_any(skb);
+		break;
+
+	case CTL_ID_HS4_MSG:
+		t7xx_port_hs4_msg_handler(port);
+		dev_kfree_skb_any(skb);
+		break;
+
+	case CTL_ID_UNIFIED_PORT_CFG:
+		if (!t7xx_ctrl_hs34_active(port)) {
+			ret = -EINVAL;
+			dev_err(port->dev, "Unknown control message ID to FSM %x\n", msg_id);
+		} else {
+			skb_pull(skb, sizeof(*ctrl_msg_h));
+			ret = t7xx_port_unified_cfg_handler(port, ex_msg, skb->data, skb->len);
+		}
 		dev_kfree_skb_any(skb);
 		break;
 

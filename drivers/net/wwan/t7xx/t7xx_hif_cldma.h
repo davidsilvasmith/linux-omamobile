@@ -166,6 +166,7 @@ void t7xx_cldma_diag_dump(struct cldma_ctrl *md_ctrl, u32 *l2risar0, u32 *l2rimr
 void t7xx_cldma_q_diag_dump(struct cldma_ctrl *md_ctrl, unsigned int qno,
 			    bool acc, struct t7xx_cldma_q_diag *out);
 bool t7xx_cldma_is_accessible(struct cldma_ctrl *md_ctrl);
+bool t7xx_cldma_is_irq_suppressed(struct cldma_ctrl *md_ctrl);
 void t7xx_cldma_unmask_if_accessible(struct cldma_ctrl *md_ctrl);
 
 #endif /* __T7XX_HIF_CLDMA_H__ */
