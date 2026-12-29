@@ -81,6 +81,7 @@ struct bcm_device_data {
  * @shutdown: BT_REG_ON pin,
  *	power up or power down Bluetooth device internal regulators
  * @ble_dbo: optional enable of the flip-flop that latches BT_REG_ON
+ * @regon_ff: optional clock of a second such flip-flop
  * @reset: BT_RST_N pin,
  *	active low resets the Bluetooth logic core
  * @set_device_wakeup: callback to toggle BT_WAKE pin
@@ -127,6 +128,7 @@ struct bcm_device {
 	struct gpio_desc	*device_wakeup;
 	struct gpio_desc	*shutdown;
 	struct gpio_desc	*ble_dbo;
+	struct gpio_desc	*regon_ff;
 	struct gpio_desc	*reset;
 	int			(*set_device_wakeup)(struct bcm_device *, bool);
 	int			(*set_shutdown)(struct bcm_device *, bool);
@@ -1092,6 +1094,15 @@ static void bcm_gpio_latch_ble_dbo(struct bcm_device *dev)
 	gpiod_set_value_cansleep(dev->ble_dbo, 1);
 	udelay(1);
 	gpiod_set_value_cansleep(dev->ble_dbo, 0);
+
+	/* Some boards have a second flip-flop, clocked after the first. */
+	if (dev->regon_ff) {
+		gpiod_set_value_cansleep(dev->regon_ff, 0);
+		udelay(1);
+		gpiod_set_value_cansleep(dev->regon_ff, 1);
+		udelay(1);
+		gpiod_set_value_cansleep(dev->regon_ff, 0);
+	}
 }
 
 static int bcm_gpio_set_shutdown(struct bcm_device *dev, bool powered)
@@ -1187,6 +1198,12 @@ static int bcm_get_resources(struct bcm_device *dev)
 					       GPIOD_OUT_HIGH);
 	if (IS_ERR(dev->ble_dbo))
 		return PTR_ERR(dev->ble_dbo);
+
+	dev->regon_ff = devm_gpiod_get_optional(dev->dev, "brcm,regon-ff",
+						GPIOD_OUT_HIGH);
+	if (IS_ERR(dev->regon_ff))
+		return PTR_ERR(dev->regon_ff);
+
 	if (dev->ble_dbo) {
 		if (!dev->shutdown || !dev->device_wakeup)
 			return dev_err_probe(dev->dev, -EINVAL,
