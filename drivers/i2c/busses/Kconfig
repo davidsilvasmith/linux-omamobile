@@ -877,6 +877,17 @@ config I2C_MLXBF
           This driver implements an I2C SMBus host controller and enables both
           master and slave functions.
 
+config I2C_MAX77779
+	tristate "Maxim MAX77779 SPMI-to-I2C master controller"
+	depends on SPMI
+	select REGMAP_SPMI
+	help
+	  Say Y here to include support for the I2C master bridge block
+	  exposed over SPMI by the Maxim Integrated MAX77779 interface PMIC.
+
+	  This driver can also be built as a module. If so, the module will
+	  be called i2c-max77779.
+
 config I2C_MESON
 	tristate "Amlogic Meson I2C controller"
 	depends on ARCH_MESON || COMPILE_TEST

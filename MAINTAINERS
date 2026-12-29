@@ -16303,6 +16303,7 @@ M:	David Smith <dave@davidsilvasmith.com>
 L:	linux-i2c@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/i2c/maxim,max77779-i2cm.yaml
+F:	drivers/i2c/busses/i2c-max77779.c
 
 MAXIM MAX77779 PMIC BLOCK DRIVERS
 M:	W4HO <87742609+W4HO-ham@users.noreply.github.com>
