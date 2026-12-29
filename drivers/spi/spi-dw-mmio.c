@@ -451,9 +451,16 @@ static int dw_spi_mmio_suspend(struct device *dev)
 	struct dw_spi_mmio *dwsmmio = dev_get_drvdata(dev);
 	int ret;
 
-	ret = dw_spi_suspend_controller(&dwsmmio->dws);
-	if (ret)
+	/* The registers need power until dw_spi_mmio_resume() is done. */
+	ret = pm_runtime_resume_and_get(dev);
+	if (ret < 0)
 		return ret;
+
+	ret = dw_spi_suspend_controller(&dwsmmio->dws);
+	if (ret) {
+		pm_runtime_put(dev);
+		return ret;
+	}
 
 	if (dwsmmio->platform_suspend)
 		dwsmmio->platform_suspend(dwsmmio);
@@ -483,11 +490,15 @@ static int dw_spi_mmio_resume(struct device *dev)
 
 			clk_disable_unprepare(dwsmmio->pclk);
 			clk_disable_unprepare(dwsmmio->clk);
-			return ret;
+			goto out_put;
 		}
 	}
 
-	return dw_spi_resume_controller(&dwsmmio->dws);
+	ret = dw_spi_resume_controller(&dwsmmio->dws);
+
+out_put:
+	pm_runtime_put(dev);
+	return ret;
 }
 
 static DEFINE_SIMPLE_DEV_PM_OPS(dw_spi_mmio_pm_ops,
