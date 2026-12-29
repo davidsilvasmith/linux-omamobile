@@ -760,6 +760,13 @@
 		};
 	};
 
+	cpufreq: cpufreq@200c0790 {
+		compatible = "google,malibu-cpufreq";
+		reg = <0x0 0x200c0790 0x0 0x20>;
+		google,cpm = <&cpm>;
+		status = "disabled";
+	};
+
 	watchdog_cl0: wdt0: watchdog@200c4000 {
 		compatible = "google,malibu-wdt", "google,wdt";
 		reg = <0x0 0x200c4000 0x0 0x1000>;
