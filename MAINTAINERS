@@ -11241,6 +11241,7 @@ F:	arch/arm64/boot/dts/google/
 F:	arch/arm64/configs/malibu_kodiak_slotb.config
 F:	arch/arm64/configs/malibu_waydroid.config
 F:	drivers/clk/clk-google-malibu-cpm.c
+F:	drivers/cpufreq/malibu-cpufreq.c
 F:	drivers/clk/samsung/clk-gs101.c
 F:	drivers/clk/samsung/clk-gs201.c
 F:	drivers/clk/samsung/clk-zuma.c

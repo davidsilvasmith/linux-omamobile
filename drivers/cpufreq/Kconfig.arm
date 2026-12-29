@@ -83,6 +83,19 @@ config ARM_BRCMSTB_AVS_CPUFREQ
 
 	  Say Y, if you have a Broadcom SoC with AVS support for DFS or DVFS.
 
+config ARM_GOOGLE_MALIBU_CPUFREQ
+	tristate "Google Tensor G6 (Malibu) CPUfreq driver"
+	depends on OF && COMMON_CLK_GOOGLE_MALIBU_CPM
+	depends on ARM64 || COMPILE_TEST
+	select PM_OPP
+	help
+	  This adds the CPUfreq driver for the Google Tensor G6 (Malibu) SoC.
+	  It discovers silicon-binned per-cluster OPPs via the CPM power-block
+	  service and controls the per-cluster PERF_STATE/CURR_STATE registers.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called malibu-cpufreq.
+
 config ARM_HIGHBANK_CPUFREQ
 	tristate "Calxeda Highbank-based"
 	depends on ARCH_HIGHBANK || COMPILE_TEST
