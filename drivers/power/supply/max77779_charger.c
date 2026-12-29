@@ -49,9 +49,15 @@
 #define  MAX77779_CHGIN_OK		BIT(6)
 #define  MAX77779_WCIN_OK		BIT(5)
 #define  MAX77779_INPUT_OK		(MAX77779_CHGIN_OK | MAX77779_WCIN_OK)
+#define MAX77779_CHG_DETAILS_00		0xb7
+#define  MAX77779_CHGIN_DTLS		GENMASK(6, 5)
+#define  MAX77779_WCIN_DTLS		GENMASK(4, 3)
+#define  MAX77779_INPUT_DTLS_VALID_MIN	0x2
 #define MAX77779_CHG_DETAILS_01		0xb8
 #define  MAX77779_CHG_DTLS		GENMASK(3, 0)
 #define MAX77779_CHG_CNFG_00		0xbc
+#define  MAX77779_WDTCLR		GENMASK(7, 6)
+#define  MAX77779_WDTCLR_PET		0x1
 #define  MAX77779_MODE			GENMASK(3, 0)
 #define  MAX77779_MODE_OFF		0x0
 #define  MAX77779_MODE_BUCK		0x4
@@ -67,8 +73,15 @@
 #define  MAX77779_CHGIN_ILIM_100MA	0x03
 #define  MAX77779_CHGIN_ILIM_MAX	0x7f
 #define  MAX77779_NO_AUTOIBUS		BIT(7)
+#define MAX77779_CHG_CNFG_12		0xc8
+#define  MAX77779_CHG_CNFG_12_CHGINSEL	BIT(5)
+#define MAX77779_CHG_CNFG_15		0xcb
+#define  MAX77779_CHG_CNFG_15_WDTEN_MASK BIT(0)
 
 #define MAX77779_POLL_MS		10000
+#define MAX77779_FORCE_DISCHARGE_MIN_CAP	20
+#define MAX77779_FORCE_DISCHARGE_MIN_DECIC	0
+#define MAX77779_FORCE_DISCHARGE_MAX_DECIC	550
 /*
  * How long an external OTG boost can go on driving CHGIN after a reset: the
  * Pixel 9a's RT9470 keeps its OTG bit through a warm reset, and its own
@@ -101,6 +114,11 @@ static bool follow_source;
 module_param(follow_source, bool, 0444);
 MODULE_PARM_DESC(follow_source,
 		 "Set the input current limit to what the Type-C source advertises (the tcpm-source power supply), at most 3 A; a source that advertises no current keeps the limit the charger was found with. Default off.");
+
+static bool chgin_suspend_allow;
+module_param(chgin_suspend_allow, bool, 0444);
+MODULE_PARM_DESC(chgin_suspend_allow,
+		 "Allow opt-in volatile CHG_CNFG_12.CHGINSEL input suspend via charge_behaviour=force-discharge. Default off (read-only diagnostics only).");
 
 #define SOURCE_PSY_PREFIX		"tcpm-source"
 #define SOURCE_ILIM_MAX_UA		3000000
@@ -224,6 +242,7 @@ struct max77779_charger {
 	struct notifier_block nb;
 	char source_psy[32];
 	bool source_active;
+	bool source_pending;
 	unsigned int found_cnfg_09;	/* when the source was first followed */
 	unsigned int source_ua;		/* the limit last set, 0 for the one found */
 	const struct max77779_guard_table *guard_table;
@@ -232,6 +251,14 @@ struct max77779_charger {
 	unsigned int last;
 	int behaviour;
 	bool held;		/* charge inhibited through charge_behaviour */
+	bool discharging;	/* CHGIN suspended through force-discharge */
+	bool wdt_enabled;	/* CHG_CNFG_15.WDTEN observed set at probe */
+	bool saved_valid;	/* pre-suspend snapshot captured */
+	bool saved_chgin_sel;	/* pre-suspend CHG_CNFG_12.CHGINSEL */
+	bool saved_wdten;	/* pre-suspend CHG_CNFG_15.WDTEN */
+	unsigned int saved_mode; /* pre-suspend CHG_CNFG_00.MODE */
+	unsigned int wdt_pets;	/* WDTCLR pets emitted while active */
+	unsigned int chgin_writes; /* CHGINSEL/MODE suspend writes attempted */
 	bool guard_inhibit;	/* charge inhibited by the temperature guard */
 	bool stop_inhibit;	/* charge inhibited at end_threshold */
 	int end_threshold;
@@ -253,19 +280,20 @@ struct max77779_charger {
 
 static bool max77779_charger_readable(struct device *dev, unsigned int reg)
 {
-	return reg >= MAX77779_CHG_INT_OK && reg <= MAX77779_CHG_CNFG_09;
+	return reg >= MAX77779_CHG_INT_OK && reg <= MAX77779_CHG_CNFG_15;
 }
 
 static bool max77779_charger_writeable(struct device *dev, unsigned int reg)
 {
 	return reg == MAX77779_CHG_CNFG_00 || reg == MAX77779_CHG_CNFG_02 ||
-	       reg == MAX77779_CHG_CNFG_04 || reg == MAX77779_CHG_CNFG_09;
+	       reg == MAX77779_CHG_CNFG_04 || reg == MAX77779_CHG_CNFG_09 ||
+	       reg == MAX77779_CHG_CNFG_12;
 }
 
 #define MAX77779_CHARGER_REGMAP_CONFIG(_reg_bits) {	\
 	.reg_bits = (_reg_bits),			\
 	.val_bits = 8,					\
-	.max_register = MAX77779_CHG_CNFG_09,		\
+	.max_register = MAX77779_CHG_CNFG_15,		\
 	.readable_reg = max77779_charger_readable,	\
 	.writeable_reg = max77779_charger_writeable,	\
 	.cache_type = REGCACHE_NONE,			\
@@ -279,20 +307,229 @@ const struct regmap_config max77779_charger_spmi_regmap =
 	MAX77779_CHARGER_REGMAP_CONFIG(16);
 EXPORT_SYMBOL_GPL(max77779_charger_spmi_regmap);
 
+/* Pet the 80 s charger watchdog when CHG_CNFG_15.WDTEN is active. */
+static void max77779_charger_pet_wdt(struct max77779_charger *chg)
+{
+	if (!chg->wdt_enabled && !chg->saved_wdten)
+		return;
+	if (!chgin_suspend_allow && !chg->discharging)
+		return;
+	if (!regmap_write_bits(chg->map, MAX77779_CHG_CNFG_00, MAX77779_WDTCLR,
+			       FIELD_PREP(MAX77779_WDTCLR,
+					  MAX77779_WDTCLR_PET)))
+		chg->wdt_pets++;
+}
+
 /*
- * CHG_CNFG_00, 02, 04 and 09 are not behind CHGPROT (unlike CNFG_01, 03,
+ * CHG_CNFG_00, 02, 04, 09 and 12 are not behind CHGPROT (unlike CNFG_01, 03,
  * 07-08 and 13 on).
  */
 static int max77779_charger_set_mode(struct max77779_charger *chg,
 				     unsigned int mode)
 {
-	return regmap_update_bits(chg->map, MAX77779_CHG_CNFG_00,
-				  MAX77779_MODE, mode);
+	int ret;
+
+	ret = regmap_update_bits(chg->map, MAX77779_CHG_CNFG_00,
+				 MAX77779_MODE, mode);
+	if (!ret)
+		max77779_charger_pet_wdt(chg);
+	return ret;
 }
 
-/* Charging and buck unless the user, guard or threshold holds charging off */
+/* CHG_CNFG_12 is not behind CHGPROT; CHGINSEL gates the CHGIN input path. */
+static int max77779_charger_set_chgin_sel(struct max77779_charger *chg,
+					  bool enable)
+{
+	chg->chgin_writes++;
+	return regmap_update_bits(chg->map, MAX77779_CHG_CNFG_12,
+				  MAX77779_CHG_CNFG_12_CHGINSEL,
+				  enable ? MAX77779_CHG_CNFG_12_CHGINSEL : 0);
+}
+
+static unsigned int
+max77779_charger_resolve_restore_mode(const struct max77779_charger *chg,
+				      unsigned int restore_mode)
+{
+	if (restore_mode == MAX77779_MODE_BUCK)
+		return MAX77779_MODE_BUCK;
+	if (restore_mode == MAX77779_MODE_CHG_BUCK && chg->saved_valid &&
+	    chg->saved_mode != MAX77779_MODE_BUCK &&
+	    chg->saved_mode != MAX77779_MODE_OFF)
+		return chg->saved_mode;
+	return restore_mode;
+}
+
+/*
+ * Toggle CHGIN input suspend (CHGINSEL=0 + MODE_OFF) mirroring
+ * GSU_MODE_INPUT_SUSPEND, or restore CHGINSEL and the safe target mode
+ * (honoring inhibit-charge/guard_inhibit/stop_inhibit precedence over
+ * saved_mode, and avoiding stuck MODE_BUCK/MODE_OFF on auto); under
+ * chg->lock. Rolls back on write error.
+ */
+static int max77779_charger_set_force_discharge(struct max77779_charger *chg,
+						bool enable,
+						unsigned int restore_mode)
+{
+	unsigned int prev_cnfg00, prev_cnfg12, prev_cnfg15;
+	unsigned int target_mode;
+	bool target_chgin_sel;
+	int ret;
+
+	lockdep_assert_held(&chg->lock);
+
+	if (enable) {
+		if (!chg->saved_valid) {
+			ret = regmap_read(chg->map, MAX77779_CHG_CNFG_00,
+					  &prev_cnfg00);
+			if (ret)
+				return ret;
+			ret = regmap_read(chg->map, MAX77779_CHG_CNFG_12,
+					  &prev_cnfg12);
+			if (ret)
+				return ret;
+			ret = regmap_read(chg->map, MAX77779_CHG_CNFG_15,
+					  &prev_cnfg15);
+			if (ret)
+				return ret;
+			chg->saved_mode = FIELD_GET(MAX77779_MODE, prev_cnfg00);
+			chg->saved_chgin_sel =
+				!!(prev_cnfg12 & MAX77779_CHG_CNFG_12_CHGINSEL);
+			chg->saved_wdten =
+				!!(prev_cnfg15 & MAX77779_CHG_CNFG_15_WDTEN_MASK);
+			chg->wdt_enabled = chg->saved_wdten;
+			chg->saved_valid = true;
+		}
+		ret = max77779_charger_set_chgin_sel(chg, false);
+		if (ret) {
+			chg->saved_valid = false;
+			return ret;
+		}
+		chg->chgin_writes++;
+		ret = max77779_charger_set_mode(chg, MAX77779_MODE_OFF);
+		if (ret) {
+			max77779_charger_set_chgin_sel(chg,
+						       chg->saved_chgin_sel);
+			chg->saved_valid = false;
+			return ret;
+		}
+		return 0;
+	}
+
+	target_chgin_sel = chg->saved_valid ? chg->saved_chgin_sel : true;
+	target_mode = max77779_charger_resolve_restore_mode(chg, restore_mode);
+	ret = max77779_charger_set_chgin_sel(chg, target_chgin_sel);
+	if (ret)
+		return ret;
+	chg->chgin_writes++;
+	ret = max77779_charger_set_mode(chg, target_mode);
+	if (ret)
+		return ret;
+	chg->saved_valid = false;
+	return 0;
+}
+
+static bool max77779_charger_temp_safe(const struct max77779_charger *chg,
+				       int decic)
+{
+	int min_decic = MAX77779_FORCE_DISCHARGE_MIN_DECIC;
+	int max_decic = MAX77779_FORCE_DISCHARGE_MAX_DECIC;
+
+	if (chg->guard_table) {
+		min_decic = chg->guard_table->temp_decic[0];
+		max_decic = chg->guard_table->temp_decic[chg->guard_table->nbands];
+	}
+	return decic >= min_decic && decic < max_decic;
+}
+
+static int max77779_charger_read_battery_state(int *cap, int *decic)
+{
+	union power_supply_propval val;
+	struct power_supply *psy;
+	int ret;
+
+	psy = power_supply_get_by_name(guard_psy);
+	if (!psy)
+		return -ENODEV;
+
+	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_CAPACITY, &val);
+	if (!ret) {
+		*cap = val.intval;
+		ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_TEMP,
+						&val);
+		if (!ret)
+			*decic = val.intval;
+	}
+	power_supply_put(psy);
+
+	return ret;
+}
+
+/*
+ * Report external input voltage presence; under chg->lock. While CHGIN is
+ * suspended (CHGINSEL=0), CHG_INT_OK.CHGIN_OK may drop even when VBUS stays
+ * physically attached on the port, so fall back to CHG_DETAILS_00 input
+ * comparators so POWER_SUPPLY_PROP_ONLINE stays accurate for VBUS consumers.
+ */
+static int max77779_charger_input_present(struct max77779_charger *chg,
+					  bool *present)
+{
+	unsigned int v;
+	int ret;
+
+	lockdep_assert_held(&chg->lock);
+
+	ret = regmap_read(chg->map, MAX77779_CHG_INT_OK, &v);
+	if (ret)
+		return ret;
+	if (v & MAX77779_INPUT_OK) {
+		*present = true;
+		return 0;
+	}
+	if (!chg->discharging) {
+		*present = false;
+		return 0;
+	}
+
+	ret = regmap_read(chg->map, MAX77779_CHG_DETAILS_00, &v);
+	if (ret)
+		return ret;
+	*present = FIELD_GET(MAX77779_CHGIN_DTLS, v) >= MAX77779_INPUT_DTLS_VALID_MIN ||
+		   FIELD_GET(MAX77779_WCIN_DTLS, v) >= MAX77779_INPUT_DTLS_VALID_MIN;
+	return 0;
+}
+
+static int max77779_charger_chgin_present(struct max77779_charger *chg,
+					  bool *present)
+{
+	unsigned int v;
+	int ret;
+
+	lockdep_assert_held(&chg->lock);
+
+	ret = regmap_read(chg->map, MAX77779_CHG_INT_OK, &v);
+	if (ret)
+		return ret;
+	if (v & MAX77779_CHGIN_OK) {
+		*present = true;
+		return 0;
+	}
+	if (!chg->discharging) {
+		*present = false;
+		return 0;
+	}
+
+	ret = regmap_read(chg->map, MAX77779_CHG_DETAILS_00, &v);
+	if (ret)
+		return ret;
+	*present = FIELD_GET(MAX77779_CHGIN_DTLS, v) >= MAX77779_INPUT_DTLS_VALID_MIN;
+	return 0;
+}
+
+/* Charging and buck unless userspace, guard or threshold holds charging off */
 static unsigned int max77779_charger_wanted_mode(struct max77779_charger *chg)
 {
+	if (chg->discharging)
+		return MAX77779_MODE_OFF;
 	return (chg->held || chg->guard_inhibit || chg->stop_inhibit) ?
 	       MAX77779_MODE_BUCK : MAX77779_MODE_CHG_BUCK;
 }
@@ -306,7 +543,7 @@ static int max77779_charger_apply_mode(struct max77779_charger *chg)
 {
 	lockdep_assert_held(&chg->lock);
 
-	if (chg->otg || chg->otg_left)
+	if (chg->otg || chg->otg_left || chg->discharging)
 		return 0;
 	return max77779_charger_set_mode(chg, max77779_charger_wanted_mode(chg));
 }
@@ -377,6 +614,46 @@ static int max77779_charger_set_ilim(struct max77779_charger *chg, u32 ua)
 				  FIELD_PREP(MAX77779_CHGIN_ILIM, ilim));
 }
 
+/*
+ * Apply the tracked Type-C source input current limit (CHG_CNFG_09); under
+ * chg->lock. Skipped while OTG sources VBUS or CHGIN is suspended, and
+ * re-applied when exiting force-discharge.
+ */
+static int max77779_charger_apply_ilim(struct max77779_charger *chg)
+{
+	int ret;
+
+	lockdep_assert_held(&chg->lock);
+
+	if (chg->otg || chg->discharging)
+		return 0;
+
+	if (!chg->source_ua) {
+		if (chg->source_active) {
+			ret = regmap_write(chg->map, MAX77779_CHG_CNFG_09,
+					   chg->found_cnfg_09);
+			if (ret)
+				return ret;
+			chg->source_active = false;
+		}
+		chg->source_pending = false;
+		return 0;
+	}
+
+	if (!chg->source_active) {
+		ret = regmap_read(chg->map, MAX77779_CHG_CNFG_09,
+				  &chg->found_cnfg_09);
+		if (ret)
+			return ret;
+		chg->source_active = true;
+	}
+
+	ret = max77779_charger_set_ilim(chg, chg->source_ua);
+	if (!ret)
+		chg->source_pending = false;
+	return ret;
+}
+
 /* Rounds down to the charger's 66.67 mA steps */
 static int max77779_charger_set_cc(struct max77779_charger *chg, u32 ua)
 {
@@ -396,19 +673,26 @@ static int max77779_charger_set_cc(struct max77779_charger *chg, u32 ua)
 
 static int max77779_charger_status(struct max77779_charger *chg, int *status)
 {
-	unsigned int ok, dtls;
+	unsigned int dtls;
+	bool present;
 	int ret;
 
-	ret = regmap_read(chg->map, MAX77779_CHG_INT_OK, &ok);
+	lockdep_assert_held(&chg->lock);
+
+	ret = max77779_charger_input_present(chg, &present);
 	if (ret)
 		return ret;
 	ret = regmap_read(chg->map, MAX77779_CHG_DETAILS_01, &dtls);
 	if (ret)
 		return ret;
 
-	if (!(ok & MAX77779_INPUT_OK))
+	if (!present)
 		*status = POWER_SUPPLY_STATUS_DISCHARGING;
-	else if (chg->held || chg->guard_inhibit || READ_ONCE(chg->stop_inhibit))
+	else if (chg->guard_inhibit)
+		*status = POWER_SUPPLY_STATUS_NOT_CHARGING;
+	else if (chg->discharging)
+		*status = POWER_SUPPLY_STATUS_DISCHARGING;
+	else if (chg->held || READ_ONCE(chg->stop_inhibit))
 		*status = POWER_SUPPLY_STATUS_NOT_CHARGING;
 	else
 		switch (FIELD_GET(MAX77779_CHG_DTLS, dtls)) {
@@ -430,17 +714,20 @@ static int max77779_charger_status(struct max77779_charger *chg, int *status)
 
 static int max77779_charger_charge_type(struct max77779_charger *chg, int *type)
 {
-	unsigned int ok, dtls;
+	unsigned int dtls;
+	bool present;
 	int ret;
 
-	ret = regmap_read(chg->map, MAX77779_CHG_INT_OK, &ok);
+	lockdep_assert_held(&chg->lock);
+
+	ret = max77779_charger_input_present(chg, &present);
 	if (ret)
 		return ret;
 	ret = regmap_read(chg->map, MAX77779_CHG_DETAILS_01, &dtls);
 	if (ret)
 		return ret;
 
-	if (!(ok & MAX77779_INPUT_OK) || chg->held || chg->guard_inhibit ||
+	if (!present || chg->held || chg->discharging || chg->guard_inhibit ||
 	    READ_ONCE(chg->stop_inhibit)) {
 		*type = POWER_SUPPLY_CHARGE_TYPE_NONE;
 		return 0;
@@ -474,40 +761,50 @@ static int max77779_charger_get_property(struct power_supply *psy,
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_ONLINE:
-		/* While it sources VBUS, CHGIN carries our own boost: no input. */
-		if (READ_ONCE(chg->otg)) {
-			val->intval = 0;
+		scoped_guard(mutex, &chg->lock) {
+			bool present;
+
+			/* While it sources VBUS, CHGIN carries our own boost: no input. */
+			if (chg->otg) {
+				val->intval = 0;
+				return 0;
+			}
+			ret = max77779_charger_input_present(chg, &present);
+			if (ret)
+				return ret;
+			val->intval = present;
 			return 0;
 		}
-		ret = regmap_read(chg->map, MAX77779_CHG_INT_OK, &v);
-		if (ret)
-			return ret;
-		val->intval = !!(v & MAX77779_INPUT_OK);
-		return 0;
 	case POWER_SUPPLY_PROP_USB_TYPE:
-		if (READ_ONCE(chg->otg)) {
-			val->intval = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+		scoped_guard(mutex, &chg->lock) {
+			bool present;
+
+			if (chg->otg) {
+				val->intval = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+				return 0;
+			}
+			ret = max77779_charger_chgin_present(chg, &present);
+			if (ret)
+				return ret;
+			/*
+			 * This minimal driver does not classify cable types; report
+			 * any wired CHGIN input as a Standard Downstream Port.
+			 */
+			val->intval = present ? POWER_SUPPLY_USB_TYPE_SDP :
+						POWER_SUPPLY_USB_TYPE_UNKNOWN;
 			return 0;
 		}
-		ret = regmap_read(chg->map, MAX77779_CHG_INT_OK, &v);
-		if (ret)
-			return ret;
-		/*
-		 * This minimal driver does not classify cable types; report
-		 * any wired CHGIN input as a Standard Downstream Port.
-		 */
-		val->intval = (v & MAX77779_CHGIN_OK) ?
-			      POWER_SUPPLY_USB_TYPE_SDP :
-			      POWER_SUPPLY_USB_TYPE_UNKNOWN;
-		return 0;
 	case POWER_SUPPLY_PROP_STATUS:
-		if (READ_ONCE(chg->otg)) {
-			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
-			return 0;
+		scoped_guard(mutex, &chg->lock) {
+			if (chg->otg) {
+				val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
+				return 0;
+			}
+			return max77779_charger_status(chg, &val->intval);
 		}
-		return max77779_charger_status(chg, &val->intval);
 	case POWER_SUPPLY_PROP_CHARGE_TYPE:
-		return max77779_charger_charge_type(chg, &val->intval);
+		scoped_guard(mutex, &chg->lock)
+			return max77779_charger_charge_type(chg, &val->intval);
 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
 		ret = regmap_read(chg->map, MAX77779_CHG_CNFG_09, &v);
 		if (ret)
@@ -530,7 +827,8 @@ static int max77779_charger_get_property(struct power_supply *psy,
 		val->intval = ret;
 		return 0;
 	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
-		val->intval = chg->behaviour;
+		scoped_guard(mutex, &chg->lock)
+			val->intval = chg->behaviour;
 		return 0;
 	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
 		scoped_guard(mutex, &chg->lock)
@@ -546,7 +844,7 @@ static int max77779_charger_set_property(struct power_supply *psy,
 					 const union power_supply_propval *val)
 {
 	struct max77779_charger *chg = power_supply_get_drvdata(psy);
-	bool hold, was, was_left;
+	bool hold, discharge, was, was_left;
 	int ret;
 
 	if (psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD) {
@@ -565,20 +863,57 @@ static int max77779_charger_set_property(struct power_supply *psy,
 	if (psp != POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR)
 		return -EINVAL;
 	if (val->intval != POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO &&
-	    val->intval != POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE)
+	    val->intval != POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE &&
+	    val->intval != POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE)
 		return -EINVAL;
 
 	hold = val->intval == POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE;
+	discharge = val->intval == POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE;
+
+	if (READ_ONCE(chg->otg))
+		return -EBUSY;
+
+	if (discharge) {
+		int cap, decic;
+
+		if (!chgin_suspend_allow)
+			return -EPERM;
+		ret = max77779_charger_read_battery_state(&cap, &decic);
+		if (ret)
+			return ret;
+		if (cap < MAX77779_FORCE_DISCHARGE_MIN_CAP)
+			return -EINVAL;
+		if (!max77779_charger_temp_safe(chg, decic))
+			return -EINVAL;
+	}
 
 	scoped_guard(mutex, &chg->lock) {
+		bool was_discharging = chg->discharging;
+
 		if (chg->otg)
 			return -EBUSY;
+		if (discharge && chg->guard_inhibit)
+			return -EINVAL;
 		/*
 		 * Only a change of the choice touches the mode, and ends what a
 		 * reset left of an OTG session: writing the same value again
 		 * leaves both as they are.
 		 */
-		if (hold != chg->held) {
+		if (discharge != chg->discharging) {
+			unsigned int restore_mode = (hold || chg->guard_inhibit ||
+						     chg->stop_inhibit) ?
+						    MAX77779_MODE_BUCK :
+						    MAX77779_MODE_CHG_BUCK;
+
+			ret = max77779_charger_set_force_discharge(chg, discharge,
+								   restore_mode);
+			if (ret)
+				return ret;
+			chg->otg_left = false;
+			if (discharge && chg->wdt_enabled)
+				dev_warn_once(chg->dev,
+					      "force-discharge enabled with charger WDTEN=1; suspend over 80 s may trip watchdog\n");
+		} else if (!discharge && hold != chg->held) {
 			was = chg->held;
 			was_left = chg->otg_left;
 			chg->held = hold;
@@ -590,7 +925,16 @@ static int max77779_charger_set_property(struct power_supply *psy,
 				return ret;
 			}
 		}
+		chg->held = hold;
+		chg->discharging = discharge;
 		chg->behaviour = val->intval;
+		if (was_discharging && !discharge) {
+			ret = max77779_charger_apply_ilim(chg);
+			if (ret)
+				dev_err_ratelimited(chg->dev,
+						    "failed to re-apply input current limit: %d\n",
+						    ret);
+		}
 	}
 
 	power_supply_changed(chg->psy);
@@ -627,7 +971,8 @@ static const struct power_supply_desc max77779_charger_desc = {
 	.set_property = max77779_charger_set_property,
 	.property_is_writeable = max77779_charger_property_is_writeable,
 	.charge_behaviours = BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
-			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE),
+			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE) |
+			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE),
 };
 
 /*
@@ -649,6 +994,8 @@ static int max77779_charger_otg_enable(struct regulator_dev *rdev)
 		return -EOPNOTSUPP;
 
 	guard(mutex)(&chg->lock);
+	if (chg->discharging)
+		return -EBUSY;
 	/* An input on CHGIN or on the wireless WCIN: don't boost into it. */
 	ret = regmap_read(chg->map, MAX77779_CHG_INT_OK, &v);
 	if (ret)
@@ -744,12 +1091,81 @@ static void max77779_charger_end_left_otg(struct max77779_charger *chg,
 	power_supply_changed(chg->psy);
 }
 
+/*
+ * Drop volatile force-discharge back to auto below the capacity floor,
+ * outside the safe temperature window, or when battery telemetry is missing.
+ */
+static void max77779_charger_force_discharge_guard(struct max77779_charger *chg)
+{
+	const char *reason = NULL;
+	int cap = 0, decic = 0;
+	bool active;
+	int ret;
+
+	scoped_guard(mutex, &chg->lock)
+		active = chg->discharging;
+	if (!active)
+		return;
+
+	ret = max77779_charger_read_battery_state(&cap, &decic);
+	if (ret)
+		reason = "battery telemetry unavailable";
+	else if (cap < MAX77779_FORCE_DISCHARGE_MIN_CAP)
+		reason = "capacity below 20% floor";
+	else if (!max77779_charger_temp_safe(chg, decic))
+		reason = "battery outside safe temperature window";
+
+	scoped_guard(mutex, &chg->lock) {
+		if (!chg->discharging)
+			return;
+		if (!reason && chg->guard_inhibit)
+			reason = "temperature guard inhibited charging";
+		if (!reason)
+			return;
+		if (!chg->otg && !chg->otg_left) {
+			unsigned int mode = (chg->guard_inhibit ||
+					     chg->stop_inhibit) ?
+					    MAX77779_MODE_BUCK :
+					    MAX77779_MODE_CHG_BUCK;
+
+			if (max77779_charger_set_force_discharge(chg, false,
+								 mode))
+				return;
+		} else {
+			bool sel = chg->saved_valid ? chg->saved_chgin_sel : true;
+
+			if (max77779_charger_set_chgin_sel(chg, sel))
+				return;
+			chg->saved_valid = false;
+		}
+		chg->discharging = false;
+		chg->held = false;
+		chg->behaviour = POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO;
+		ret = max77779_charger_apply_ilim(chg);
+		if (ret)
+			dev_err_ratelimited(chg->dev,
+					    "failed to re-apply input current limit: %d\n",
+					    ret);
+	}
+	dev_warn_ratelimited(chg->dev,
+			     "force-discharge ended, returning to auto: %s\n",
+			     reason);
+	power_supply_changed(chg->psy);
+}
+
 /* Tell the gauge and userspace when the input or the charge state changes. */
 static void max77779_charger_poll(struct work_struct *work)
 {
 	struct max77779_charger *chg =
 		container_of(to_delayed_work(work), struct max77779_charger, poll);
-	unsigned int ok = 0, dtls = 0, now;
+	unsigned int ok = 0, dtls = 0, dtls00 = 0, now;
+	bool discharging;
+
+	max77779_charger_force_discharge_guard(chg);
+	scoped_guard(mutex, &chg->lock) {
+		discharging = chg->discharging;
+		max77779_charger_pet_wdt(chg);
+	}
 
 	if (!regmap_read(chg->map, MAX77779_CHG_INT_OK, &ok) &&
 	    !regmap_read(chg->map, MAX77779_CHG_DETAILS_01, &dtls)) {
@@ -758,6 +1174,9 @@ static void max77779_charger_poll(struct work_struct *work)
 						      ok & MAX77779_INPUT_OK);
 		now = (ok & MAX77779_INPUT_OK) << 8 |
 		      FIELD_GET(MAX77779_CHG_DTLS, dtls);
+		if (discharging &&
+		    !regmap_read(chg->map, MAX77779_CHG_DETAILS_00, &dtls00))
+			now |= (dtls00 & (MAX77779_CHGIN_DTLS | MAX77779_WCIN_DTLS)) << 16;
 		if (now != chg->last) {
 			chg->last = now;
 			power_supply_changed(chg->psy);
@@ -1126,30 +1545,31 @@ static void max77779_charger_source(struct work_struct *work)
 
 	if (online.intval && max.intval >= 100000)
 		ua = min(max.intval, SOURCE_ILIM_MAX_UA);
-	if (ua == chg->source_ua)
-		return;
 
-	if (!ua) {
-		source_release(chg);
-		dev_info(chg->dev,
-			 "the source advertises no current: input limit as found\n");
-		power_supply_changed(chg->psy);
-		return;
-	}
+	scoped_guard(mutex, &chg->lock) {
+		unsigned int prev_ua;
 
-	if (!chg->source_active) {
-		ret = regmap_read(chg->map, MAX77779_CHG_CNFG_09,
-				  &chg->found_cnfg_09);
+		if (ua == chg->source_ua && !chg->source_pending)
+			return;
+
+		prev_ua = chg->source_ua;
+		chg->source_ua = ua;
+		if (chg->discharging) {
+			chg->source_pending = true;
+			return;
+		}
+		ret = max77779_charger_apply_ilim(chg);
 		if (ret)
-			goto retry;
-		chg->source_active = true;
+			chg->source_ua = prev_ua;
 	}
-	ret = max77779_charger_set_ilim(chg, ua);
 	if (ret)
 		goto retry;
-	chg->source_ua = ua;
-	dev_info(chg->dev, "the source advertises %d uA: input limit %u uA\n",
-		 max.intval, ua);
+	if (!ua)
+		dev_info(chg->dev,
+			 "the source advertises no current: input limit as found\n");
+	else
+		dev_info(chg->dev, "the source advertises %d uA: input limit %u uA\n",
+			 max.intval, ua);
 	power_supply_changed(chg->psy);
 	return;
 
@@ -1200,6 +1620,59 @@ static void max77779_charger_unreg_notifier(void *data)
 	power_supply_unreg_notifier(&chg->nb);
 }
 
+static ssize_t chgin_suspend_diag_show(struct device *dev,
+				       struct device_attribute *attr,
+				       char *buf)
+{
+	struct max77779_charger *chg = dev_get_drvdata(dev);
+	unsigned int c0 = 0, c12 = 0, c15 = 0, d0 = 0, d1 = 0, ok = 0;
+	int ret;
+
+	if (!chg)
+		return -ENODEV;
+
+	ret = regmap_read(chg->map, MAX77779_CHG_CNFG_00, &c0);
+	if (ret)
+		return ret;
+	ret = regmap_read(chg->map, MAX77779_CHG_CNFG_12, &c12);
+	if (ret)
+		return ret;
+	ret = regmap_read(chg->map, MAX77779_CHG_CNFG_15, &c15);
+	if (ret)
+		return ret;
+	ret = regmap_read(chg->map, MAX77779_CHG_DETAILS_00, &d0);
+	if (ret)
+		return ret;
+	ret = regmap_read(chg->map, MAX77779_CHG_DETAILS_01, &d1);
+	if (ret)
+		return ret;
+	ret = regmap_read(chg->map, MAX77779_CHG_INT_OK, &ok);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&chg->lock);
+	return sysfs_emit(buf,
+			  "cnfg_00=0x%02x cnfg_12=0x%02x cnfg_15=0x%02x details_00=0x%02x details_01=0x%02x int_ok=0x%02x chginsel=%d wdten=%d mode=0x%x suspended=%d allowed=%d saved_valid=%d saved_chginsel=%d saved_mode=0x%x saved_wdten=%d wdt_pets=%u writes=%u\n",
+			  c0, c12, c15, d0, d1, ok,
+			  !!(c12 & MAX77779_CHG_CNFG_12_CHGINSEL),
+			  !!(c15 & MAX77779_CHG_CNFG_15_WDTEN_MASK),
+			  (unsigned int)FIELD_GET(MAX77779_MODE, c0),
+			  chg->discharging, chgin_suspend_allow,
+			  chg->saved_valid, chg->saved_chgin_sel,
+			  chg->saved_mode, chg->saved_wdten,
+			  chg->wdt_pets, chg->chgin_writes);
+}
+static DEVICE_ATTR_RO(chgin_suspend_diag);
+
+static struct attribute *max77779_charger_diag_attrs[] = {
+	&dev_attr_chgin_suspend_diag.attr,
+	NULL
+};
+
+static const struct attribute_group max77779_charger_diag_group = {
+	.attrs = max77779_charger_diag_attrs,
+};
+
 /*
  * Leave the charger charging under the settings it was found with. The
  * guard's and the source's work is stopped by now.
@@ -1207,13 +1680,21 @@ static void max77779_charger_unreg_notifier(void *data)
 static void max77779_charger_restore(void *data)
 {
 	struct max77779_charger *chg = data;
+	bool restore_sel = chg->saved_valid ? chg->saved_chgin_sel : true;
+	unsigned int restore_mode = chg->saved_valid ? chg->saved_mode :
+						       MAX77779_MODE_CHG_BUCK;
 
+	if (chg->discharging || chg->saved_valid)
+		max77779_charger_set_chgin_sel(chg, restore_sel);
 	source_release(chg);
 	guard_release(chg);
 	if (chg->otg)
 		regulator_disable(chg->boost);
-	if (chg->held || chg->stop_inhibit || chg->otg || chg->otg_left)
-		max77779_charger_set_mode(chg, MAX77779_MODE_CHG_BUCK);
+	if (chg->held || chg->discharging || chg->saved_valid ||
+	    chg->stop_inhibit || chg->otg || chg->otg_left)
+		max77779_charger_set_mode(chg, restore_mode);
+	chg->discharging = false;
+	chg->saved_valid = false;
 	WRITE_ONCE(chg->stop_inhibit, false);
 }
 
@@ -1234,7 +1715,9 @@ int max77779_charger_probe(struct device *dev, struct regmap *map)
 	struct regulator_config rcfg = {};
 	struct regulator_dev *rdev;
 	struct max77779_charger *chg;
-	unsigned int mode;
+	unsigned int mode, cnfg12 = 0, cnfg15 = 0;
+	bool chgin_sel = true;
+	int cnfg12_ret, cnfg15_ret;
 	int ret, i;
 
 	chg = devm_kzalloc(dev, sizeof(*chg), GFP_KERNEL);
@@ -1290,6 +1773,38 @@ int max77779_charger_probe(struct device *dev, struct regmap *map)
 		dev_warn(dev, "found in mode %#x, not charging and buck\n", mode);
 	}
 
+	cnfg12_ret = regmap_read(chg->map, MAX77779_CHG_CNFG_12, &cnfg12);
+	if (!cnfg12_ret) {
+		chgin_sel = !!(cnfg12 & MAX77779_CHG_CNFG_12_CHGINSEL);
+		if (!chgin_sel) {
+			if (chgin_suspend_allow) {
+				dev_warn(dev,
+					 "found with CHGIN input suspended; re-enabling CHGINSEL\n");
+				max77779_charger_set_chgin_sel(chg, true);
+			} else {
+				dev_warn(dev,
+					 "found with CHGIN input suspended (read-only mode; leaving unchanged)\n");
+			}
+		}
+	}
+
+	cnfg15_ret = regmap_read(chg->map, MAX77779_CHG_CNFG_15, &cnfg15);
+	if (!cnfg15_ret && (cnfg15 & MAX77779_CHG_CNFG_15_WDTEN_MASK)) {
+		chg->wdt_enabled = true;
+		if (chgin_suspend_allow)
+			max77779_charger_pet_wdt(chg);
+	}
+
+	if (!cnfg12_ret && !cnfg15_ret)
+		dev_info(dev,
+			 "charger initialized: mode=%#x chginsel=%u wdten=%u%s\n",
+			 mode, chgin_sel, chg->wdt_enabled,
+			 chg->wdt_enabled ? " (petting every 10 s)" : "");
+	else
+		dev_warn(dev,
+			 "charger initialized: mode=%#x cnfg12_err=%d cnfg15_err=%d\n",
+			 mode, cnfg12_ret, cnfg15_ret);
+
 	chg->boost = devm_regulator_get_optional(dev, "otg-boost");
 	if (IS_ERR(chg->boost)) {
 		if (PTR_ERR(chg->boost) != -ENODEV)
@@ -1324,6 +1839,16 @@ int max77779_charger_probe(struct device *dev, struct regmap *map)
 	if (IS_ERR(rdev))
 		return dev_err_probe(dev, PTR_ERR(rdev),
 				     "failed to register the OTG regulator\n");
+
+	/*
+	 * Use devm_device_add_groups so diagnostics live on the transport
+	 * device (/sys/bus/{spmi,i2c}/devices/.../chgin_suspend_diag) without
+	 * changing power_supply ABI.
+	 */
+	ret = devm_device_add_group(dev, &max77779_charger_diag_group);
+	if (ret)
+		return dev_err_probe(dev, ret,
+				     "failed to add diagnostics sysfs group\n");
 
 	scoped_guard(mutex, &chg->lock)
 		chg->work_ready = true;
