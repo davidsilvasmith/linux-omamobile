@@ -6296,6 +6296,7 @@ M:	David Smith <dave@davidsilvasmith.com>
 L:	linux-hwmon@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/hwmon/cirrus,ln8411.yaml
+F:	drivers/hwmon/ln8411-ro-mon.c
 
 CIRRUS LOGIC LOCHNAGAR DRIVER
 M:	Charles Keepax <ckeepax@opensource.cirrus.com>

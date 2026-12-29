@@ -1054,6 +1054,19 @@ config SENSORS_LOCHNAGAR
 	  This driver can also be built as a module.  If so, the module
 	  will be called lochnagar-hwmon.
 
+config SENSORS_LN8411_RO_MON
+	tristate "Cirrus Logic LN8411 read-only telemetry monitor"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  If you say yes here you get strictly read-only Stage-1 telemetry
+	  support for the Cirrus Logic LN8411 direct-charging charge pump,
+	  exposing chip ID/revision, status/fault snapshots, and read-only
+	  ADC channels without performing any register writes.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called ln8411-ro-mon.
+
 config SENSORS_LTC2945
 	tristate "Linear Technology LTC2945"
 	depends on I2C
