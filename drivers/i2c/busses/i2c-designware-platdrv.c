@@ -299,7 +299,10 @@ static void dw_i2c_plat_shutdown(struct platform_device *pdev)
 		return;
 
 	pm_runtime_disable(&pdev->dev);
-	if (!pm_runtime_status_suspended(&pdev->dev))
+	/* Nothing can power up a suspended controller from here on. */
+	if (pm_runtime_status_suspended(&pdev->dev))
+		i2c_mark_adapter_suspended(&i_dev->adapter);
+	else
 		i2c_dw_shutdown(i_dev);
 }
 
