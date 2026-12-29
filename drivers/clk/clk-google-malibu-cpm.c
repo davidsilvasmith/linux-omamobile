@@ -71,6 +71,10 @@
 #define MALIBU_CPM_THERMAL_NTC_CHANNELS	8
 #define MALIBU_CPM_PWRBLK_DESTINATION	0x0e
 #define MALIBU_CPM_PWRBLK_TIMEOUT_MS	3000
+#define MALIBU_CPM_ODPM_DESTINATION	0x69
+#define MALIBU_CPM_ODPM_TIMEOUT_MS	3000
+#define MALIBU_CPM_ODPM_OP_ADDR		0
+#define MALIBU_CPM_ODPM_OP_DATA		7
 #define MALIBU_CPM_CLOCK_TIMEOUT_MS	1000
 #define MALIBU_CPM_RESET_TIMEOUT_MS	3000
 #define MALIBU_CPM_DISPLAY_DOMAIN	0x23
@@ -445,6 +449,44 @@ int malibu_cpm_pwrblk_xfer(struct device *supplier, u32 cmd, u32 *reply)
 				  MALIBU_CPM_PWRBLK_TIMEOUT_MS, 0, reply);
 }
 EXPORT_SYMBOL_GPL(malibu_cpm_pwrblk_xfer);
+
+/**
+ * malibu_cpm_odpm_xfer - send a read-only CPM ODPM telemetry request
+ * @supplier: parent CPM device (google,malibu-cpm-io)
+ * @cmd: ODPM MBA command opcode (Stage-1 allows only ADDR=0 and DATA=7)
+ * @arg0: first command parameter
+ * @arg1: second command parameter
+ * @reply: caller buffer receiving 3 u32 reply payload words
+ *
+ * Stage-1 deliberately restricts this helper to non-mutating shared-memory
+ * address and snapshot queries. Any future configuration or reset opcodes
+ * require separate review and explicit opt-in gating.
+ *
+ * Return: 0 on success or negative errno on failure.
+ */
+int malibu_cpm_odpm_xfer(struct device *supplier, u32 cmd, u32 arg0, u32 arg1,
+			 u32 *reply)
+{
+	const u32 payload[] = { cmd, arg0, arg1 };
+	struct malibu_cpm *cpm;
+
+	if (!supplier || !reply)
+		return -EINVAL;
+	if (cmd != MALIBU_CPM_ODPM_OP_ADDR && cmd != MALIBU_CPM_ODPM_OP_DATA)
+		return -EPERM;
+
+	guard(device)(supplier);
+	if (supplier->driver != &malibu_cpm_driver.driver)
+		return -EPROBE_DEFER;
+
+	cpm = dev_get_drvdata(supplier);
+	if (!cpm)
+		return -EPROBE_DEFER;
+
+	return malibu_cpm_request(cpm, MALIBU_CPM_ODPM_DESTINATION, payload,
+				  MALIBU_CPM_ODPM_TIMEOUT_MS, 0, reply);
+}
+EXPORT_SYMBOL_GPL(malibu_cpm_odpm_xfer);
 
 static const s8 malibu_cpm_tmu_hw_tzid[] = {
 	[0] = 0,	/* BIG */

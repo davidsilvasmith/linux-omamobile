@@ -11185,6 +11185,7 @@ M:	David Smith <dave@davidsilvasmith.com>
 L:	linux-hwmon@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/hwmon/google,malibu-odpm.yaml
+F:	drivers/hwmon/google-malibu-odpm.c
 
 GOOGLE TENSOR SoC SUPPORT
 M:	Peter Griffin <peter.griffin@linaro.org>
