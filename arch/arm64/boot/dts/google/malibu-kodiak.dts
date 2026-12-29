@@ -1382,6 +1382,22 @@
 		status = "disabled";
 	};
 
+	max77779_i2cm: i2c@2 {
+		compatible = "maxim,max77779-i2cm-spmi";
+		reg = <0x2 0>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		clock-frequency = <400000>;
+		status = "disabled";
+
+		pack_bee: eeprom@50 {
+			compatible = "atmel,24c64";
+			reg = <0x50>;
+			label = "pack_bee";
+			read-only;
+		};
+	};
+
 	max77779_charger: charger@3 {
 		compatible = "maxim,max77779-charger-spmi";
 		reg = <0x3 0>;
