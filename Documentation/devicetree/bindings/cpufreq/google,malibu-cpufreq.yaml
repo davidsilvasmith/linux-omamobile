@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/cpufreq/google,malibu-cpufreq.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Google Tensor G6 (Malibu) CPUFreq DVFS Controller
+
+maintainers:
+  - David Smith <dave@davidsilvasmith.com>
+
+description: |
+  The Google Tensor G6 (Malibu) SoC exposes per-cluster non-secure performance
+  state vote and current state MMIO registers for its three CPU clusters
+  (cpu0: C1-Pro LL, cpu1: C1-Pro Mid, cpu2: C1-Ultra Big), paired with
+  silicon-binned operating performance points (OPPs) queried from the Central
+  Power Manager (CPM) power-block mailbox service.
+
+properties:
+  compatible:
+    const: google,malibu-cpufreq
+
+  reg:
+    maxItems: 1
+    description:
+      CPUFreq per-cluster PERF_STATE/CURR_STATE MMIO window (stride 0x8 bytes
+      per cluster, PERF_STATE at +0x0 and CURR_STATE at +0x4).
+
+  google,cpm:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      Phandle to the Google Malibu CPM device (google,malibu-cpm-io) providing
+      the power-block OPP discovery service.
+
+  google,dsu-reg:
+    $ref: /schemas/types.yaml#/definitions/uint64-array
+    minItems: 2
+    maxItems: 2
+    description:
+      Optional physical base address and size of the DSU frequency register
+      window for metadata association.
+
+  google,cluster-domains:
+    $ref: /schemas/types.yaml#/definitions/string-array
+    minItems: 1
+    maxItems: 3
+    items:
+      enum:
+        - cpu0
+        - cpu1
+        - cpu2
+    description:
+      Optional CPM power-block domain names mapped to clusters 0..2. Defaults
+      to "cpu0", "cpu1", "cpu2" when omitted.
+
+required:
+  - compatible
+  - reg
+  - google,cpm
+
+additionalProperties: false
+
+examples:
+  - |
+    soc {
+        #address-cells = <2>;
+        #size-cells = <2>;
+
+        cpufreq@200c0790 {
+            compatible = "google,malibu-cpufreq";
+            reg = <0x0 0x200c0790 0x0 0x20>;
+            google,cpm = <&cpm>;
+        };
+    };

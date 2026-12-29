@@ -11192,6 +11192,7 @@ C:	irc://irc.oftc.net/pixel6-kernel-dev
 F:	Documentation/devicetree/bindings/clock/google,gs101-clock.yaml
 F:	Documentation/devicetree/bindings/clock/google,gs201-clock.yaml
 F:	Documentation/devicetree/bindings/clock/google,malibu-cpm-io.yaml
+F:	Documentation/devicetree/bindings/cpufreq/google,malibu-cpufreq.yaml
 F:	Documentation/devicetree/bindings/display/bridge/verisilicon,dc9x00-mipi-dsi2h.yaml
 F:	Documentation/devicetree/bindings/display/google,malibu-dc9x00.yaml
 F:	Documentation/devicetree/bindings/display/panel/google,gs-pkcgda.yaml
