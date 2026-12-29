@@ -107,10 +107,10 @@ bool t7xx_a900a_q4_63k_enabled(void)
 	return READ_ONCE(a900a_q4_63k_enable);
 }
 
-static bool a900a_mdrfs_slots_enable;
+static bool a900a_mdrfs_slots_enable = true;
 module_param(a900a_mdrfs_slots_enable, bool, 0644);
 MODULE_PARM_DESC(a900a_mdrfs_slots_enable,
-		 "A900A: preserve CCCI ex_msg (0..6) and packet_header metadata across 7-slot MDRFS RX reassembly and TX replies (default: off)");
+		 "A900A: preserve CCCI ex_msg (0..6) and packet_header metadata across 7-slot MDRFS RX reassembly and TX replies (default: on)");
 
 bool t7xx_a900a_mdrfs_slots_enabled(void)
 {
