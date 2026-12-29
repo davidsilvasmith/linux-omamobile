@@ -1134,14 +1134,26 @@ static bool t7xx_dpmaif_dl_idle_check(struct dpmaif_hw_info *hw_info)
 	return !(dpmaif_dl_is_busy & DPMAIF_DL_IDLE_STS);
 }
 
+static void __iomem *dpmaif_ul_add_desc_reg(const struct dpmaif_hw_info *hw_info,
+					    unsigned int q_num)
+{
+	u32 reg = (hw_info->is_m9xx && q_num == 4) ?
+		  M9XX_DPMAIF_UL_ADD_DESC_CH4 :
+		  DPMAIF_ULQ_ADD_DESC_CH_n(q_num);
+
+	return hw_info->pcie_base + reg;
+}
+
 static void t7xx_dpmaif_ul_all_q_en(struct dpmaif_hw_info *hw_info, bool enable)
 {
 	u32 ul_arb_en = ioread32(dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_CHNL_ARB0));
+	u32 mask = hw_info->is_m9xx ? M9XX_DPMAIF_UL_ALL_QUE_ARB_EN :
+				      DPMAIF_UL_ALL_QUE_ARB_EN;
 
 	if (enable)
-		ul_arb_en |= DPMAIF_UL_ALL_QUE_ARB_EN;
+		ul_arb_en |= mask;
 	else
-		ul_arb_en &= ~DPMAIF_UL_ALL_QUE_ARB_EN;
+		ul_arb_en &= ~mask;
 
 	iowrite32(ul_arb_en, dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_CHNL_ARB0));
 }
@@ -1156,24 +1168,25 @@ static bool t7xx_dpmaif_ul_idle_check(struct dpmaif_hw_info *hw_info)
 void t7xx_dpmaif_ul_update_hw_drb_cnt(struct dpmaif_hw_info *hw_info, unsigned int q_num,
 				      unsigned int drb_entry_cnt)
 {
+	void __iomem *reg = dpmaif_ul_add_desc_reg(hw_info, q_num);
 	u32 ul_update, value;
 	int err;
 
 	ul_update = drb_entry_cnt & DPMAIF_UL_ADD_COUNT_MASK;
 	ul_update |= DPMAIF_UL_ADD_UPDATE;
 
-	err = ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_ULQ_ADD_DESC_CH_n(q_num),
-					   value, !(value & DPMAIF_UL_ADD_NOT_READY), 0,
+	err = ioread32_poll_timeout_atomic(reg, value,
+					   !(value & DPMAIF_UL_ADD_NOT_READY), 0,
 					   DPMAIF_CHECK_TIMEOUT_US);
 	if (err) {
 		dev_err(hw_info->dev, "UL add is not ready\n");
 		return;
 	}
 
-	iowrite32(ul_update, hw_info->pcie_base + DPMAIF_ULQ_ADD_DESC_CH_n(q_num));
+	iowrite32(ul_update, reg);
 
-	err = ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_ULQ_ADD_DESC_CH_n(q_num),
-					   value, !(value & DPMAIF_UL_ADD_NOT_READY), 0,
+	err = ioread32_poll_timeout_atomic(reg, value,
+					   !(value & DPMAIF_UL_ADD_NOT_READY), 0,
 					   DPMAIF_CHECK_TIMEOUT_US);
 	if (err)
 		dev_err(hw_info->dev, "Timeout updating UL add\n");
@@ -1181,7 +1194,9 @@ void t7xx_dpmaif_ul_update_hw_drb_cnt(struct dpmaif_hw_info *hw_info, unsigned i
 
 unsigned int t7xx_dpmaif_ul_get_rd_idx(struct dpmaif_hw_info *hw_info, unsigned int q_num)
 {
-	unsigned int value = ioread32(hw_info->pcie_base + DPMAIF_ULQ_STA0_n(q_num));
+	u32 reg = hw_info->is_m9xx ? M9XX_DPMAIF_ULQ_STA0_n(q_num) :
+				     DPMAIF_ULQ_STA0_n(q_num);
+	unsigned int value = ioread32(hw_info->pcie_base + reg);
 
 	return FIELD_GET(DPMAIF_UL_DRB_RIDX_MSK, value) / DPMAIF_UL_DRB_SIZE_WORD;
 }
