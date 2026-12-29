@@ -133,20 +133,19 @@ static int t7xx_dpmaif_init_intr(struct dpmaif_hw_info *hw_info)
 	if (hw_info->is_m9xx) {
 		iowrite32(DPMAIF_AP_APDL_ALL_L2TISAR0_MASK,
 			  hw_info->pcie_base + M9XX_DPMAIF_AP_APDL_L2TISAR1);
-		iowrite32(M9XX_DPMAIF_DL_EXT_EN_MSK,
-			  hw_info->pcie_base + M9XX_DPMAIF_PD_DL_EXT_L2TIMCR0);
-		iowrite32(M9XX_DPMAIF_DL_EXT_DIS_MSK,
+		/* Keep DL_EXT (DLQ2/BAT1) interrupts masked while DPMAIF_RXQ_NUM == 2 */
+		iowrite32(M9XX_DPMAIF_DL_EXT_ALL_DIS_MSK,
 			  hw_info->pcie_base + M9XX_DPMAIF_PD_DL_EXT_L2TIMSR0);
 		ret = ioread32_poll_timeout_atomic(hw_info->pcie_base +
 						   M9XX_DPMAIF_PD_DL_EXT_L2TIMR0,
 						   value,
-						   (~value & M9XX_DPMAIF_DL_EXT_DIS_MSK) == 0,
+						   (~value & M9XX_DPMAIF_DL_EXT_ALL_DIS_MSK) == 0,
 						   DPMAIF_CHECK_DELAY_US,
 						   DPMAIF_CHECK_INIT_TIMEOUT_US);
 		if (ret) {
 			dev_err(hw_info->dev,
 				"DPMAIF DL ext intr mask timeout val=0x%08x exp=0x%08x\n",
-				value, M9XX_DPMAIF_DL_EXT_DIS_MSK);
+				value, M9XX_DPMAIF_DL_EXT_ALL_DIS_MSK);
 			return ret;
 		}
 	}
@@ -215,6 +214,13 @@ void t7xx_dpmaif_dl_unmask_batcnt_len_err_intr(struct dpmaif_hw_info *hw_info)
 {
 	hw_info->isr_en_mask.ap_dl_l2intr_en_msk |= DP_DL_INT_BATCNT_LEN_ERR;
 	iowrite32(DP_DL_INT_BATCNT_LEN_ERR, dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_APDL_L2TIMCR0));
+}
+
+void t7xx_dpmaif_dl_unmask_frgcnt_len_err_intr(struct dpmaif_hw_info *hw_info)
+{
+	hw_info->isr_en_mask.ap_dl_l2intr_en_msk |= DP_DL_INT_FRG_LEN_ERR_MSK;
+	iowrite32(DP_DL_INT_FRG_LEN_ERR_MSK,
+		  dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_APDL_L2TIMCR0));
 }
 
 void t7xx_dpmaif_dl_unmask_pitcnt_len_err_intr(struct dpmaif_hw_info *hw_info)
@@ -384,8 +390,13 @@ static void t7xx_dpmaif_hw_check_rx_intr(struct dpmaif_hw_info *hw_info,
 		if (intr_status & DP_DL_INT_MTU_ERR_MSK)
 			t7xx_dpmaif_set_intr_para(para, DPF_INTR_DL_MTU_ERR, DPF_RX_QNO_DFT);
 
-		if (intr_status & DP_DL_INT_FRG_LEN_ERR_MSK)
-			t7xx_dpmaif_set_intr_para(para, DPF_INTR_DL_FRGCNT_LEN_ERR, DPF_RX_QNO_DFT);
+		if (intr_status & DP_DL_INT_FRG_LEN_ERR_MSK) {
+			t7xx_dpmaif_set_intr_para(para, DPF_INTR_DL_FRGCNT_LEN_ERR,
+						  DPF_RX_QNO_DFT);
+			hw_info->isr_en_mask.ap_dl_l2intr_en_msk &= ~DP_DL_INT_FRG_LEN_ERR_MSK;
+			iowrite32(DP_DL_INT_FRG_LEN_ERR_MSK,
+				  dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_APDL_L2TIMSR0));
+		}
 
 		if (intr_status & DP_DL_INT_Q0_PITCNT_LEN_ERR) {
 			t7xx_dpmaif_set_intr_para(para, DPF_INTR_DL_Q0_PITCNT_LEN_ERR, BIT(qno));
@@ -419,7 +430,8 @@ static void t7xx_dpmaif_hw_check_rx_intr(struct dpmaif_hw_info *hw_info,
 		}
 	}
 
-	intr_status |= DP_DL_INT_BATCNT_LEN_ERR;
+	if (!hw_info->is_m9xx)
+		intr_status |= DP_DL_INT_BATCNT_LEN_ERR;
 	/* Clear interrupt status */
 	iowrite32(intr_status, hw_info->pcie_base + DPMAIF_AP_APDL_L2TISAR0);
 }
@@ -468,7 +480,17 @@ int t7xx_dpmaif_hw_get_intr_cnt(struct dpmaif_hw_info *hw_info,
 
 	if (qno >= 0 && rx_intr_status) {
 		if (qno == DPF_RX_QNO0) {
-			rx_intr_status &= DP_DL_Q0_STATUS_MASK;
+			if (hw_info->is_m9xx) {
+				rx_intr_status &= M9XX_DP_DL_Q0_STATUS_MASK;
+				if (rx_intr_qdone & DPMAIF_DL_INT_DLQ0_PITCNT_LEN)
+					rx_intr_status &= ~DP_DL_INT_Q0_PITCNT_LEN_ERR;
+				if (rx_intr_qdone & DP_DL_INT_BATCNT_LEN_ERR)
+					rx_intr_status &= ~DP_DL_INT_BATCNT_LEN_ERR;
+				if (rx_intr_qdone & DP_DL_INT_FRG_LEN_ERR_MSK)
+					rx_intr_status &= ~DP_DL_INT_FRG_LEN_ERR_MSK;
+			} else {
+				rx_intr_status &= DP_DL_Q0_STATUS_MASK;
+			}
 			if (rx_intr_qdone & DPMAIF_DL_INT_DLQ0_QDONE)
 				/* Do not schedule bottom half again or clear DL
 				 * queue done interrupt status when we have already masked it.
@@ -476,6 +498,8 @@ int t7xx_dpmaif_hw_get_intr_cnt(struct dpmaif_hw_info *hw_info,
 				rx_intr_status &= ~DP_DL_INT_Q0_DONE;
 		} else {
 			rx_intr_status &= DP_DL_Q1_STATUS_MASK;
+			if (hw_info->is_m9xx && (rx_intr_qdone & DPMAIF_DL_INT_DLQ1_PITCNT_LEN))
+				rx_intr_status &= ~DP_DL_INT_Q1_PITCNT_LEN_ERR;
 			if (rx_intr_qdone & DPMAIF_DL_INT_DLQ1_QDONE)
 				rx_intr_status &= ~DP_DL_INT_Q1_DONE;
 		}

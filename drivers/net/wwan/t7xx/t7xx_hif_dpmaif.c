@@ -110,7 +110,18 @@ static void t7xx_dpmaif_irq_cb(struct dpmaif_isr_para *isr_para)
 
 		case DPF_INTR_DL_BATCNT_LEN_ERR:
 			dev_err_ratelimited(dev, "DL interrupt: packet BAT count length error\n");
+			if (hw_info->is_m9xx && dpmaif_ctrl->bat_release_wq)
+				queue_work(dpmaif_ctrl->bat_release_wq,
+					   &dpmaif_ctrl->bat_release_work);
 			t7xx_dpmaif_dl_unmask_batcnt_len_err_intr(hw_info);
+			break;
+
+		case DPF_INTR_DL_FRGCNT_LEN_ERR:
+			dev_err_ratelimited(dev, "DL interrupt: frag BAT count length error\n");
+			if (dpmaif_ctrl->bat_release_wq)
+				queue_work(dpmaif_ctrl->bat_release_wq,
+					   &dpmaif_ctrl->bat_release_work);
+			t7xx_dpmaif_dl_unmask_frgcnt_len_err_intr(hw_info);
 			break;
 
 		case DPF_INTR_DL_PITCNT_LEN_ERR:

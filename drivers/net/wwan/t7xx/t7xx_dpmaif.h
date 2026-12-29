@@ -42,8 +42,7 @@
 #define M9XX_DPMAIF_UL_DIS_MSK		0x3fffffe0
 #define M9XX_DPMAIF_DL_EN_MSK		0x0f84
 #define M9XX_DPMAIF_DL_DIS_MSK		0x107b
-#define M9XX_DPMAIF_DL_EXT_EN_MSK	0x0000008d
-#define M9XX_DPMAIF_DL_EXT_DIS_MSK	0x00ff0072
+#define M9XX_DPMAIF_DL_EXT_ALL_DIS_MSK	0x00ff00ff
 
 struct dpmaif_isr_en_mask {
 	unsigned int			ap_ul_l2intr_en_msk;
@@ -160,6 +159,8 @@ struct dpmaif_hw_intr_st_para {
 #define DP_DL_INT_Q1_DONE		BIT(14)
 
 #define DP_DL_Q0_STATUS_MASK		(DP_DL_INT_Q0_PITCNT_LEN_ERR | DP_DL_INT_Q0_DONE)
+#define M9XX_DP_DL_Q0_STATUS_MASK	(DP_DL_Q0_STATUS_MASK | DP_DL_INT_BATCNT_LEN_ERR | \
+					 DP_DL_INT_FRG_LEN_ERR_MSK)
 #define DP_DL_Q1_STATUS_MASK		(DP_DL_INT_Q1_PITCNT_LEN_ERR | DP_DL_INT_Q1_DONE)
 
 int t7xx_dpmaif_hw_init(struct dpmaif_hw_info *hw_info, struct dpmaif_hw_params *init_param);
@@ -183,6 +184,7 @@ void t7xx_dpmaif_ul_clr_all_intr(struct dpmaif_hw_info *hw_info);
 void t7xx_dpmaif_dl_clr_all_intr(struct dpmaif_hw_info *hw_info);
 void t7xx_dpmaif_clr_ip_busy_sts(struct dpmaif_hw_info *hw_info);
 void t7xx_dpmaif_dl_unmask_batcnt_len_err_intr(struct dpmaif_hw_info *hw_info);
+void t7xx_dpmaif_dl_unmask_frgcnt_len_err_intr(struct dpmaif_hw_info *hw_info);
 void t7xx_dpmaif_dl_unmask_pitcnt_len_err_intr(struct dpmaif_hw_info *hw_info);
 unsigned int t7xx_dpmaif_ul_get_rd_idx(struct dpmaif_hw_info *hw_info, unsigned int q_num);
 unsigned int t7xx_dpmaif_dl_get_bat_rd_idx(struct dpmaif_hw_info *hw_info, unsigned int q_num);

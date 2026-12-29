@@ -41,6 +41,7 @@
 #include <linux/workqueue.h>
 
 #include "t7xx_a900a_fw.h"
+#include "t7xx_dpmaif.h"
 #include "t7xx_hif_cldma.h"
 #include "t7xx_mhccif.h"
 #include "t7xx_modem_ops.h"
@@ -1279,13 +1280,18 @@ abort_suspend:
 
 static void t7xx_pcie_interrupt_reinit(struct t7xx_pci_dev *t7xx_dev)
 {
+	u32 clr_mask = MSIX_MSK_SET_ALL;
+
 	if (t7xx_dev->pdev->msix_enabled)
 		t7xx_pcie_set_mac_msix_cfg(t7xx_dev,
 					   t7xx_dev->nvec_alloc > 0 ?
 					   t7xx_dev->nvec_alloc : EXT_INT_NUM);
 
+	if (t7xx_dev->chip && t7xx_dev->chip->is_a900a)
+		clr_mask |= M9XX_DPMAIF_UL_MSIX_BIT;
+
 	/* Disable interrupt first and let the IPs enable them */
-	iowrite32(MSIX_MSK_SET_ALL, IREG_BASE(t7xx_dev) + IMASK_HOST_MSIX_CLR_GRP0_0);
+	iowrite32(clr_mask, IREG_BASE(t7xx_dev) + IMASK_HOST_MSIX_CLR_GRP0_0);
 
 	/* Device disables PCIe interrupts during resume and
 	 * following function will re-enable PCIe interrupts.
@@ -1652,12 +1658,16 @@ static irqreturn_t t7xx_shared_isr_handler(int irq, void *data)
 	if (!t7xx_pci_check_mmio_u32(t7xx_dev, istat))
 		return IRQ_NONE;
 	for (i = 0; i < EXT_INT_NUM; i++) {
+		u32 mask = BIT(EXT_INT_START + i);
 		irqreturn_t ret;
 
 		if (!t7xx_dev->intr_handler[i])
 			continue;
 
-		if (!(istat & BIT(EXT_INT_START + i)))
+		if (i == CLDMA3_INT && t7xx_dev->chip && t7xx_dev->chip->is_a900a)
+			mask |= M9XX_DPMAIF_UL_MSIX_BIT;
+
+		if (!(istat & mask))
 			continue;
 
 		atomic_inc(&t7xx_dev->irq_counts[i]);
@@ -1945,8 +1955,13 @@ static int t7xx_interrupt_init(struct t7xx_pci_dev *t7xx_dev)
 		return ret;
 
 	/* IPs enable interrupts when ready */
-	for (i = 0; i < EXT_INT_NUM; i++)
+	for (i = 0; i < EXT_INT_NUM; i++) {
+		if (t7xx_dev->chip && t7xx_dev->chip->is_a900a &&
+		    (i == DPMAIF_INT || i == DPMAIF2_INT || i == CLDMA3_INT))
+			continue;
+
 		t7xx_pcie_mac_set_int(t7xx_dev, i);
+	}
 
 	return 0;
 }
