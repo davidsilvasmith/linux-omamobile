@@ -220,6 +220,10 @@ static void t7xx_setup_msg_drb(struct dpmaif_ctrl *dpmaif_ctrl, unsigned int q_n
 	WRITE_ONCE(dpmaif_ctrl->ul_last_len, pkt_len);
 	WRITE_ONCE(dpmaif_ctrl->ul_last_msg_hdr0, le32_to_cpu(drb->header));
 	WRITE_ONCE(dpmaif_ctrl->ul_last_msg_hdr1, msg_hdr);
+	WRITE_ONCE(dpmaif_ctrl->ul_last_drb0[0], le32_to_cpu(drb->header));
+	WRITE_ONCE(dpmaif_ctrl->ul_last_drb0[1], msg_hdr);
+	WRITE_ONCE(dpmaif_ctrl->ul_last_drb0[2], 0);
+	WRITE_ONCE(dpmaif_ctrl->ul_last_drb0[3], 0);
 }
 
 static void t7xx_setup_payload_drb(struct dpmaif_ctrl *dpmaif_ctrl, unsigned int q_num,
@@ -238,6 +242,11 @@ static void t7xx_setup_payload_drb(struct dpmaif_ctrl *dpmaif_ctrl, unsigned int
 	drb->pd.data_addr_l = cpu_to_le32(lower_32_bits(data_addr));
 	drb->pd.data_addr_h = cpu_to_le32(upper_32_bits(data_addr));
 	drb->reserved2 = 0;
+
+	WRITE_ONCE(dpmaif_ctrl->ul_last_drb1[0], header);
+	WRITE_ONCE(dpmaif_ctrl->ul_last_drb1[1], lower_32_bits(data_addr));
+	WRITE_ONCE(dpmaif_ctrl->ul_last_drb1[2], upper_32_bits(data_addr));
+	WRITE_ONCE(dpmaif_ctrl->ul_last_drb1[3], 0);
 }
 
 static void t7xx_record_drb_skb(struct dpmaif_ctrl *dpmaif_ctrl, unsigned int q_num,
@@ -463,6 +472,8 @@ static void t7xx_do_tx_hw_push(struct dpmaif_ctrl *dpmaif_ctrl)
 
 		t7xx_dpmaif_ul_update_hw_drb_cnt(&dpmaif_ctrl->hw_info, txq->index,
 						 drb_send_cnt * DPMAIF_UL_DRB_SIZE_WORD);
+		WRITE_ONCE(dpmaif_ctrl->ul_last_db_cnt,
+			   drb_send_cnt * DPMAIF_UL_DRB_SIZE_WORD);
 		atomic_inc(&dpmaif_ctrl->ul_db_cnt);
 
 		cond_resched();

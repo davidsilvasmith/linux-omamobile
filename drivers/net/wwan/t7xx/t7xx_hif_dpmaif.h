@@ -188,8 +188,11 @@ struct dpmaif_ctrl {
 	int				start_md_st;
 	atomic_t			start_cnt;
 	u32				ul_last_len;
+	u32				ul_last_db_cnt;
 	u32				ul_last_msg_hdr0;
 	u32				ul_last_msg_hdr1;
+	u32				ul_last_drb0[4];
+	u32				ul_last_drb1[4];
 
 	struct dpmaif_bat_request	bat_req;
 	struct dpmaif_bat_request	bat_frag;

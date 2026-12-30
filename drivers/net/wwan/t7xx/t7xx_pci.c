@@ -620,6 +620,8 @@ struct t7xx_dpmaif_mmio_snap {
 	u32 dl_imr;
 	u32 ul_ridx;
 	u32 ul_tisar;
+	u32 ul_arb0;
+	u32 ul_con1;
 };
 
 static void t7xx_a900a_sample_dpmaif_mmio(struct t7xx_pci_dev *t7xx_dev,
@@ -656,6 +658,8 @@ static void t7xx_a900a_sample_dpmaif_mmio(struct t7xx_pci_dev *t7xx_dev,
 						    DPMAIF_ULQ_STA0_n(0)))) /
 			DPMAIF_UL_DRB_SIZE_WORD;
 	snap->ul_tisar = ioread32(pbase + DPMAIF_AP_L2TISAR0);
+	snap->ul_arb0 = ioread32(ao + (DPMAIF_AO_UL_CHNL_ARB0 - DPMAIF_AO_BASE));
+	snap->ul_con1 = ioread32(pbase + DPMAIF_UL_DRBSIZE_ADDRH_n(0));
 	snap->mmio_ok = true;
 }
 
@@ -858,15 +862,37 @@ static ssize_t a900a_hs_diag_show(struct device *dev,
 	len += sysfs_emit_at(buf, len, "%s\n", mx);
 	if (t7xx_dev->ccmni_ctlb && t7xx_dev->ccmni_ctlb->hif_ctrl) {
 		struct dpmaif_ctrl *dp = t7xx_dev->ccmni_ctlb->hif_ctrl;
+		u32 tisar = dp_snap.ul_tisar;
 
 		len += sysfs_emit_at(buf, len,
-				     "dpmaif_ul(db=%d ridx=%u tisar=0x%08x last_len=%u hdr=0x%08x msg=0x%08x)\n",
+				     "dpmaif_ul(db=%d db_cnt=%u ridx=%u tisar=0x%08x len_err=0x%02x md_nrdy=0x%02x pwr_nrdy=0x%02x empty=0x%02x done=0x%02x last_len=%u hdr=0x%08x msg=0x%08x drb0=%08x:%08x:%08x:%08x drb1=%08x:%08x:%08x:%08x start_st=%d start_cnt=%d arb0=0x%08x con1=0x%08x pm=%d/%d/%d)\n",
 				     atomic_read(&dp->ul_db_cnt),
+				     READ_ONCE(dp->ul_last_db_cnt),
 				     dp_snap.ul_ridx,
-				     dp_snap.ul_tisar,
+				     tisar,
+				     (u32)FIELD_GET(DP_UL_INT_ERR_MSK, tisar),
+				     (u32)FIELD_GET(DP_UL_INT_MD_NOTREADY_MSK, tisar),
+				     (u32)FIELD_GET(DP_UL_INT_MD_PWR_NOTREADY_MSK, tisar),
+				     (u32)FIELD_GET(DP_UL_INT_EMPTY_MSK, tisar),
+				     (u32)FIELD_GET(DP_UL_INT_QDONE_MSK, tisar),
 				     READ_ONCE(dp->ul_last_len),
 				     READ_ONCE(dp->ul_last_msg_hdr0),
-				     READ_ONCE(dp->ul_last_msg_hdr1));
+				     READ_ONCE(dp->ul_last_msg_hdr1),
+				     READ_ONCE(dp->ul_last_drb0[0]),
+				     READ_ONCE(dp->ul_last_drb0[1]),
+				     READ_ONCE(dp->ul_last_drb0[2]),
+				     READ_ONCE(dp->ul_last_drb0[3]),
+				     READ_ONCE(dp->ul_last_drb1[0]),
+				     READ_ONCE(dp->ul_last_drb1[1]),
+				     READ_ONCE(dp->ul_last_drb1[2]),
+				     READ_ONCE(dp->ul_last_drb1[3]),
+				     READ_ONCE(dp->start_md_st),
+				     atomic_read(&dp->start_cnt),
+				     dp_snap.ul_arb0,
+				     dp_snap.ul_con1,
+				     atomic_read(&t7xx_dev->pm_sw_lock_tx),
+				     atomic_read(&t7xx_dev->pm_sw_lock_ack),
+				     atomic_read(&t7xx_dev->ds_lock_timeouts));
 	}
 	return len;
 }
