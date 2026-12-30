@@ -33,6 +33,11 @@
 /* time from power-up until the repeater accepts I2C and RAP requests */
 #define TUSB2E11_READY_US		3000
 
+/* bounded retry with linear backoff for transient I2C arbitration loss */
+#define TUSB2E11_I2C_RETRIES		6
+#define TUSB2E11_I2C_RETRY_MIN_US	2000
+#define TUSB2E11_I2C_RETRY_MAX_US	3000
+
 static const struct {
 	const char *prop;
 	u8 reg;
@@ -56,6 +61,58 @@ struct tusb2e11 {
 	unsigned long tune_set;
 };
 
+static int tusb2e11_clear_bits_retry(struct phy *phy, struct tusb2e11 *tusb,
+				     unsigned int reg, unsigned int mask)
+{
+	unsigned int attempt;
+	int ret;
+
+	for (attempt = 0; attempt < TUSB2E11_I2C_RETRIES; attempt++) {
+		ret = regmap_clear_bits(tusb->regmap, reg, mask);
+		if (ret != -EAGAIN) {
+			if (attempt)
+				dev_info_ratelimited(phy->dev.parent,
+						     "reg %#x clear recovered after %u -EAGAIN %s\n",
+						     reg, attempt,
+						     attempt == 1 ? "retry" : "retries");
+			return ret;
+		}
+		if (attempt + 1 < TUSB2E11_I2C_RETRIES)
+			usleep_range(TUSB2E11_I2C_RETRY_MIN_US * (attempt + 1),
+				     TUSB2E11_I2C_RETRY_MAX_US * (attempt + 1));
+	}
+	dev_warn_ratelimited(phy->dev.parent,
+			     "reg %#x clear exhausted %u retries with -EAGAIN\n",
+			     reg, TUSB2E11_I2C_RETRIES);
+	return ret;
+}
+
+static int tusb2e11_write_retry(struct phy *phy, struct tusb2e11 *tusb,
+				unsigned int reg, unsigned int val)
+{
+	unsigned int attempt;
+	int ret;
+
+	for (attempt = 0; attempt < TUSB2E11_I2C_RETRIES; attempt++) {
+		ret = regmap_write(tusb->regmap, reg, val);
+		if (ret != -EAGAIN) {
+			if (attempt)
+				dev_info_ratelimited(phy->dev.parent,
+						     "reg %#x write recovered after %u -EAGAIN %s\n",
+						     reg, attempt,
+						     attempt == 1 ? "retry" : "retries");
+			return ret;
+		}
+		if (attempt + 1 < TUSB2E11_I2C_RETRIES)
+			usleep_range(TUSB2E11_I2C_RETRY_MIN_US * (attempt + 1),
+				     TUSB2E11_I2C_RETRY_MAX_US * (attempt + 1));
+	}
+	dev_warn_ratelimited(phy->dev.parent,
+			     "reg %#x write exhausted %u retries with -EAGAIN\n",
+			     reg, TUSB2E11_I2C_RETRIES);
+	return ret;
+}
+
 static int tusb2e11_init(struct phy *phy)
 {
 	struct tusb2e11 *tusb = phy_get_drvdata(phy);
@@ -67,14 +124,14 @@ static int tusb2e11_init(struct phy *phy)
 		return ret;
 	fsleep(TUSB2E11_READY_US);
 
-	ret = regmap_clear_bits(tusb->regmap, TUSB2E11_GLOBAL_CONFIG,
-				TUSB2E11_GLOBAL_DISABLE_P1);
+	ret = tusb2e11_clear_bits_retry(phy, tusb, TUSB2E11_GLOBAL_CONFIG,
+					TUSB2E11_GLOBAL_DISABLE_P1);
 	if (ret)
 		goto err;
 
 	for_each_set_bit(i, &tusb->tune_set, ARRAY_SIZE(tusb2e11_tunes)) {
-		ret = regmap_write(tusb->regmap, tusb2e11_tunes[i].reg,
-				   tusb->tune[i]);
+		ret = tusb2e11_write_retry(phy, tusb, tusb2e11_tunes[i].reg,
+					   tusb->tune[i]);
 		if (ret)
 			goto err;
 	}
