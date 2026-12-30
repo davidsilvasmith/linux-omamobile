@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config THERMAL_GOOGLE_MALIBU_CPM
+	tristate "Google Tensor G6 (Malibu) CPM thermal sensors"
+	depends on ARM64 || COMPILE_TEST
+	depends on THERMAL_OF
+	help
+	  Enable support for the on-die temperature sensors and the board
+	  thermistors that the Central Power Manager (CPM) firmware of the
+	  Google Tensor G6 (Malibu) reads.
+
+	  This driver can also be built as a module, called
+	  malibu_cpm_thermal.
