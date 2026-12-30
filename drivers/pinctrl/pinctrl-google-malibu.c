@@ -50,9 +50,12 @@
 #define MALIBU_PIN_TX_OUTPUT		BIT(3)
 #define MALIBU_PIN_RX_VALUE		BIT(0)
 #define MALIBU_PIN_RX_TRIGGER		GENMASK(3, 1)
-#define MALIBU_PIN_RX_EDGE_FALL		BIT(1)
-#define MALIBU_PIN_RX_EDGE_RISE		BIT(2)
-#define MALIBU_PIN_RX_LEVEL_LOW		BIT(3)
+#define MALIBU_PIN_RX_TRIG_NONE		0
+#define MALIBU_PIN_RX_TRIG_EDGE_RISE	1
+#define MALIBU_PIN_RX_TRIG_EDGE_FALL	2
+#define MALIBU_PIN_RX_TRIG_EDGE_BOTH	3
+#define MALIBU_PIN_RX_TRIG_LEVEL_LOW	4
+#define MALIBU_PIN_RX_TRIG_LEVEL_HIGH	5
 
 #define MALIBU_PIN_AUTOSUSPEND_MS	200
 
@@ -457,17 +460,20 @@ static int malibu_pinctrl_irq_set_type(struct irq_data *data, unsigned int type)
 	u32 trig;
 
 	switch (type & IRQ_TYPE_SENSE_MASK) {
-	case IRQ_TYPE_EDGE_FALLING:
-		trig = MALIBU_PIN_RX_EDGE_FALL;
-		break;
 	case IRQ_TYPE_EDGE_RISING:
-		trig = MALIBU_PIN_RX_EDGE_RISE;
+		trig = MALIBU_PIN_RX_TRIG_EDGE_RISE;
+		break;
+	case IRQ_TYPE_EDGE_FALLING:
+		trig = MALIBU_PIN_RX_TRIG_EDGE_FALL;
 		break;
 	case IRQ_TYPE_EDGE_BOTH:
-		trig = MALIBU_PIN_RX_EDGE_FALL | MALIBU_PIN_RX_EDGE_RISE;
+		trig = MALIBU_PIN_RX_TRIG_EDGE_BOTH;
 		break;
 	case IRQ_TYPE_LEVEL_LOW:
-		trig = MALIBU_PIN_RX_LEVEL_LOW;
+		trig = MALIBU_PIN_RX_TRIG_LEVEL_LOW;
+		break;
+	case IRQ_TYPE_LEVEL_HIGH:
+		trig = MALIBU_PIN_RX_TRIG_LEVEL_HIGH;
 		break;
 	default:
 		return -EINVAL;
@@ -484,7 +490,8 @@ static int malibu_pinctrl_irq_set_type(struct irq_data *data, unsigned int type)
 				  MALIBU_PIN_PARAM_INPUT);
 	}
 	malibu_pin_update(pctl, hwirq, MALIBU_PIN_RXDATA,
-			  MALIBU_PIN_RX_TRIGGER, trig);
+			  MALIBU_PIN_RX_TRIGGER,
+			  FIELD_PREP(MALIBU_PIN_RX_TRIGGER, trig));
 	raw_spin_unlock_irqrestore(&pctl->lock, flags);
 
 	if (type & IRQ_TYPE_LEVEL_MASK)
@@ -570,11 +577,17 @@ static void malibu_pinctrl_irq_unmask(struct irq_data *data)
 	struct malibu_pinctrl *pctl = gpiochip_get_data(gc);
 	unsigned int hwirq = irqd_to_hwirq(data);
 	unsigned long flags;
+	u32 trig;
 
 	gpiochip_enable_irq(gc, hwirq);
 	raw_spin_lock_irqsave(&pctl->lock, flags);
-	writel(1, malibu_pin_reg(pctl, hwirq, MALIBU_PIN_ISR));
-	writel(1, malibu_pin_reg(pctl, hwirq, MALIBU_PIN_ISROVF));
+	trig = FIELD_GET(MALIBU_PIN_RX_TRIGGER,
+			 readl(malibu_pin_reg(pctl, hwirq, MALIBU_PIN_RXDATA)));
+	if (trig == MALIBU_PIN_RX_TRIG_LEVEL_LOW ||
+	    trig == MALIBU_PIN_RX_TRIG_LEVEL_HIGH) {
+		writel(1, malibu_pin_reg(pctl, hwirq, MALIBU_PIN_ISR));
+		writel(1, malibu_pin_reg(pctl, hwirq, MALIBU_PIN_ISROVF));
+	}
 	writel(1, malibu_pin_reg(pctl, hwirq, MALIBU_PIN_IMR));
 	raw_spin_unlock_irqrestore(&pctl->lock, flags);
 }
