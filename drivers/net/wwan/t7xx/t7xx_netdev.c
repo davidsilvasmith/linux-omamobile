@@ -304,6 +304,11 @@ static int t7xx_ccmni_wwan_newlink(void *ctxt, struct net_device *dev, u32 if_id
 	atomic_set(&ccmni->usage, 0);
 	WRITE_ONCE(ctlb->ccmni_inst[if_id], ccmni);
 
+	if (ctlb->hif_ctrl && ctlb->hif_ctrl->hw_info.is_m9xx) {
+		dev->features &= ~NETIF_F_HW_CSUM;
+		dev->hw_features &= ~NETIF_F_HW_CSUM;
+	}
+
 	ret = register_netdevice(dev);
 	if (ret)
 		return ret;

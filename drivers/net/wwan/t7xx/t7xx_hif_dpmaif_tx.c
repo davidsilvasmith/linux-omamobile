@@ -43,6 +43,7 @@
 
 #define DPMAIF_SKB_TX_BURST_CNT	5
 #define DPMAIF_DRB_LIST_LEN	6144
+#define M9XX_DPMAIF_DRB_LIST_LEN	2048
 
 /* DRB dtype */
 #define DES_DTYP_PD		0
@@ -60,7 +61,7 @@ static unsigned int t7xx_dpmaif_update_drb_rd_idx(struct dpmaif_ctrl *dpmaif_ctr
 
 	old_sw_rd_idx = txq->drb_rd_idx;
 	new_hw_rd_idx = t7xx_dpmaif_ul_get_rd_idx(&dpmaif_ctrl->hw_info, q_num);
-	if (new_hw_rd_idx >= DPMAIF_DRB_LIST_LEN) {
+	if (new_hw_rd_idx >= txq->drb_size_cnt) {
 		dev_err(dpmaif_ctrl->dev, "Out of range read index: %u\n", new_hw_rd_idx);
 		return 0;
 	}
@@ -193,18 +194,24 @@ static void t7xx_dpmaif_tx_done(struct work_struct *work)
 
 static void t7xx_setup_msg_drb(struct dpmaif_ctrl *dpmaif_ctrl, unsigned int q_num,
 			       unsigned int cur_idx, unsigned int pkt_len, unsigned int count_l,
-			       unsigned int channel_id)
+			       unsigned int channel_id, bool l4_chk)
 {
 	struct dpmaif_drb *drb_base = dpmaif_ctrl->txq[q_num].drb_base;
 	struct dpmaif_drb *drb = drb_base + cur_idx;
+	u32 msg_hdr;
 
 	drb->header = cpu_to_le32(FIELD_PREP(DRB_HDR_DTYP, DES_DTYP_MSG) |
 				  FIELD_PREP(DRB_HDR_CONT, 1) |
 				  FIELD_PREP(DRB_HDR_DATA_LEN, pkt_len));
 
-	drb->msg.msg_hdr = cpu_to_le32(FIELD_PREP(DRB_MSG_COUNT_L, count_l) |
-				       FIELD_PREP(DRB_MSG_CHANNEL_ID, channel_id) |
-				       FIELD_PREP(DRB_MSG_L4_CHK, 1));
+	msg_hdr = FIELD_PREP(DRB_MSG_COUNT_L, count_l) |
+		  FIELD_PREP(DRB_MSG_CHANNEL_ID, channel_id);
+	if (l4_chk)
+		msg_hdr |= FIELD_PREP(DRB_MSG_L4_CHK, 1);
+
+	drb->msg.msg_hdr = cpu_to_le32(msg_hdr);
+	drb->msg.reserved1 = 0;
+	drb->reserved2 = 0;
 }
 
 static void t7xx_setup_payload_drb(struct dpmaif_ctrl *dpmaif_ctrl, unsigned int q_num,
@@ -222,6 +229,7 @@ static void t7xx_setup_payload_drb(struct dpmaif_ctrl *dpmaif_ctrl, unsigned int
 	drb->header = cpu_to_le32(header);
 	drb->pd.data_addr_l = cpu_to_le32(lower_32_bits(data_addr));
 	drb->pd.data_addr_h = cpu_to_le32(upper_32_bits(data_addr));
+	drb->reserved2 = 0;
 }
 
 static void t7xx_record_drb_skb(struct dpmaif_ctrl *dpmaif_ctrl, unsigned int q_num,
@@ -250,6 +258,7 @@ static int t7xx_dpmaif_add_skb_to_ring(struct dpmaif_ctrl *dpmaif_ctrl, struct s
 	struct dpmaif_tx_queue *txq;
 	struct t7xx_skb_cb *skb_cb;
 	unsigned long flags;
+	bool l4_chk;
 
 	skb_cb = T7XX_SKB_CB(skb);
 	txq = &dpmaif_ctrl->txq[skb_cb->txq_number];
@@ -274,7 +283,11 @@ static int t7xx_dpmaif_add_skb_to_ring(struct dpmaif_ctrl *dpmaif_ctrl, struct s
 	txq->drb_wr_idx += send_cnt;
 	if (txq->drb_wr_idx >= txq->drb_size_cnt)
 		txq->drb_wr_idx -= txq->drb_size_cnt;
-	t7xx_setup_msg_drb(dpmaif_ctrl, txq->index, cur_idx, skb->len, 0, skb_cb->netif_idx);
+	l4_chk = !dpmaif_ctrl->hw_info.is_m9xx ||
+		 skb->ip_summed == CHECKSUM_PARTIAL;
+
+	t7xx_setup_msg_drb(dpmaif_ctrl, txq->index, cur_idx, skb->len, 0,
+			   skb_cb->netif_idx, l4_chk);
 	t7xx_record_drb_skb(dpmaif_ctrl, txq->index, cur_idx, skb, true, 0, 0, 0, 0);
 	spin_unlock_irqrestore(&txq->tx_lock, flags);
 
@@ -541,12 +554,14 @@ void t7xx_dpmaif_irq_tx_done(struct dpmaif_ctrl *dpmaif_ctrl, unsigned int que_m
 
 static int t7xx_dpmaif_tx_drb_buf_init(struct dpmaif_tx_queue *txq)
 {
+	unsigned int list_len = txq->dpmaif_ctrl->hw_info.is_m9xx ?
+				M9XX_DPMAIF_DRB_LIST_LEN : DPMAIF_DRB_LIST_LEN;
 	size_t brb_skb_size, brb_pd_size;
 
-	brb_pd_size = DPMAIF_DRB_LIST_LEN * sizeof(struct dpmaif_drb);
-	brb_skb_size = DPMAIF_DRB_LIST_LEN * sizeof(struct dpmaif_drb_skb);
+	brb_pd_size = list_len * sizeof(struct dpmaif_drb);
+	brb_skb_size = list_len * sizeof(struct dpmaif_drb_skb);
 
-	txq->drb_size_cnt = DPMAIF_DRB_LIST_LEN;
+	txq->drb_size_cnt = list_len;
 
 	/* For HW && AP SW */
 	txq->drb_base = dma_alloc_coherent(txq->dpmaif_ctrl->dev, brb_pd_size,
@@ -615,13 +630,14 @@ int t7xx_dpmaif_txq_init(struct dpmaif_tx_queue *txq)
 
 	skb_queue_head_init(&txq->tx_skb_head);
 	init_waitqueue_head(&txq->req_wq);
-	atomic_set(&txq->tx_budget, DPMAIF_DRB_LIST_LEN);
 
 	ret = t7xx_dpmaif_tx_drb_buf_init(txq);
 	if (ret) {
 		dev_err(txq->dpmaif_ctrl->dev, "Failed to initialize DRB buffers: %d\n", ret);
 		return ret;
 	}
+
+	atomic_set(&txq->tx_budget, txq->drb_size_cnt);
 
 	txq->worker = alloc_ordered_workqueue("md_dpmaif_tx%d_worker",
 				WQ_MEM_RECLAIM | (txq->index ? 0 : WQ_HIGHPRI),
