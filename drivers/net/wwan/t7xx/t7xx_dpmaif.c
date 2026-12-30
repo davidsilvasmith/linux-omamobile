@@ -23,6 +23,8 @@
 #include <linux/dev_printk.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/random.h>
+#include <linux/swab.h>
 #include <linux/types.h>
 
 #include "t7xx_dpmaif.h"
@@ -704,8 +706,46 @@ static void t7xx_dpmaif_hw_dlq_start_prs_thres_set(struct dpmaif_hw_info *hw_inf
 		  dpmaif_ao_reg(hw_info, DPMAIF_AO_DL_DLQPIT_TRIG_THRES));
 }
 
-static void t7xx_dpmaif_dl_dlq_hpc_hw_init(struct dpmaif_hw_info *hw_info)
+static int t7xx_dpmaif_hash_sec_key_init_m9xx(struct dpmaif_hw_info *hw_info)
 {
+	u32 key[M9XX_DPMAIF_HASH_KEY_WORDS];
+	unsigned int i;
+	u32 value;
+	int ret;
+
+	iowrite32(1, hw_info->pcie_base + M9XX_DPMAIF_PD_HASH_CFG0);
+	value = ioread32(hw_info->pcie_base + M9XX_DPMAIF_PD_HASH_CFG1);
+	value &= ~GENMASK(7, 0);
+	iowrite32(value, hw_info->pcie_base + M9XX_DPMAIF_PD_HASH_CFG1);
+
+	get_random_bytes(key, sizeof(key));
+	for (i = 0; i < M9XX_DPMAIF_HASH_KEY_WORDS; i++)
+		iowrite32(swab32(key[i]),
+			  hw_info->pcie_base + M9XX_DPMAIF_PD_HASH_KEY_BASE + i * sizeof(u32));
+
+	iowrite32(1, hw_info->pcie_base + M9XX_DPMAIF_PD_HASH_CFG_SET);
+	ret = ioread32_poll_timeout_atomic(hw_info->pcie_base + M9XX_DPMAIF_PD_HASH_CFG_SET,
+					   value, !value,
+					   DPMAIF_CHECK_DELAY_US,
+					   DPMAIF_CHECK_INIT_TIMEOUT_US);
+	if (ret)
+		dev_err(hw_info->dev, "DPMAIF hash security key init timeout val=0x%08x\n", value);
+
+	return ret;
+}
+
+static int t7xx_dpmaif_dl_dlq_hpc_hw_init(struct dpmaif_hw_info *hw_info)
+{
+	int ret;
+
+	if (hw_info->is_m9xx) {
+		u32 val;
+
+		val = ioread32(hw_info->pcie_base + M9XX_DPMAIF_DL_MISC_CFG);
+		val |= BIT(0);
+		iowrite32(val, hw_info->pcie_base + M9XX_DPMAIF_DL_MISC_CFG);
+	}
+
 	t7xx_dpmaif_hw_hpc_cntl_set(hw_info);
 	t7xx_dpmaif_hw_agg_cfg_set(hw_info);
 	t7xx_dpmaif_hw_hash_bit_choose_set(hw_info);
@@ -714,9 +754,15 @@ static void t7xx_dpmaif_dl_dlq_hpc_hw_init(struct dpmaif_hw_info *hw_info)
 	if (hw_info->is_m9xx) {
 		iowrite32(M9XX_DPMAIF_PCIE_DOMAIN_VAL,
 			  hw_info->pcie_base + M9XX_DPMAIF_EXT_PCIE_DOMAIN);
+		ret = t7xx_dpmaif_hash_sec_key_init_m9xx(hw_info);
+		if (ret)
+			return ret;
+		iowrite32(M9XX_DPMAIF_PD_MISC_CFG1_VAL,
+			  hw_info->pcie_base + M9XX_DPMAIF_PD_MISC_CFG1);
 		iowrite32(0, hw_info->pcie_base + M9XX_DPMAIF_PD_MISC_CFG0);
 	}
 	t7xx_dpmaif_hw_dlq_start_prs_thres_set(hw_info);
+	return 0;
 }
 
 static int t7xx_dpmaif_dl_bat_init_done(struct dpmaif_hw_info *hw_info, bool frg_en)
@@ -1022,7 +1068,9 @@ static int t7xx_dpmaif_config_dlq_hw(struct dpmaif_hw_info *hw_info)
 	struct dpmaif_dl *dl_que;
 	int ret;
 
-	t7xx_dpmaif_dl_dlq_hpc_hw_init(hw_info);
+	ret = t7xx_dpmaif_dl_dlq_hpc_hw_init(hw_info);
+	if (ret)
+		return ret;
 
 	dl_que = &hw_info->dl_que[0]; /* All queues share one BAT/frag BAT table */
 	if (!dl_que->que_started)
@@ -1112,6 +1160,23 @@ static void t7xx_dpmaif_ul_arb_en(struct dpmaif_hw_info *hw_info,
 	iowrite32(value, dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_CHNL_ARB0));
 }
 
+static void t7xx_dpmaif_ul_set_delay_intr_m9xx(struct dpmaif_hw_info *hw_info, unsigned int q_num)
+{
+	static const u32 regs[DPMAIF_TXQ_NUM] = {
+		M9XX_DPMAIF_UL_DELAY_INTR_CH0,
+		M9XX_DPMAIF_UL_DELAY_INTR_CH1,
+		M9XX_DPMAIF_UL_DELAY_INTR_CH2,
+		M9XX_DPMAIF_UL_DELAY_INTR_CH3,
+		M9XX_DPMAIF_UL_DELAY_INTR_CH4,
+	};
+	u32 val = (q_num == 2) ? 0 : M9XX_DPMAIF_UL_DELAY_INTR_VAL;
+
+	if (q_num >= ARRAY_SIZE(regs))
+		return;
+
+	iowrite32(val, hw_info->pcie_base + regs[q_num]);
+}
+
 static void t7xx_dpmaif_config_ulq_hw(struct dpmaif_hw_info *hw_info)
 {
 	struct dpmaif_ul *ul_que;
@@ -1125,6 +1190,8 @@ static void t7xx_dpmaif_config_ulq_hw(struct dpmaif_hw_info *hw_info)
 			t7xx_dpmaif_ul_update_drb_base_addr(hw_info, i, ul_que->drb_base);
 			t7xx_dpmaif_ul_rdy_en(hw_info, i, true);
 			t7xx_dpmaif_ul_arb_en(hw_info, i, true);
+			if (hw_info->is_m9xx)
+				t7xx_dpmaif_ul_set_delay_intr_m9xx(hw_info, i);
 		} else {
 			t7xx_dpmaif_ul_arb_en(hw_info, i, false);
 		}
