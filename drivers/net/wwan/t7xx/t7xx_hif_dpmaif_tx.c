@@ -212,6 +212,10 @@ static void t7xx_setup_msg_drb(struct dpmaif_ctrl *dpmaif_ctrl, unsigned int q_n
 	drb->msg.msg_hdr = cpu_to_le32(msg_hdr);
 	drb->msg.reserved1 = 0;
 	drb->reserved2 = 0;
+
+	WRITE_ONCE(dpmaif_ctrl->ul_last_len, pkt_len);
+	WRITE_ONCE(dpmaif_ctrl->ul_last_msg_hdr0, le32_to_cpu(drb->header));
+	WRITE_ONCE(dpmaif_ctrl->ul_last_msg_hdr1, msg_hdr);
 }
 
 static void t7xx_setup_payload_drb(struct dpmaif_ctrl *dpmaif_ctrl, unsigned int q_num,
@@ -452,6 +456,7 @@ static void t7xx_do_tx_hw_push(struct dpmaif_ctrl *dpmaif_ctrl)
 
 		t7xx_dpmaif_ul_update_hw_drb_cnt(&dpmaif_ctrl->hw_info, txq->index,
 						 drb_send_cnt * DPMAIF_UL_DRB_SIZE_WORD);
+		atomic_inc(&dpmaif_ctrl->ul_db_cnt);
 
 		cond_resched();
 	} while (!t7xx_tx_lists_are_all_empty(dpmaif_ctrl) && !kthread_should_stop() &&

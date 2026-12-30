@@ -184,6 +184,10 @@ struct dpmaif_ctrl {
 	struct dpmaif_isr_para		isr_para[M9XX_DPMAIF_DLQ_MAX_ISR];
 	atomic_t			ul_irq_cnt;
 	atomic_t			dl_irq_cnt;
+	atomic_t			ul_db_cnt;
+	u32				ul_last_len;
+	u32				ul_last_msg_hdr0;
+	u32				ul_last_msg_hdr1;
 
 	struct dpmaif_bat_request	bat_req;
 	struct dpmaif_bat_request	bat_frag;

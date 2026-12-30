@@ -618,6 +618,8 @@ struct t7xx_dpmaif_mmio_snap {
 	u32 dl_busy;
 	u32 ul_imr;
 	u32 dl_imr;
+	u32 ul_ridx;
+	u32 ul_tisar;
 };
 
 static void t7xx_a900a_sample_dpmaif_mmio(struct t7xx_pci_dev *t7xx_dev,
@@ -648,6 +650,12 @@ static void t7xx_a900a_sample_dpmaif_mmio(struct t7xx_pci_dev *t7xx_dev,
 	snap->ul_imr = ioread32(dpmaif->hw_info.is_m9xx ?
 				pbase + M9XX_DPMAIF_PD_UL_AP_L2TIMR0 :
 				ao + (DPMAIF_AO_UL_AP_L2TIMR0 - DPMAIF_AO_BASE));
+	snap->ul_ridx = FIELD_GET(DPMAIF_UL_DRB_RIDX_MSK,
+				  ioread32(pbase + (dpmaif->hw_info.is_m9xx ?
+						    M9XX_DPMAIF_ULQ_STA0_n(0) :
+						    DPMAIF_ULQ_STA0_n(0)))) /
+			DPMAIF_UL_DRB_SIZE_WORD;
+	snap->ul_tisar = ioread32(pbase + DPMAIF_AP_L2TISAR0);
 	snap->mmio_ok = true;
 }
 
@@ -848,6 +856,18 @@ static ssize_t a900a_hs_diag_show(struct device *dev,
 	len += sysfs_emit_at(buf, len, "%s\n%s\n%s\n", c0, c1, mx);
 	t7xx_a900a_format_dpmaif(t7xx_dev, &dp_snap, mx, sizeof(mx));
 	len += sysfs_emit_at(buf, len, "%s\n", mx);
+	if (t7xx_dev->ccmni_ctlb && t7xx_dev->ccmni_ctlb->hif_ctrl) {
+		struct dpmaif_ctrl *dp = t7xx_dev->ccmni_ctlb->hif_ctrl;
+
+		len += sysfs_emit_at(buf, len,
+				     "dpmaif_ul(db=%d ridx=%u tisar=0x%08x last_len=%u hdr=0x%08x msg=0x%08x)\n",
+				     atomic_read(&dp->ul_db_cnt),
+				     dp_snap.ul_ridx,
+				     dp_snap.ul_tisar,
+				     READ_ONCE(dp->ul_last_len),
+				     READ_ONCE(dp->ul_last_msg_hdr0),
+				     READ_ONCE(dp->ul_last_msg_hdr1));
+	}
 	return len;
 }
 

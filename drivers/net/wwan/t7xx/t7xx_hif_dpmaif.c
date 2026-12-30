@@ -591,6 +591,7 @@ struct dpmaif_ctrl *t7xx_dpmaif_hif_init(struct t7xx_pci_dev *t7xx_dev,
 	dpmaif_ctrl->dpmaif_sw_init_done = false;
 	atomic_set(&dpmaif_ctrl->ul_irq_cnt, 0);
 	atomic_set(&dpmaif_ctrl->dl_irq_cnt, 0);
+	atomic_set(&dpmaif_ctrl->ul_db_cnt, 0);
 	dpmaif_ctrl->hw_info.dev = dev;
 	dpmaif_ctrl->hw_info.is_m9xx = t7xx_dev->chip && t7xx_dev->chip->is_a900a;
 	dpmaif_ctrl->hw_info.ao_base = dpmaif_ctrl->hw_info.is_m9xx ?
