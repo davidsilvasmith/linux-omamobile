@@ -688,7 +688,8 @@ irqreturn_t i2c_dw_isr_master(struct dw_i2c_dev *dev)
 {
 	unsigned int stat, enabled;
 
-	if (pm_runtime_suspended(dev->dev) || READ_ONCE(dev->suspended))
+	/* The registers may be unpowered. */
+	if (pm_runtime_status_suspended(dev->dev) || READ_ONCE(dev->suspended))
 		return IRQ_NONE;
 
 	regmap_read(dev->map, DW_IC_ENABLE, &enabled);
