@@ -25,10 +25,12 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/pm.h>
 #include <linux/pm_runtime.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
+#include <linux/reset.h>
 #include <linux/swab.h>
 #include <linux/types.h>
 #include <linux/units.h>
@@ -40,6 +42,7 @@
 #define DW_IC_DEFAULT_BUS_CAPACITANCE_pF	100
 #define DW_IC_ABORT_TIMEOUT_US			10
 #define DW_IC_BUSY_POLL_TIMEOUT_US		(1 * USEC_PER_MSEC)
+#define DW_IC_RESET_HOLD_US			1
 
 static const char *const abort_sources[] = {
 	[ABRT_7B_ADDR_NOACK] =
@@ -365,6 +368,7 @@ static void i2c_dw_configure_mode(struct dw_i2c_dev *dev, int mode)
 {
 	switch (mode) {
 	case DW_IC_MASTER:
+		__i2c_dw_write_intr_mask(dev, 0);
 		regmap_write(dev->map, DW_IC_TX_TL, dev->tx_fifo_depth / 2);
 		regmap_write(dev->map, DW_IC_RX_TL, 0);
 		regmap_write(dev->map, DW_IC_CON, dev->master_cfg);
@@ -463,6 +467,60 @@ int i2c_dw_init(struct dw_i2c_dev *dev)
 	return 0;
 }
 EXPORT_SYMBOL_GPL(i2c_dw_init);
+
+static int i2c_dw_malibu_reset_and_init(struct dw_i2c_dev *dev)
+{
+	int ret;
+
+	ret = pinctrl_pm_select_sleep_state(dev->dev);
+	if (ret)
+		return ret;
+
+	ret = reset_control_assert(dev->rst);
+	if (ret)
+		return ret;
+
+	/* Hold controller reset >= 200 ns while APB and core clocks run. */
+	udelay(DW_IC_RESET_HOLD_US);
+
+	ret = reset_control_deassert(dev->rst);
+	if (ret)
+		return ret;
+
+	ret = i2c_dw_init(dev);
+	if (ret) {
+		reset_control_assert(dev->rst);
+		return ret;
+	}
+
+	ret = pinctrl_pm_select_default_state(dev->dev);
+	if (ret) {
+		i2c_dw_disable(dev);
+		reset_control_assert(dev->rst);
+		return ret;
+	}
+
+	return 0;
+}
+
+void i2c_dw_malibu_recover_arb_lost(struct dw_i2c_dev *dev)
+{
+	bool mask_irq = !(dev->flags & ACCESS_POLLING) && dev->irq > 0 &&
+			!dev->irq_disabled;
+	int ret;
+
+	if (mask_irq)
+		disable_irq(dev->irq);
+
+	ret = i2c_dw_malibu_reset_and_init(dev);
+	if (ret)
+		dev_warn(dev->dev,
+			 "controller reset recovery after ARB_LOST failed: %d\n",
+			 ret);
+
+	if (mask_irq)
+		enable_irq(dev->irq);
+}
 
 static void i2c_dw_adjust_bus_speed(struct dw_i2c_dev *dev)
 {
@@ -910,7 +968,10 @@ int i2c_dw_probe(struct dw_i2c_dev *dev)
 	if (ret)
 		return ret;
 
-	ret = i2c_dw_init(dev);
+	if (i2c_dw_is_malibu(dev))
+		ret = i2c_dw_malibu_reset_and_init(dev);
+	else
+		ret = i2c_dw_init(dev);
 	if (ret)
 		return ret;
 
@@ -931,6 +992,8 @@ int i2c_dw_probe(struct dw_i2c_dev *dev)
 		irq_flags = IRQF_SHARED;
 	else if (dev->flags & ACCESS_NO_IRQ_SUSPEND)
 		irq_flags = IRQF_NO_SUSPEND;
+	else if (i2c_dw_is_malibu(dev))
+		irq_flags = 0;
 	else
 		irq_flags = IRQF_SHARED | IRQF_COND_SUSPEND;
 
@@ -968,7 +1031,7 @@ int i2c_dw_probe(struct dw_i2c_dev *dev)
 	 * registered to the device core and immediate resume in case bus has
 	 * registered I2C slaves that do I2C transfers in their probe.
 	 */
-	PM_RUNTIME_ACQUIRE(dev->dev, pm);
+	PM_RUNTIME_ACQUIRE_AUTOSUSPEND(dev->dev, pm);
 	ret = PM_RUNTIME_ACQUIRE_ERR(&pm);
 	if (ret)
 		return ret;
@@ -991,14 +1054,42 @@ static int i2c_dw_prepare(struct device *device)
 static int i2c_dw_runtime_suspend(struct device *device)
 {
 	struct dw_i2c_dev *dev = dev_get_drvdata(device);
+	int ret;
 
 	if (dev->shared_with_punit)
 		return 0;
 
 	i2c_dw_disable(dev);
+	if (!(dev->flags & ACCESS_POLLING) && dev->irq > 0 &&
+	    i2c_dw_is_malibu(dev) && !dev->irq_disabled) {
+		/* Prevent power-domain reset defaults from firing IRQs while off. */
+		disable_irq(dev->irq);
+		dev->irq_disabled = true;
+	}
 	i2c_dw_prepare_clk(dev, false);
 
+	if (i2c_dw_is_malibu(dev)) {
+		ret = pinctrl_pm_select_sleep_state(device);
+		if (ret)
+			goto err_restore;
+
+		ret = reset_control_assert(dev->rst);
+		if (ret)
+			goto err_restore;
+	}
+
 	return 0;
+
+err_restore:
+	if (!i2c_dw_prepare_clk(dev, true)) {
+		i2c_dw_init(dev);
+		pinctrl_pm_select_default_state(device);
+	}
+	if (dev->irq_disabled) {
+		dev->irq_disabled = false;
+		enable_irq(dev->irq);
+	}
+	return ret;
 }
 
 static int i2c_dw_suspend(struct device *device)
@@ -1013,11 +1104,34 @@ static int i2c_dw_suspend(struct device *device)
 static int i2c_dw_runtime_resume(struct device *device)
 {
 	struct dw_i2c_dev *dev = dev_get_drvdata(device);
+	int ret;
 
-	if (!dev->shared_with_punit)
-		i2c_dw_prepare_clk(dev, true);
+	if (!dev->shared_with_punit) {
+		ret = i2c_dw_prepare_clk(dev, true);
+		if (ret)
+			return ret;
+	}
 
-	i2c_dw_init(dev);
+	if (i2c_dw_is_malibu(dev)) {
+		ret = i2c_dw_malibu_reset_and_init(dev);
+		if (ret) {
+			if (!dev->shared_with_punit)
+				i2c_dw_prepare_clk(dev, false);
+			return ret;
+		}
+	} else {
+		ret = i2c_dw_init(dev);
+		if (ret) {
+			if (!dev->shared_with_punit)
+				i2c_dw_prepare_clk(dev, false);
+			return ret;
+		}
+	}
+
+	if (dev->irq_disabled) {
+		dev->irq_disabled = false;
+		enable_irq(dev->irq);
+	}
 
 	return 0;
 }
@@ -1025,8 +1139,12 @@ static int i2c_dw_runtime_resume(struct device *device)
 static int i2c_dw_resume(struct device *device)
 {
 	struct dw_i2c_dev *dev = dev_get_drvdata(device);
+	int ret;
 
-	i2c_dw_runtime_resume(device);
+	ret = i2c_dw_runtime_resume(device);
+	if (ret)
+		return ret;
+
 	i2c_mark_adapter_resumed(&dev->adapter);
 
 	return 0;
