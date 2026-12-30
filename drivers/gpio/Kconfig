@@ -1457,6 +1457,16 @@ config GPIO_DA9055
 
 	  If driver is built as a module it will be called gpio-da9055.
 
+config GPIO_DA9188
+	tristate "Google Malibu DA9188 PMIC GPIO and vGPIO"
+	depends on OF_GPIO && (ARM64 || COMPILE_TEST)
+	help
+	  Say yes here to support the physical and virtual GPIO controllers
+	  exposed by the DA9188 PMIC over CPM on Google Tensor G6 (Malibu).
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called gpio-da9188.
+
 config GPIO_DLN2
 	tristate "Diolan DLN2 GPIO support"
 	depends on MFD_DLN2
