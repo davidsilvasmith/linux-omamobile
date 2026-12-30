@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/thermal/google,malibu-cpm-thermal.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Google Tensor G6 (Malibu) CPM Thermal Sensors
+
+maintainers:
+  - David Smith <dave@davidsilvasmith.com>
+
+description: |
+  Temperature sensors that the Central Power Manager (CPM) firmware of the
+  Google Tensor G6 (Malibu) reads. They are child nodes of the CPM I/O
+  controller.
+
+  The cell of the on-die sensors (TMU) is one of:
+    0: BIG, 2: MID, 4: GPU, 5: TPU, 6: AUR, 8: MEM, 10: MIDLL, 11: CME,
+    12: DSU, 13: ISPFE, 14: ISPBE, 15: C3P, 16: AOSS
+  The cell of the board thermistors (NTC) is the channel, 0 to 7.
+
+allOf:
+  - $ref: thermal-sensor.yaml#
+
+properties:
+  compatible:
+    enum:
+      - google,malibu-cpm-ntc
+      - google,malibu-cpm-tmu
+
+  '#thermal-sensor-cells':
+    const: 1
+
+required:
+  - compatible
+  - '#thermal-sensor-cells'
+
+additionalProperties: false
+
+examples:
+  - |
+    cpm {
+        tmu-thermal {
+            compatible = "google,malibu-cpm-tmu";
+            #thermal-sensor-cells = <1>;
+        };
+
+        ntc-thermal {
+            compatible = "google,malibu-cpm-ntc";
+            #thermal-sensor-cells = <1>;
+        };
+    };
