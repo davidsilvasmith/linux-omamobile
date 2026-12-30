@@ -3,6 +3,7 @@
 #include <linux/bitops.h>
 #include <linux/cleanup.h>
 #include <linux/clk.h>
+#include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/err.h>
 #include <linux/io.h>
@@ -22,6 +23,10 @@
 
 #define MALIBU_USB_TOP_CFG1		0x4
 #define MALIBU_USB_TOP_CFG1_USB2_ONLY	BIT(5)
+
+/* bounded retry for transient repeater I2C arbitration loss bursts */
+#define MALIBU_DWC3_REPEATER_INIT_RETRIES	4
+#define MALIBU_DWC3_REPEATER_RETRY_MS		50
 
 static const char * const malibu_dwc3_pd_names[] = { "psw", "top" };
 
@@ -78,9 +83,30 @@ static int malibu_dwc3_apply_role(struct malibu_dwc3 *malibu, enum usb_role role
 		return -EOPNOTSUPP;
 
 	if (!malibu->repeater_active) {
-		ret = phy_init(malibu->repeater_phy);
-		if (!ret)
+		unsigned int attempt;
+
+		for (attempt = 0;
+		     attempt < MALIBU_DWC3_REPEATER_INIT_RETRIES;
+		     attempt++) {
+			ret = phy_init(malibu->repeater_phy);
+			if (ret != -EAGAIN)
+				break;
+			if (attempt + 1 < MALIBU_DWC3_REPEATER_INIT_RETRIES) {
+				dev_info_ratelimited(malibu->dev,
+						     "USB2 repeater init -EAGAIN (%u/%u), retrying\n",
+						     attempt + 1,
+						     MALIBU_DWC3_REPEATER_INIT_RETRIES);
+				msleep(MALIBU_DWC3_REPEATER_RETRY_MS);
+			}
+		}
+		if (!ret) {
 			malibu->repeater_active = true;
+			if (attempt)
+				dev_info_ratelimited(malibu->dev,
+						     "USB2 repeater init recovered after %u -EAGAIN %s\n",
+						     attempt,
+						     attempt == 1 ? "retry" : "retries");
+		}
 	}
 	if (!ret) {
 		stage = "PHY";
