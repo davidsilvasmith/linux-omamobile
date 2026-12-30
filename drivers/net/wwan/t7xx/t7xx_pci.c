@@ -1021,6 +1021,17 @@ static int t7xx_pci_pm_init(struct t7xx_pci_dev *t7xx_dev)
 	return 0;
 }
 
+static void t7xx_a900a_enable_pm_lock_irq(struct t7xx_pci_dev *t7xx_dev)
+{
+	if (!t7xx_mhccif_is_a900a(t7xx_dev) || !t7xx_pci_link_accessible(t7xx_dev))
+		return;
+
+	iowrite32(M9XX_PCIE_SW_TRIG_PM_LOCK_BIT,
+		  IREG_BASE(t7xx_dev) + M9XX_PCIE_SW_TRIG_INTR_CLR);
+	t7xx_pcie_mac_clear_raw_int_status(t7xx_dev, M9XX_PCIE_SW_TRIG_PM_LOCK_BIT);
+	t7xx_pcie_mac_set_raw_int(t7xx_dev, M9XX_PCIE_SW_TRIG_PM_LOCK_BIT);
+}
+
 void t7xx_pci_pm_init_late(struct t7xx_pci_dev *t7xx_dev)
 {
 	u32 sr_ack = t7xx_mhccif_is_a900a(t7xx_dev) ?
@@ -1031,6 +1042,7 @@ void t7xx_pci_pm_init_late(struct t7xx_pci_dev *t7xx_dev)
 	/* Enable the PCIe resource lock only after MD deep sleep is done */
 	t7xx_mhccif_mask_clr(t7xx_dev,
 			     t7xx_mhccif_d2h_ds_lock_ack_bit(t7xx_dev) | sr_ack);
+	t7xx_a900a_enable_pm_lock_irq(t7xx_dev);
 	t7xx_pcie_aspm_l1_ctrl(t7xx_dev, true);
 	atomic_set(&t7xx_dev->md_pm_state, MTK_PM_RESUMED);
 
@@ -1119,8 +1131,10 @@ int t7xx_pci_sleep_disable_complete(struct t7xx_pci_dev *t7xx_dev)
 
 	ret = wait_for_completion_timeout(&t7xx_dev->sleep_lock_acquire,
 					  msecs_to_jiffies(PM_SLEEP_DIS_TIMEOUT_MS));
-	if (!ret)
+	if (!ret) {
+		atomic_inc(&t7xx_dev->ds_lock_timeouts);
 		dev_err_ratelimited(dev, "Resource wait complete timed out\n");
+	}
 
 	return ret;
 }
@@ -1161,7 +1175,14 @@ void t7xx_pci_disable_sleep(struct t7xx_pci_dev *t7xx_dev)
 		    (t7xx_mhccif_is_a900a(t7xx_dev) ? ((status & msk) == msk) : (status & msk)))
 			goto unlock_and_complete;
 
-		t7xx_mhccif_h2d_swint_trigger(t7xx_dev, H2D_CH_DS_LOCK);
+		if (t7xx_mhccif_is_a900a(t7xx_dev)) {
+			iowrite32(M9XX_PCIE_SW_TRIG_PM_LOCK_BIT,
+				  IREG_BASE(t7xx_dev) + M9XX_PCIE_RC2EP_SW_TRIG_INTR_SET);
+			ioread32(IREG_BASE(t7xx_dev) + M9XX_PCIE_RC2EP_SW_TRIG_INTR_STAT);
+			atomic_inc(&t7xx_dev->pm_sw_lock_tx);
+		} else {
+			t7xx_mhccif_h2d_swint_trigger(t7xx_dev, H2D_CH_DS_LOCK);
+		}
 	}
 	spin_unlock_irqrestore(&t7xx_dev->md_pm_lock, flags);
 	return;
@@ -1308,7 +1329,7 @@ static void t7xx_pcie_interrupt_reinit(struct t7xx_pci_dev *t7xx_dev)
 					   t7xx_dev->nvec_alloc : EXT_INT_NUM);
 
 	if (t7xx_dev->chip && t7xx_dev->chip->is_a900a)
-		clr_mask |= M9XX_DPMAIF_UL_MSIX_BIT;
+		clr_mask |= M9XX_DPMAIF_UL_MSIX_BIT | M9XX_PCIE_SW_TRIG_PM_LOCK_BIT;
 
 	/* Disable interrupt first and let the IPs enable them */
 	iowrite32(clr_mask, IREG_BASE(t7xx_dev) + IMASK_HOST_MSIX_CLR_GRP0_0);
@@ -1506,6 +1527,7 @@ static int __t7xx_pci_pm_resume(struct pci_dev *pdev, bool state_check)
 
 	t7xx_dev->rgu_pci_irq_en = true;
 	t7xx_pcie_mac_set_int(t7xx_dev, SAP_RGU_INT);
+	t7xx_a900a_enable_pm_lock_irq(t7xx_dev);
 	t7xx_pcie_aspm_l1_ctrl(t7xx_dev, true);
 	pm_runtime_mark_last_busy(&pdev->dev);
 	atomic_set(&t7xx_dev->md_pm_state, MTK_PM_RESUMED);
@@ -1615,6 +1637,20 @@ static const struct dev_pm_ops t7xx_pci_pm_ops = {
 	.runtime_resume = t7xx_pci_pm_runtime_resume
 };
 
+static bool t7xx_a900a_handle_pm_lock_irq(struct t7xx_pci_dev *t7xx_dev, u32 istat)
+{
+	if (!(istat & M9XX_PCIE_SW_TRIG_PM_LOCK_BIT))
+		return false;
+
+	iowrite32(M9XX_PCIE_SW_TRIG_PM_LOCK_BIT,
+		  IREG_BASE(t7xx_dev) + M9XX_PCIE_SW_TRIG_INTR_CLR);
+	t7xx_pcie_mac_clear_raw_int_status(t7xx_dev, M9XX_PCIE_SW_TRIG_PM_LOCK_BIT);
+	atomic_inc(&t7xx_dev->pm_sw_lock_ack);
+	complete_all(&t7xx_dev->sleep_lock_acquire);
+	t7xx_pcie_mac_set_raw_int(t7xx_dev, M9XX_PCIE_SW_TRIG_PM_LOCK_BIT);
+	return true;
+}
+
 static irqreturn_t t7xx_vec_isr_handler(int irq, void *data)
 {
 	struct t7xx_irq_vec *vec = data;
@@ -1625,6 +1661,16 @@ static irqreturn_t t7xx_vec_isr_handler(int irq, void *data)
 		return IRQ_HANDLED;
 
 	atomic_inc(&t7xx_dev->irq_counts[idx]);
+	if (idx == DPMAIF_INT && t7xx_dev->chip && t7xx_dev->chip->is_a900a) {
+		u32 istat = ioread32(IREG_BASE(t7xx_dev) + MSIX_ISTAT_HST_GRP0_0);
+
+		if (!t7xx_pci_check_mmio_u32(t7xx_dev, istat))
+			return IRQ_HANDLED;
+
+		if (t7xx_a900a_handle_pm_lock_irq(t7xx_dev, istat) &&
+		    !(istat & BIT(EXT_INT_START + DPMAIF_INT)))
+			return IRQ_HANDLED;
+	}
 	if (!t7xx_dev->intr_handler[idx]) {
 		u32 istat = ioread32(IREG_BASE(t7xx_dev) +
 				     MSIX_ISTAT_HST_GRP0_0);
@@ -1677,6 +1723,9 @@ static irqreturn_t t7xx_shared_isr_handler(int irq, void *data)
 	istat = ioread32(IREG_BASE(t7xx_dev) + MSIX_ISTAT_HST_GRP0_0);
 	if (!t7xx_pci_check_mmio_u32(t7xx_dev, istat))
 		return IRQ_NONE;
+	if (t7xx_dev->chip && t7xx_dev->chip->is_a900a &&
+	    t7xx_a900a_handle_pm_lock_irq(t7xx_dev, istat))
+		handled = true;
 	for (i = 0; i < EXT_INT_NUM; i++) {
 		u32 mask = BIT(EXT_INT_START + i);
 		irqreturn_t ret;

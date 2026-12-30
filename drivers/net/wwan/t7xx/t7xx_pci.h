@@ -144,6 +144,9 @@ struct t7xx_pci_dev {
 	atomic_t		mdrfs_tx_nonzero_ex_msg;
 	atomic_t		mdrfs_rx_bad_slot;
 	atomic_t		mdrfs_tx_meta_underflow;
+	atomic_t		pm_sw_lock_tx;
+	atomic_t		pm_sw_lock_ack;
+	atomic_t		ds_lock_timeouts;
 
 	/* Low Power Items */
 	struct list_head	md_pm_entities;
