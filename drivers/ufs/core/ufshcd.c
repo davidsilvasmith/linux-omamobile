@@ -4809,6 +4809,29 @@ static void ufshcd_init_pwr_info(struct ufs_hba *hba)
 	hba->pwr_info.hs_rate = 0;
 }
 
+static int ufshcd_get_max_gear(struct ufs_hba *hba, u8 peer, u32 *gear, u32 *mode)
+{
+	int ret;
+
+	ret = ufshcd_dme_get_attr(hba, UIC_ARG_MIB(PA_MAXRXHSGEAR), gear, peer);
+	if (ret)
+		return ret;
+	if (*gear)
+		return 0;
+
+	/* Only a successful zero HS gear indicates a PWM-only link. */
+	ret = ufshcd_dme_get_attr(hba, UIC_ARG_MIB(PA_MAXRXPWMGEAR), gear, peer);
+	if (ret)
+		return ret;
+	if (!*gear) {
+		dev_err(hba->dev, "Invalid %s max PWM gear\n", peer ? "peer" : "local");
+		return -EINVAL;
+	}
+
+	*mode = SLOW_MODE;
+	return 0;
+}
+
 /**
  * ufshcd_get_max_pwr_mode - reads the max power mode negotiated with device
  * @hba: per-adapter instance
@@ -4817,76 +4840,63 @@ static void ufshcd_init_pwr_info(struct ufs_hba *hba)
  */
 static int ufshcd_get_max_pwr_mode(struct ufs_hba *hba)
 {
-	struct ufs_pa_layer_attr *pwr_info = &hba->max_pwr_info.info;
+	struct ufs_pa_layer_attr pwr_info = {};
+	int ret;
 
 	if (hba->max_pwr_info.is_valid)
 		return 0;
 
 	if (hba->quirks & UFSHCD_QUIRK_HIBERN_FASTAUTO) {
-		pwr_info->pwr_tx = FASTAUTO_MODE;
-		pwr_info->pwr_rx = FASTAUTO_MODE;
+		pwr_info.pwr_tx = FASTAUTO_MODE;
+		pwr_info.pwr_rx = FASTAUTO_MODE;
 	} else {
-		pwr_info->pwr_tx = FAST_MODE;
-		pwr_info->pwr_rx = FAST_MODE;
+		pwr_info.pwr_tx = FAST_MODE;
+		pwr_info.pwr_rx = FAST_MODE;
 	}
-	pwr_info->hs_rate = PA_HS_MODE_B;
+	pwr_info.hs_rate = PA_HS_MODE_B;
 
 	/* Get the connected lane count */
-	ufshcd_dme_get(hba, UIC_ARG_MIB(PA_CONNECTEDRXDATALANES),
-			&pwr_info->lane_rx);
-	ufshcd_dme_get(hba, UIC_ARG_MIB(PA_CONNECTEDTXDATALANES),
-			&pwr_info->lane_tx);
+	ret = ufshcd_dme_get(hba, UIC_ARG_MIB(PA_CONNECTEDRXDATALANES),
+			     &pwr_info.lane_rx);
+	if (ret)
+		goto err;
+	ret = ufshcd_dme_get(hba, UIC_ARG_MIB(PA_CONNECTEDTXDATALANES),
+			     &pwr_info.lane_tx);
+	if (ret)
+		goto err;
 
-	if (!pwr_info->lane_rx || !pwr_info->lane_tx ||
-	    pwr_info->lane_rx > UFS_MAX_LANES ||
-	    pwr_info->lane_tx > UFS_MAX_LANES) {
+	if (!pwr_info.lane_rx || !pwr_info.lane_tx ||
+	    pwr_info.lane_rx > UFS_MAX_LANES ||
+	    pwr_info.lane_tx > UFS_MAX_LANES) {
 		dev_err(hba->dev, "%s: invalid connected lanes value. rx=%d, tx=%d\n",
 				__func__,
-				pwr_info->lane_rx,
-				pwr_info->lane_tx);
+				pwr_info.lane_rx,
+				pwr_info.lane_tx);
 		return -EINVAL;
 	}
 
-	if (pwr_info->lane_rx != pwr_info->lane_tx) {
+	if (pwr_info.lane_rx != pwr_info.lane_tx) {
 		dev_err(hba->dev, "%s: asymmetric connected lanes. rx=%d, tx=%d\n",
 			__func__,
-				pwr_info->lane_rx,
-				pwr_info->lane_tx);
+				pwr_info.lane_rx,
+				pwr_info.lane_tx);
 		return -EINVAL;
 	}
 
-	/*
-	 * First, get the maximum gears of HS speed.
-	 * If a zero value, it means there is no HSGEAR capability.
-	 * Then, get the maximum gears of PWM speed.
-	 */
-	ufshcd_dme_get(hba, UIC_ARG_MIB(PA_MAXRXHSGEAR), &pwr_info->gear_rx);
-	if (!pwr_info->gear_rx) {
-		ufshcd_dme_get(hba, UIC_ARG_MIB(PA_MAXRXPWMGEAR),
-				&pwr_info->gear_rx);
-		if (!pwr_info->gear_rx) {
-			dev_err(hba->dev, "%s: invalid max pwm rx gear read = %d\n",
-				__func__, pwr_info->gear_rx);
-			return -EINVAL;
-		}
-		pwr_info->pwr_rx = SLOW_MODE;
-	}
+	ret = ufshcd_get_max_gear(hba, DME_LOCAL, &pwr_info.gear_rx, &pwr_info.pwr_rx);
+	if (ret)
+		goto err;
+	ret = ufshcd_get_max_gear(hba, DME_PEER, &pwr_info.gear_tx, &pwr_info.pwr_tx);
+	if (ret)
+		goto err;
 
-	ufshcd_dme_peer_get(hba, UIC_ARG_MIB(PA_MAXRXHSGEAR),
-			&pwr_info->gear_tx);
-	if (!pwr_info->gear_tx) {
-		ufshcd_dme_peer_get(hba, UIC_ARG_MIB(PA_MAXRXPWMGEAR),
-				&pwr_info->gear_tx);
-		if (!pwr_info->gear_tx) {
-			dev_err(hba->dev, "%s: invalid max pwm tx gear read = %d\n",
-				__func__, pwr_info->gear_tx);
-			return -EINVAL;
-		}
-		pwr_info->pwr_tx = SLOW_MODE;
-	}
-
+	hba->max_pwr_info.info = pwr_info;
 	hba->max_pwr_info.is_valid = true;
 	return 0;
+
+err:
+	/* A positive UIC result is not a Linux errno. */
+	return ret > 0 ? -EIO : ret;
 }
 
 /**
@@ -9289,10 +9299,11 @@ static int ufshcd_device_params_init(struct ufs_hba *hba)
 		hba->dev_info.f_power_on_wp_en = flag;
 
 	/* Probe maximum power mode co-supported by both UFS host and device */
-	if (ufshcd_get_max_pwr_mode(hba))
-		dev_err(hba->dev,
-			"%s: Failed getting max supported power mode\n",
-			__func__);
+	ret = ufshcd_get_max_pwr_mode(hba);
+	if (ret) {
+		dev_err(hba->dev, "Failed getting max supported power mode: %d\n", ret);
+		goto out;
+	}
 
 	ufshcd_retrieve_tx_eq_settings(hba);
 out:
