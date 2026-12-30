@@ -10,7 +10,8 @@ void ufshcd_enable_intr(struct ufs_hba *hba, u32 intrs);
 
 static inline bool ufshcd_is_user_access_allowed(struct ufs_hba *hba)
 {
-	return !hba->shutting_down;
+	return !hba->shutting_down &&
+		!IS_ERR_OR_NULL(READ_ONCE(hba->ufs_device_wlun));
 }
 
 void ufshcd_schedule_eh_work(struct ufs_hba *hba);
