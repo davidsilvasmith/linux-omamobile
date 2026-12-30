@@ -58,15 +58,34 @@ static unsigned int t7xx_dpmaif_update_drb_rd_idx(struct dpmaif_ctrl *dpmaif_ctr
 {
 	struct dpmaif_tx_queue *txq = &dpmaif_ctrl->txq[q_num];
 	unsigned int old_sw_rd_idx, new_hw_rd_idx, drb_cnt;
+	unsigned int rel_idx, wr_idx, inflight, hw_rel;
 	unsigned long flags;
 
-	if (!txq->que_started)
+	if (!txq->que_started || !t7xx_pci_link_accessible(dpmaif_ctrl->t7xx_dev))
 		return 0;
 
-	old_sw_rd_idx = txq->drb_rd_idx;
 	new_hw_rd_idx = t7xx_dpmaif_ul_get_rd_idx(&dpmaif_ctrl->hw_info, q_num);
 	if (new_hw_rd_idx >= txq->drb_size_cnt) {
-		dev_err(dpmaif_ctrl->dev, "Out of range read index: %u\n", new_hw_rd_idx);
+		dev_err_ratelimited(dpmaif_ctrl->dev,
+				    "txq%u: Out of range read index: %u\n",
+				    q_num, new_hw_rd_idx);
+		return 0;
+	}
+
+	spin_lock_irqsave(&txq->tx_lock, flags);
+	old_sw_rd_idx = txq->drb_rd_idx;
+	rel_idx = txq->drb_release_rd_idx;
+	wr_idx = txq->drb_wr_idx;
+	inflight = t7xx_ring_buf_rd_wr_count(txq->drb_size_cnt, rel_idx,
+					     wr_idx, DPMAIF_READ);
+	hw_rel = t7xx_ring_buf_rd_wr_count(txq->drb_size_cnt, rel_idx,
+					   new_hw_rd_idx, DPMAIF_READ);
+	if (hw_rel > inflight) {
+		dev_err_ratelimited(dpmaif_ctrl->dev,
+				    "txq%u: HW rd_idx %u exceeds in-flight [rel=%u wr=%u] (hw_rel=%u inflight=%u)\n",
+				    q_num, new_hw_rd_idx, rel_idx, wr_idx,
+				    hw_rel, inflight);
+		spin_unlock_irqrestore(&txq->tx_lock, flags);
 		return 0;
 	}
 
@@ -75,7 +94,6 @@ static unsigned int t7xx_dpmaif_update_drb_rd_idx(struct dpmaif_ctrl *dpmaif_ctr
 	else
 		drb_cnt = txq->drb_size_cnt - old_sw_rd_idx + new_hw_rd_idx;
 
-	spin_lock_irqsave(&txq->tx_lock, flags);
 	txq->drb_rd_idx = new_hw_rd_idx;
 	spin_unlock_irqrestore(&txq->tx_lock, flags);
 
@@ -83,45 +101,75 @@ static unsigned int t7xx_dpmaif_update_drb_rd_idx(struct dpmaif_ctrl *dpmaif_ctr
 }
 
 static unsigned int t7xx_dpmaif_release_tx_buffer(struct dpmaif_ctrl *dpmaif_ctrl,
-						  unsigned int q_num, unsigned int release_cnt)
+						  unsigned int q_num,
+						  unsigned int release_cnt,
+						  bool *broken)
 {
 	struct dpmaif_tx_queue *txq = &dpmaif_ctrl->txq[q_num];
 	struct dpmaif_callbacks *cb = dpmaif_ctrl->callbacks;
 	struct dpmaif_drb_skb *cur_drb_skb, *drb_skb_base;
+	unsigned int drb_cnt, i, cur_idx, rel_start;
 	struct dpmaif_drb *cur_drb, *drb_base;
-	unsigned int drb_cnt, i, cur_idx;
+	unsigned int rd_idx, wr_idx, data_len;
+	bool is_msg, is_last, is_cont;
+	struct sk_buff *skb_to_free;
+	dma_addr_t bus_addr;
 	unsigned long flags;
+	u32 hdr = 0;
 
+	*broken = false;
 	drb_skb_base = txq->drb_skb_base;
 	drb_base = txq->drb_base;
 
 	spin_lock_irqsave(&txq->tx_lock, flags);
 	drb_cnt = txq->drb_size_cnt;
 	cur_idx = txq->drb_release_rd_idx;
+	rel_start = cur_idx;
 	spin_unlock_irqrestore(&txq->tx_lock, flags);
+
+	/* Ensure descriptor writes from hardware/producer are visible */
+	dma_rmb();
 
 	for (i = 0; i < release_cnt; i++) {
 		cur_drb = drb_base + cur_idx;
-		if (FIELD_GET(DRB_HDR_DTYP, le32_to_cpu(cur_drb->header)) == DES_DTYP_PD) {
-			cur_drb_skb = drb_skb_base + cur_idx;
-			if (!cur_drb_skb->is_msg)
-				dma_unmap_single(dpmaif_ctrl->dev, cur_drb_skb->bus_addr,
-						 cur_drb_skb->data_len, DMA_TO_DEVICE);
+		cur_drb_skb = drb_skb_base + cur_idx;
+		hdr = le32_to_cpu(READ_ONCE(cur_drb->header));
+		is_cont = !!FIELD_GET(DRB_HDR_CONT, hdr);
 
-			if (!FIELD_GET(DRB_HDR_CONT, le32_to_cpu(cur_drb->header))) {
-				if (!cur_drb_skb->skb) {
-					dev_err(dpmaif_ctrl->dev,
-						"txq%u: DRB check fail, invalid skb\n", q_num);
-					continue;
+		if (FIELD_GET(DRB_HDR_DTYP, hdr) == DES_DTYP_PD) {
+			spin_lock_irqsave(&txq->tx_lock, flags);
+			skb_to_free = cur_drb_skb->skb;
+			bus_addr = cur_drb_skb->bus_addr;
+			data_len = cur_drb_skb->data_len;
+			is_msg = cur_drb_skb->is_msg;
+			is_last = cur_drb_skb->is_last;
+			rd_idx = txq->drb_rd_idx;
+			wr_idx = txq->drb_wr_idx;
+			spin_unlock_irqrestore(&txq->tx_lock, flags);
+
+			if (!is_msg && bus_addr && data_len)
+				dma_unmap_single(dpmaif_ctrl->dev, bus_addr,
+						 data_len, DMA_TO_DEVICE);
+
+			if (!is_cont) {
+				if (!skb_to_free) {
+					dev_err_ratelimited(dpmaif_ctrl->dev,
+							    "txq%u: DRB check fail, invalid skb (idx=%u rel=%u rd=%u wr=%u hdr=0x%08x dma=%pad len=%u msg=%d last=%d)\n",
+							    q_num, cur_idx,
+							    rel_start, rd_idx,
+							    wr_idx, hdr,
+							    &bus_addr, data_len,
+							    is_msg, is_last);
+					*broken = true;
+					break;
 				}
 
-				dev_kfree_skb_any(cur_drb_skb->skb);
+				dev_kfree_skb_any(skb_to_free);
 			}
-
-			cur_drb_skb->skb = NULL;
 		}
 
 		spin_lock_irqsave(&txq->tx_lock, flags);
+		memset(drb_skb_base + cur_idx, 0, sizeof(*cur_drb_skb));
 		cur_idx = t7xx_ring_buf_get_next_wr_idx(drb_cnt, cur_idx);
 		txq->drb_release_rd_idx = cur_idx;
 		spin_unlock_irqrestore(&txq->tx_lock, flags);
@@ -130,8 +178,9 @@ static unsigned int t7xx_dpmaif_release_tx_buffer(struct dpmaif_ctrl *dpmaif_ctr
 			cb->state_notify(dpmaif_ctrl->t7xx_dev, DMPAIF_TXQ_STATE_IRQ, txq->index);
 	}
 
-	if (FIELD_GET(DRB_HDR_CONT, le32_to_cpu(cur_drb->header)))
-		dev_err(dpmaif_ctrl->dev, "txq%u: DRB not marked as the last one\n", q_num);
+	if (!*broken && i > 0 && FIELD_GET(DRB_HDR_CONT, hdr))
+		dev_err_ratelimited(dpmaif_ctrl->dev,
+				    "txq%u: DRB not marked as the last one\n", q_num);
 
 	return i;
 }
@@ -140,17 +189,32 @@ static int t7xx_dpmaif_tx_release(struct dpmaif_ctrl *dpmaif_ctrl,
 				  unsigned int q_num, unsigned int budget)
 {
 	struct dpmaif_tx_queue *txq = &dpmaif_ctrl->txq[q_num];
+	unsigned int rel_idx, rd_idx, wr_idx, inflight;
 	unsigned int rel_cnt, real_rel_cnt;
+	bool broken = false;
+	unsigned long flags;
 
 	/* Update read index from HW */
 	t7xx_dpmaif_update_drb_rd_idx(dpmaif_ctrl, q_num);
 
-	rel_cnt = t7xx_ring_buf_rd_wr_count(txq->drb_size_cnt, txq->drb_release_rd_idx,
-					    txq->drb_rd_idx, DPMAIF_READ);
+	spin_lock_irqsave(&txq->tx_lock, flags);
+	rel_idx = txq->drb_release_rd_idx;
+	rd_idx = txq->drb_rd_idx;
+	wr_idx = txq->drb_wr_idx;
+	inflight = t7xx_ring_buf_rd_wr_count(txq->drb_size_cnt, rel_idx,
+					     wr_idx, DPMAIF_READ);
+	rel_cnt = t7xx_ring_buf_rd_wr_count(txq->drb_size_cnt, rel_idx,
+					    rd_idx, DPMAIF_READ);
+	if (rel_cnt > inflight)
+		rel_cnt = inflight;
+	spin_unlock_irqrestore(&txq->tx_lock, flags);
 
 	real_rel_cnt = min_not_zero(budget, rel_cnt);
 	if (real_rel_cnt)
-		real_rel_cnt = t7xx_dpmaif_release_tx_buffer(dpmaif_ctrl, q_num, real_rel_cnt);
+		real_rel_cnt = t7xx_dpmaif_release_tx_buffer(dpmaif_ctrl, q_num,
+							     real_rel_cnt, &broken);
+	if (broken)
+		return -EIO;
 
 	return real_rel_cnt < rel_cnt ? -EAGAIN : 0;
 }
@@ -179,7 +243,7 @@ static void t7xx_dpmaif_tx_done(struct work_struct *work)
 		hw_info = &dpmaif_ctrl->hw_info;
 		ret = t7xx_dpmaif_tx_release(dpmaif_ctrl, txq->index, txq->drb_size_cnt);
 		if (ret == -EAGAIN ||
-		    (t7xx_dpmaif_ul_clr_done(hw_info, txq->index) &&
+		    (!ret && t7xx_dpmaif_ul_clr_done(hw_info, txq->index) &&
 		     t7xx_dpmaif_drb_ring_not_empty(txq))) {
 			queue_work(dpmaif_ctrl->txq[txq->index].worker,
 				   &dpmaif_ctrl->txq[txq->index].dpmaif_tx_work);
@@ -297,9 +361,6 @@ static int t7xx_dpmaif_add_skb_to_ring(struct dpmaif_ctrl *dpmaif_ctrl, struct s
 	spin_lock_irqsave(&txq->tx_lock, flags);
 	cur_idx = txq->drb_wr_idx;
 	drb_wr_idx_backup = cur_idx;
-	txq->drb_wr_idx += send_cnt;
-	if (txq->drb_wr_idx >= txq->drb_size_cnt)
-		txq->drb_wr_idx -= txq->drb_size_cnt;
 	l4_chk = !dpmaif_ctrl->hw_info.is_m9xx ||
 		 skb->ip_summed == CHECKSUM_PARTIAL;
 
@@ -340,8 +401,12 @@ static int t7xx_dpmaif_add_skb_to_ring(struct dpmaif_ctrl *dpmaif_ctrl, struct s
 		spin_unlock_irqrestore(&txq->tx_lock, flags);
 	}
 
-	/* Order DRB writes before subsequent hardware doorbell update */
+	/* Order DRB writes before publishing drb_wr_idx and doorbell update */
 	dma_wmb();
+
+	spin_lock_irqsave(&txq->tx_lock, flags);
+	txq->drb_wr_idx = t7xx_ring_buf_get_next_wr_idx(txq->drb_size_cnt, cur_idx);
+	spin_unlock_irqrestore(&txq->tx_lock, flags);
 
 	if (atomic_sub_return(send_cnt, &txq->tx_budget) <= (MAX_SKB_FRAGS + 2))
 		cb->state_notify(dpmaif_ctrl->t7xx_dev, DMPAIF_TXQ_STATE_FULL, txq->index);
@@ -353,14 +418,29 @@ static int t7xx_dpmaif_add_skb_to_ring(struct dpmaif_ctrl *dpmaif_ctrl, struct s
 unmap_buffers:
 	while (wr_cnt--) {
 		struct dpmaif_drb_skb *drb_skb = txq->drb_skb_base;
+		struct dpmaif_drb *drb = txq->drb_base;
+
+		drb_skb += cur_idx;
+		drb += cur_idx;
+		if (!drb_skb->is_msg && drb_skb->bus_addr && drb_skb->data_len)
+			dma_unmap_single(dpmaif_ctrl->dev, drb_skb->bus_addr,
+					 drb_skb->data_len, DMA_TO_DEVICE);
+
+		spin_lock_irqsave(&txq->tx_lock, flags);
+		memset(drb, 0, sizeof(*drb));
+		memset(drb_skb, 0, sizeof(*drb_skb));
+		spin_unlock_irqrestore(&txq->tx_lock, flags);
 
 		cur_idx = cur_idx ? cur_idx - 1 : txq->drb_size_cnt - 1;
-		drb_skb += cur_idx;
-		dma_unmap_single(dpmaif_ctrl->dev, drb_skb->bus_addr,
-				 drb_skb->data_len, DMA_TO_DEVICE);
 	}
 
+	spin_lock_irqsave(&txq->tx_lock, flags);
+	memset((struct dpmaif_drb *)txq->drb_base + drb_wr_idx_backup, 0,
+	       sizeof(struct dpmaif_drb));
+	memset((struct dpmaif_drb_skb *)txq->drb_skb_base + drb_wr_idx_backup, 0,
+	       sizeof(struct dpmaif_drb_skb));
 	txq->drb_wr_idx = drb_wr_idx_backup;
+	spin_unlock_irqrestore(&txq->tx_lock, flags);
 	atomic_set(&txq->tx_processing, 0);
 
 	return -ENOMEM;
@@ -616,17 +696,19 @@ static void t7xx_dpmaif_tx_free_drb_skb(struct dpmaif_tx_queue *txq)
 
 	for (i = 0; i < txq->drb_size_cnt; i++) {
 		drb_skb = drb_skb_base + i;
-		if (!drb_skb->skb)
+		if (!drb_skb->skb) {
+			memset(drb_skb, 0, sizeof(*drb_skb));
 			continue;
+		}
 
-		if (!drb_skb->is_msg)
+		if (!drb_skb->is_msg && drb_skb->bus_addr && drb_skb->data_len)
 			dma_unmap_single(txq->dpmaif_ctrl->dev, drb_skb->bus_addr,
 					 drb_skb->data_len, DMA_TO_DEVICE);
 
-		if (drb_skb->is_last) {
+		if (drb_skb->is_last)
 			dev_kfree_skb(drb_skb->skb);
-			drb_skb->skb = NULL;
-		}
+
+		memset(drb_skb, 0, sizeof(*drb_skb));
 	}
 }
 
@@ -711,15 +793,22 @@ void t7xx_dpmaif_tx_stop(struct dpmaif_ctrl *dpmaif_ctrl)
 
 static void t7xx_dpmaif_txq_flush_rel(struct dpmaif_tx_queue *txq)
 {
+	unsigned long flags;
+
 	txq->que_started = false;
 
 	cancel_work_sync(&txq->dpmaif_tx_work);
 	flush_work(&txq->dpmaif_tx_work);
 	t7xx_dpmaif_tx_free_drb_skb(txq);
 
+	spin_lock_irqsave(&txq->tx_lock, flags);
+	if (txq->drb_base)
+		memset(txq->drb_base, 0,
+		       txq->drb_size_cnt * sizeof(struct dpmaif_drb));
 	txq->drb_rd_idx = 0;
 	txq->drb_wr_idx = 0;
 	txq->drb_release_rd_idx = 0;
+	spin_unlock_irqrestore(&txq->tx_lock, flags);
 }
 
 void t7xx_dpmaif_tx_clear(struct dpmaif_ctrl *dpmaif_ctrl)
