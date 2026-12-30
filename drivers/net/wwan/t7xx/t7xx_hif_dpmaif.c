@@ -377,13 +377,15 @@ static int t7xx_dpmaif_start(struct dpmaif_ctrl *dpmaif_ctrl)
 		goto err_free_frag_bat;
 	}
 
-	ret = t7xx_dpmaif_dl_snd_hw_bat_cnt(hw_info, rxq->bat_req->bat_size_cnt - 1);
-	if (ret)
-		goto err_free_frag_bat;
+	if (!hw_info->is_m9xx) {
+		ret = t7xx_dpmaif_dl_snd_hw_bat_cnt(hw_info, rxq->bat_req->bat_size_cnt - 1);
+		if (ret)
+			goto err_free_frag_bat;
 
-	ret = t7xx_dpmaif_dl_snd_hw_frg_cnt(hw_info, rxq->bat_frag->bat_size_cnt - 1);
-	if (ret)
-		goto err_free_frag_bat;
+		ret = t7xx_dpmaif_dl_snd_hw_frg_cnt(hw_info, rxq->bat_frag->bat_size_cnt - 1);
+		if (ret)
+			goto err_free_frag_bat;
+	}
 
 	t7xx_dpmaif_ul_clr_all_intr(hw_info);
 	t7xx_dpmaif_dl_clr_all_intr(hw_info);
@@ -524,13 +526,35 @@ int t7xx_dpmaif_md_state_callback(struct dpmaif_ctrl *dpmaif_ctrl, enum md_state
 
 	switch (state) {
 	case MD_STATE_WAITING_FOR_HS1:
-		if (!dpmaif_ctrl->hw_info.is_m9xx)
+		if (!dpmaif_ctrl->hw_info.is_m9xx) {
 			ret = t7xx_dpmaif_start(dpmaif_ctrl);
+			if (!ret) {
+				WRITE_ONCE(dpmaif_ctrl->start_md_st, (int)state);
+				atomic_inc(&dpmaif_ctrl->start_cnt);
+			}
+		}
+		break;
+
+	case MD_STATE_WAITING_FOR_HS2:
+		if (dpmaif_ctrl->hw_info.is_m9xx &&
+		    dpmaif_ctrl->state != DPMAIF_STATE_PWRON) {
+			ret = t7xx_dpmaif_start(dpmaif_ctrl);
+			if (!ret) {
+				WRITE_ONCE(dpmaif_ctrl->start_md_st, (int)state);
+				atomic_inc(&dpmaif_ctrl->start_cnt);
+			}
+		}
 		break;
 
 	case MD_STATE_READY:
-		if (dpmaif_ctrl->hw_info.is_m9xx)
+		if (dpmaif_ctrl->hw_info.is_m9xx &&
+		    dpmaif_ctrl->state != DPMAIF_STATE_PWRON) {
 			ret = t7xx_dpmaif_start(dpmaif_ctrl);
+			if (!ret) {
+				WRITE_ONCE(dpmaif_ctrl->start_md_st, (int)state);
+				atomic_inc(&dpmaif_ctrl->start_cnt);
+			}
+		}
 		break;
 
 	case MD_STATE_EXCEPTION:
@@ -592,6 +616,8 @@ struct dpmaif_ctrl *t7xx_dpmaif_hif_init(struct t7xx_pci_dev *t7xx_dev,
 	atomic_set(&dpmaif_ctrl->ul_irq_cnt, 0);
 	atomic_set(&dpmaif_ctrl->dl_irq_cnt, 0);
 	atomic_set(&dpmaif_ctrl->ul_db_cnt, 0);
+	dpmaif_ctrl->start_md_st = -1;
+	atomic_set(&dpmaif_ctrl->start_cnt, 0);
 	dpmaif_ctrl->hw_info.dev = dev;
 	dpmaif_ctrl->hw_info.is_m9xx = t7xx_dev->chip && t7xx_dev->chip->is_a900a;
 	dpmaif_ctrl->hw_info.ao_base = dpmaif_ctrl->hw_info.is_m9xx ?

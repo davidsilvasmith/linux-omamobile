@@ -393,6 +393,7 @@ static int t7xx_ccmni_md_state_callback(enum md_state state, void *para)
 		break;
 
 	case MD_STATE_WAITING_FOR_HS1:
+	case MD_STATE_WAITING_FOR_HS2:
 	case MD_STATE_WAITING_TO_STOP:
 		ret = t7xx_dpmaif_md_state_callback(ctlb->hif_ctrl, state);
 		if (ret < 0)

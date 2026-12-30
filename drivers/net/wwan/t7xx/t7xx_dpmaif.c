@@ -1097,6 +1097,12 @@ static int t7xx_dpmaif_config_dlq_hw(struct dpmaif_hw_info *hw_info)
 	if (ret)
 		return ret;
 
+	if (hw_info->is_m9xx) {
+		ret = t7xx_dpmaif_dl_snd_hw_frg_cnt(hw_info, dl_que->frg_size_cnt - 1);
+		if (ret)
+			return ret;
+	}
+
 	t7xx_dpmaif_dl_set_bat_base_addr(hw_info, dl_que->bat_base);
 	t7xx_dpmaif_dl_set_bat_size(hw_info, dl_que->bat_size_cnt);
 	t7xx_dpmaif_dl_bat_en(hw_info, false);
@@ -1104,6 +1110,12 @@ static int t7xx_dpmaif_config_dlq_hw(struct dpmaif_hw_info *hw_info)
 	ret = t7xx_dpmaif_dl_bat_init_done(hw_info, false);
 	if (ret)
 		return ret;
+
+	if (hw_info->is_m9xx) {
+		ret = t7xx_dpmaif_dl_snd_hw_bat_cnt(hw_info, dl_que->bat_size_cnt - 1);
+		if (ret)
+			return ret;
+	}
 
 	/* Init PIT (two PIT table) */
 	t7xx_dpmaif_config_all_dlq_hw(hw_info);
@@ -1215,6 +1227,16 @@ static int t7xx_dpmaif_hw_init_done(struct dpmaif_hw_info *hw_info)
 
 	iowrite32(DPMAIF_UL_INIT_DONE, dpmaif_ao_reg(hw_info, DPMAIF_AO_UL_INIT_SET));
 	iowrite32(DPMAIF_DL_INIT_DONE, dpmaif_ao_reg(hw_info, DPMAIF_AO_DL_INIT_SET));
+
+	if (hw_info->is_m9xx) {
+		iowrite32(DPMAIF_AP_ALL_L2TISAR0_MASK,
+			  hw_info->pcie_base + DPMAIF_AP_L2TISAR0);
+		iowrite32(DPMAIF_AP_APDL_ALL_L2TISAR0_MASK,
+			  hw_info->pcie_base + DPMAIF_AP_APDL_L2TISAR0);
+		iowrite32(DPMAIF_AP_APDL_ALL_L2TISAR0_MASK,
+			  hw_info->pcie_base + M9XX_DPMAIF_AP_APDL_L2TISAR1);
+	}
+
 	return 0;
 }
 

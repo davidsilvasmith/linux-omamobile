@@ -185,6 +185,8 @@ struct dpmaif_ctrl {
 	atomic_t			ul_irq_cnt;
 	atomic_t			dl_irq_cnt;
 	atomic_t			ul_db_cnt;
+	int				start_md_st;
+	atomic_t			start_cnt;
 	u32				ul_last_len;
 	u32				ul_last_msg_hdr0;
 	u32				ul_last_msg_hdr1;
