@@ -43,6 +43,7 @@
 #include "t7xx_a900a_fw.h"
 #include "t7xx_dpmaif.h"
 #include "t7xx_hif_cldma.h"
+#include "t7xx_hif_dpmaif_tx.h"
 #include "t7xx_mhccif.h"
 #include "t7xx_modem_ops.h"
 #include "t7xx_netdev.h"
@@ -893,6 +894,22 @@ static ssize_t a900a_hs_diag_show(struct device *dev,
 				     atomic_read(&t7xx_dev->pm_sw_lock_tx),
 				     atomic_read(&t7xx_dev->pm_sw_lock_ack),
 				     atomic_read(&t7xx_dev->ds_lock_timeouts));
+		{
+			struct dpmaif_tx_queue *txq0 = &dp->txq[DPMAIF_TX_DEFAULT_QUEUE];
+			unsigned int rel_idx, wr_idx, sw_ridx, drb_sz;
+			unsigned long flags;
+
+			spin_lock_irqsave(&txq0->tx_lock, flags);
+			rel_idx = txq0->drb_release_rd_idx;
+			wr_idx = txq0->drb_wr_idx;
+			sw_ridx = txq0->drb_rd_idx;
+			drb_sz = txq0->drb_size_cnt;
+			spin_unlock_irqrestore(&txq0->tx_lock, flags);
+
+			len += sysfs_emit_at(buf, len,
+					     "dpmaif_ul_q0(rel_idx=%u wr_idx=%u sw_ridx=%u drb_sz=%u)\n",
+					     rel_idx, wr_idx, sw_ridx, drb_sz);
+		}
 	}
 	return len;
 }
