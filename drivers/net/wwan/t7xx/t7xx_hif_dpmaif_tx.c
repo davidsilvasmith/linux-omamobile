@@ -45,6 +45,10 @@
 #define DPMAIF_DRB_LIST_LEN	6144
 #define M9XX_DPMAIF_DRB_LIST_LEN	2048
 
+static const unsigned int m9xx_drb_list_len[DPMAIF_TXQ_NUM] = {
+	2048, 2048, 128, 1024, 2048,
+};
+
 /* DRB dtype */
 #define DES_DTYP_PD		0
 #define DES_DTYP_MSG		1
@@ -327,6 +331,9 @@ static int t7xx_dpmaif_add_skb_to_ring(struct dpmaif_ctrl *dpmaif_ctrl, struct s
 		spin_unlock_irqrestore(&txq->tx_lock, flags);
 	}
 
+	/* Order DRB writes before subsequent hardware doorbell update */
+	dma_wmb();
+
 	if (atomic_sub_return(send_cnt, &txq->tx_budget) <= (MAX_SKB_FRAGS + 2))
 		cb->state_notify(dpmaif_ctrl->t7xx_dev, DMPAIF_TXQ_STATE_FULL, txq->index);
 
@@ -559,9 +566,12 @@ void t7xx_dpmaif_irq_tx_done(struct dpmaif_ctrl *dpmaif_ctrl, unsigned int que_m
 
 static int t7xx_dpmaif_tx_drb_buf_init(struct dpmaif_tx_queue *txq)
 {
-	unsigned int list_len = txq->dpmaif_ctrl->hw_info.is_m9xx ?
-				M9XX_DPMAIF_DRB_LIST_LEN : DPMAIF_DRB_LIST_LEN;
+	unsigned int list_len = DPMAIF_DRB_LIST_LEN;
 	size_t brb_skb_size, brb_pd_size;
+
+	if (txq->dpmaif_ctrl->hw_info.is_m9xx)
+		list_len = txq->index < ARRAY_SIZE(m9xx_drb_list_len) ?
+			   m9xx_drb_list_len[txq->index] : M9XX_DPMAIF_DRB_LIST_LEN;
 
 	brb_pd_size = list_len * sizeof(struct dpmaif_drb);
 	brb_skb_size = list_len * sizeof(struct dpmaif_drb_skb);
