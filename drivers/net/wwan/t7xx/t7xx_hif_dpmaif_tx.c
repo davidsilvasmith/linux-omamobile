@@ -209,10 +209,13 @@ static int t7xx_dpmaif_tx_release(struct dpmaif_ctrl *dpmaif_ctrl,
 		rel_cnt = inflight;
 	spin_unlock_irqrestore(&txq->tx_lock, flags);
 
-	real_rel_cnt = min_not_zero(budget, rel_cnt);
-	if (real_rel_cnt)
-		real_rel_cnt = t7xx_dpmaif_release_tx_buffer(dpmaif_ctrl, q_num,
-							     real_rel_cnt, &broken);
+	/* Guard empty ring: min_not_zero(budget, 0) would return budget */
+	if (!rel_cnt)
+		return 0;
+
+	real_rel_cnt = budget ? min(budget, rel_cnt) : rel_cnt;
+	real_rel_cnt = t7xx_dpmaif_release_tx_buffer(dpmaif_ctrl, q_num,
+						     real_rel_cnt, &broken);
 	if (broken)
 		return -EIO;
 
