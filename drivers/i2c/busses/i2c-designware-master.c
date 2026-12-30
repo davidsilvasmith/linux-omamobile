@@ -818,8 +818,12 @@ __i2c_dw_xfer_one_part(struct dw_i2c_dev *dev, struct i2c_msg *msgs, size_t num)
 		return 0;
 
 	/* We have an error */
-	if (dev->cmd_err == DW_IC_ERR_TX_ABRT)
-		return i2c_dw_handle_tx_abort(dev);
+	if (dev->cmd_err == DW_IC_ERR_TX_ABRT) {
+		ret = i2c_dw_handle_tx_abort(dev);
+		if (ret == -EAGAIN && i2c_dw_is_malibu(dev))
+			i2c_dw_malibu_recover_arb_lost(dev);
+		return ret;
+	}
 
 	if (dev->status)
 		dev_err(dev->dev,

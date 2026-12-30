@@ -218,6 +218,7 @@ static int dw_i2c_plat_probe(struct platform_device *pdev)
 	pm_runtime_set_autosuspend_delay(device, 1000);
 	pm_runtime_use_autosuspend(device);
 	pm_runtime_set_active(device);
+	pm_runtime_mark_last_busy(device);
 
 	if (dev->shared_with_punit)
 		pm_runtime_get_noresume(device);
@@ -252,7 +253,8 @@ static void dw_i2c_plat_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id dw_i2c_of_match[] = {
-	{ .compatible = "google,i2c-mbu" },
+	{ .compatible = "google,i2c-mbu", .data = (void *)MODEL_GOOGLE_MALIBU },
+	{ .compatible = "google,malibu-i2c", .data = (void *)MODEL_GOOGLE_MALIBU },
 	{ .compatible = "mobileye,eyeq6lplus-i2c" },
 	{ .compatible = "mscc,ocelot-i2c" },
 	{ .compatible = "snps,designware-i2c" },
