@@ -296,6 +296,16 @@ void nci_rx_data_packet(struct nci_dev *ndev, struct sk_buff *skb)
 		pr_debug("frame I/F => remove the status byte\n");
 		status = skb->data[skb->len - 1];
 		skb_trim(skb, (skb->len - 1));
+
+		/*
+		 * A Type 2 tag's 4-bit ACK (0xa): status 0x14 is "OK, 4 valid
+		 * bits in the last byte". A NAK has the same status and stays
+		 * an error.
+		 */
+		if (ndev->target_active_prot == NFC_PROTO_MIFARE &&
+		    status == 0x14 && skb->len == 1 &&
+		    (skb->data[0] & 0x0f) == 0x0a)
+			status = NCI_STATUS_OK;
 	}
 
 	nci_add_rx_data_frag(ndev, skb, pbf, conn_id, nci_to_errno(status));
