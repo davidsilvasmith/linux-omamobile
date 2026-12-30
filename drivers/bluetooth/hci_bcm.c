@@ -50,6 +50,8 @@
 
 #define BCM_NUM_SUPPLIES 2
 
+#define BCM_SETUP_RETRIES 2
+
 /**
  * struct bcm_device_data - device specific data
  * @no_early_set_baudrate: Disallow set baudrate before driver setup()
@@ -479,6 +481,24 @@ static int bcm_set_diag(struct hci_dev *hdev, bool enable)
 	return 0;
 }
 
+static int bcm_power_on(struct hci_uart *hu)
+{
+	struct bcm_data *bcm = hu->priv;
+	int err;
+
+	if (bcm->dev->use_autobaud_mode)
+		hci_uart_set_flow_control(hu, false);	/* Assert BT_UART_CTS_N */
+	else if (bcm->dev->drive_rts_on_open)
+		hci_uart_set_flow_control(hu, true);
+
+	err = bcm_gpio_set_power(bcm->dev, true);
+
+	if (bcm->dev->drive_rts_on_open)
+		hci_uart_set_flow_control(hu, false);
+
+	return err;
+}
+
 static int bcm_open(struct hci_uart *hu)
 {
 	struct bcm_data *bcm;
@@ -526,11 +546,6 @@ static int bcm_open(struct hci_uart *hu)
 
 out:
 	if (bcm->dev) {
-		if (bcm->dev->use_autobaud_mode)
-			hci_uart_set_flow_control(hu, false);	/* Assert BT_UART_CTS_N */
-		else if (bcm->dev->drive_rts_on_open)
-			hci_uart_set_flow_control(hu, true);
-
 		if (bcm->dev->use_autobaud_mode && bcm->dev->max_autobaud_speed)
 			hu->init_speed = min(bcm->dev->oper_speed, bcm->dev->max_autobaud_speed);
 		else
@@ -542,11 +557,7 @@ out:
 		if (!bcm->dev->no_early_set_baudrate && !bcm->dev->use_autobaud_mode)
 			hu->oper_speed = bcm->dev->oper_speed;
 
-		err = bcm_gpio_set_power(bcm->dev, true);
-
-		if (bcm->dev->drive_rts_on_open)
-			hci_uart_set_flow_control(hu, false);
-
+		err = bcm_power_on(hu);
 		if (err)
 			goto err_unset_hu;
 	}
@@ -620,9 +631,46 @@ static int bcm_flush(struct hci_uart *hu)
 	return 0;
 }
 
+/* Bring the controller and the UART back to where they were before setup() */
+static int bcm_power_cycle(struct hci_uart *hu)
+{
+	struct bcm_data *bcm = hu->priv;
+	unsigned int speed;
+	int err;
+
+	mutex_lock(&bcm_device_lock);
+
+	err = bcm_gpio_set_power(bcm->dev, false);
+	if (err)
+		goto unlock;
+
+	/* Drop what is left of the exchange that timed out */
+	hu->hdev->flush(hu->hdev);
+	kfree_skb(bcm->rx_skb);
+	bcm->rx_skb = NULL;
+
+	speed = hu->init_speed ? : hu->proto->init_speed;
+	if (speed)
+		host_set_baudrate(hu, speed);
+
+	err = bcm_power_on(hu);
+
+unlock:
+	mutex_unlock(&bcm_device_lock);
+	if (err)
+		return err;
+
+	/* As before setup(), a failure here is not fatal */
+	if (hu->oper_speed && !bcm_set_baudrate(hu, hu->oper_speed))
+		host_set_baudrate(hu, hu->oper_speed);
+
+	return 0;
+}
+
 static int bcm_setup(struct hci_uart *hu)
 {
 	struct bcm_data *bcm = hu->priv;
+	unsigned int retries = 0;
 	bool fw_load_done = false;
 	bool use_autobaud_mode = (bcm->dev ? bcm->dev->use_autobaud_mode : 0);
 	unsigned int speed;
@@ -633,9 +681,10 @@ static int bcm_setup(struct hci_uart *hu)
 	hu->hdev->set_diag = bcm_set_diag;
 	hu->hdev->set_bdaddr = btbcm_set_bdaddr;
 
+retry:
 	err = btbcm_initialize(hu->hdev, &fw_load_done, use_autobaud_mode);
 	if (err)
-		return err;
+		goto power_cycle;
 
 	if (!fw_load_done)
 		return 0;
@@ -679,7 +728,7 @@ static int bcm_setup(struct hci_uart *hu)
 
 	err = btbcm_finalize(hu->hdev, &fw_load_done, use_autobaud_mode);
 	if (err)
-		return err;
+		goto power_cycle;
 
 	/* Some devices ship with the controller default address.
 	 * Allow the bootloader to set a valid address through the
@@ -692,6 +741,26 @@ static int bcm_setup(struct hci_uart *hu)
 		err = bcm_setup_sleep(hu);
 
 	return err;
+
+power_cycle:
+	/*
+	 * A controller that stopped answering needs a power cycle to recover.
+	 * Commands also time out while the device is being removed; that must
+	 * not be held up by another attempt.
+	 */
+	if (err != -ETIMEDOUT || retries >= BCM_SETUP_RETRIES ||
+	    !hu->serdev || !bcm->dev->shutdown ||
+	    hci_dev_test_flag(hu->hdev, HCI_UNREGISTER))
+		return err;
+
+	retries++;
+	bt_dev_warn(hu->hdev, "BCM: setup timed out, power cycling (%u/%u)",
+		    retries, BCM_SETUP_RETRIES);
+	if (bcm_power_cycle(hu))
+		return err;
+
+	fw_load_done = false;
+	goto retry;
 }
 
 #define BCM_RECV_LM_DIAG \
