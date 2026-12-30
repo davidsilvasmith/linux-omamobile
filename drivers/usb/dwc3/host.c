@@ -14,9 +14,7 @@
 #include <linux/usb/hcd.h>
 #include <linux/bitfield.h>
 
-#include "../host/xhci-port.h"
-#include "../host/xhci-ext-caps.h"
-#include "../host/xhci-caps.h"
+#include "../host/xhci.h"
 #include "../host/xhci-plat.h"
 #include "core.h"
 
@@ -233,3 +231,20 @@ void dwc3_host_exit(struct dwc3 *dwc)
 	dwc->xhci = NULL;
 }
 EXPORT_SYMBOL_GPL(dwc3_host_exit);
+
+/**
+ * dwc3_host_set_power_lost - Tell xHCI whether it lost its state in suspend
+ * @dwc: Pointer to our controller context structure
+ * @power_lost: true if the core was shut down and initialized again
+ */
+void dwc3_host_set_power_lost(struct dwc3 *dwc, bool power_lost)
+{
+	struct usb_hcd *hcd;
+
+	if (!dwc->xhci)
+		return;
+
+	hcd = platform_get_drvdata(dwc->xhci);
+	if (hcd)
+		hcd_to_xhci_priv(hcd)->power_lost = power_lost;
+}
