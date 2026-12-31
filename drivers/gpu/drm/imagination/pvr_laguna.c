@@ -47,6 +47,7 @@
 #include <linux/jiffies.h>
 #include <linux/ktime.h>
 #include <linux/log2.h>
+#include <linux/math64.h>
 #include <linux/minmax.h>
 #include <linux/mm.h>
 #include <linux/moduleparam.h>
@@ -4290,16 +4291,21 @@ int pvr_laguna_wait_pow_off(struct pvr_device *pvr_dev)
 					 PVR_LAGUNA_FW_POW_OFF_TIMEOUT_US);
 }
 
+static void pvr_laguna_sample_load(struct pvr_laguna_data *laguna,
+				   struct devfreq_dev_status *stat);
+
 static void pvr_laguna_devfreq_set_active(struct pvr_laguna_data *laguna,
 					  bool active)
 {
 	if (!laguna || !laguna->devfreq || laguna->devfreq_active == active)
 		return;
 
-	if (active)
+	if (active) {
+		pvr_laguna_sample_load(laguna, NULL);
 		devfreq_resume_device(laguna->devfreq);
-	else
+	} else {
 		devfreq_suspend_device(laguna->devfreq);
+	}
 
 	laguna->devfreq_active = active;
 }
@@ -4650,6 +4656,56 @@ static int pvr_laguna_devfreq_get_cur_freq(struct device *dev,
 	return 0;
 }
 
+/*
+ * The job PM reference spans submission through completion or cancellation.
+ * Count overlapping jobs (including paired geometry and fragment jobs) once.
+ * This measures outstanding work, not firmware execution cycles.
+ */
+void pvr_laguna_job_active(struct pvr_laguna_data *laguna, bool active)
+{
+	unsigned long flags;
+
+	if (!laguna->devfreq)
+		return;
+
+	spin_lock_irqsave(&laguna->load_lock, flags);
+	if (active) {
+		if (!laguna->active_jobs)
+			laguna->busy_start = ktime_get_ns();
+		laguna->active_jobs++;
+	} else if (!WARN_ON_ONCE(!laguna->active_jobs)) {
+		laguna->active_jobs--;
+		if (!laguna->active_jobs)
+			laguna->busy_ns += ktime_get_ns() - laguna->busy_start;
+	}
+	spin_unlock_irqrestore(&laguna->load_lock, flags);
+}
+
+static void pvr_laguna_sample_load(struct pvr_laguna_data *laguna,
+				   struct devfreq_dev_status *stat)
+{
+	unsigned long flags;
+	u64 now, elapsed, busy;
+
+	spin_lock_irqsave(&laguna->load_lock, flags);
+	now = ktime_get_ns();
+	elapsed = now - laguna->window_start;
+	busy = laguna->busy_ns;
+	if (laguna->active_jobs) {
+		busy += now - laguna->busy_start;
+		laguna->busy_start = now;
+	}
+	laguna->window_start = now;
+	laguna->busy_ns = 0;
+	spin_unlock_irqrestore(&laguna->load_lock, flags);
+
+	/* Discard the suspended interval on resume, retaining outstanding jobs. */
+	if (stat) {
+		stat->total_time = max_t(u64, 1, div_u64(elapsed, NSEC_PER_USEC));
+		stat->busy_time = div_u64(busy, NSEC_PER_USEC);
+	}
+}
+
 static int pvr_laguna_devfreq_get_dev_status(struct device *dev,
 					     struct devfreq_dev_status *stat)
 {
@@ -4661,9 +4717,12 @@ static int pvr_laguna_devfreq_get_dev_status(struct device *dev,
 		       !READ_ONCE(laguna->fw_kccb_ready);
 
 	stat->current_frequency = pvr_laguna_get_core_clk_rate(pvr_dev);
-	stat->total_time = 100U;
-	stat->busy_time = (booting || !pvr_laguna_power_is_idle(pvr_dev)) ?
-			  100U : 0U;
+	pvr_laguna_sample_load(laguna, stat);
+	if (booting) {
+		stat->total_time = 100U;
+		stat->busy_time = 100U;
+		return 0;
+	}
 
 	/*
 	 * The last job may have dropped its PM reference while the
@@ -4671,7 +4730,7 @@ static int pvr_laguna_devfreq_get_dev_status(struct device *dev,
 	 * on an idle sample. The PM core rechecks usage and observes
 	 * the existing autosuspend delay without waking the GPU.
 	 */
-	if (!stat->busy_time)
+	if (pvr_laguna_power_is_idle(pvr_dev))
 		pm_request_idle(dev);
 
 	return 0;
@@ -4725,6 +4784,8 @@ static void pvr_laguna_devfreq_init(struct pvr_device *pvr_dev,
 	if (err)
 		return;
 
+	spin_lock_init(&laguna->load_lock);
+	pvr_laguna_sample_load(laguna, NULL);
 	pvr_laguna_devfreq_profile.initial_freq =
 		pvr_laguna_get_core_clk_rate(pvr_dev);
 	df = devm_devfreq_add_device(dev, &pvr_laguna_devfreq_profile,
