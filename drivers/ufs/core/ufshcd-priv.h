@@ -396,6 +396,8 @@ static inline int ufshcd_update_ee_drv_mask(struct ufs_hba *hba,
 static inline int ufshcd_update_ee_usr_mask(struct ufs_hba *hba,
 					    u16 set, u16 clr)
 {
+	if (ufshcd_is_read_only(hba))
+		return -EROFS;
 	return ufshcd_update_ee_control(hba, &hba->ee_usr_mask,
 					&hba->ee_drv_mask, set, clr);
 }

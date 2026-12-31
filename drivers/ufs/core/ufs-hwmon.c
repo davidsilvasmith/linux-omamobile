@@ -106,6 +106,9 @@ static int ufs_hwmon_write(struct device *dev, enum hwmon_sensor_types type, u32
 	if (val != 0 && val != 1)
 		return -EINVAL;
 
+	if (ufshcd_is_read_only(hba))
+		return -EROFS;
+
 	down(&hba->host_sem);
 
 	if (!ufshcd_is_user_access_allowed(hba)) {

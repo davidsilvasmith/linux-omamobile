@@ -95,6 +95,9 @@ static int ee_usr_mask_set(void *data, u64 val)
 
 	if (val & ~(u64)MASK_EE_STATUS)
 		return -EINVAL;
+	if (ufshcd_is_read_only(hba))
+		return -EROFS;
+
 	err = ufs_debugfs_get_user_access(hba);
 	if (err)
 		return err;
@@ -110,6 +113,9 @@ void ufs_debugfs_exception_event(struct ufs_hba *hba, u16 status)
 	bool chgd = false;
 	u16 ee_ctrl_mask;
 	int err = 0;
+
+	if (ufshcd_is_read_only(hba))
+		return;
 
 	if (!hba->debugfs_ee_rate_limit_ms || !status)
 		return;
@@ -135,6 +141,9 @@ void ufs_debugfs_exception_event(struct ufs_hba *hba, u16 status)
 static void ufs_debugfs_restart_ee(struct work_struct *work)
 {
 	struct ufs_hba *hba = container_of(work, struct ufs_hba, debugfs_ee_work.work);
+
+	if (ufshcd_is_read_only(hba))
+		return;
 
 	if (!hba->ee_usr_mask || pm_runtime_suspended(hba->dev) ||
 	    ufs_debugfs_get_user_access(hba))
