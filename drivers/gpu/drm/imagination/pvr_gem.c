@@ -33,14 +33,114 @@ static void pvr_gem_object_free(struct drm_gem_object *obj)
 	drm_gem_shmem_free(shmem_obj);
 }
 
+static int pvr_gem_dmabuf_mmap(struct dma_buf *dma_buf,
+			       struct vm_area_struct *vma)
+{
+	struct drm_gem_object *obj = dma_buf->priv;
+	struct pvr_gem_object *pvr_obj = gem_to_pvr_gem(obj);
+	struct drm_gem_shmem_object *shmem_obj = shmem_gem_from_pvr_gem(pvr_obj);
+	int ret;
+
+	/* Never expose PM/FW-protected buffers to CPU userspace. */
+	if (pvr_obj->flags & DRM_PVR_BO_PM_FW_PROTECT)
+		return -EPERM;
+
+	/*
+	 * PowerVR allows exporting non-PM/FW-protected BOs even when
+	 * DRM_PVR_BO_ALLOW_CPU_USERSPACE_ACCESS was omitted at allocation
+	 * time (e.g. Vulkan DEVICE_LOCAL swapchain images consumed by
+	 * software compositors such as llvmpipe via PRIME). Allow mmap on
+	 * the exported dma-buf while keeping direct DRM-fd pvr_gem_mmap()
+	 * strict.
+	 */
+	if (drm_gem_is_imported(obj)) {
+		vma->vm_private_data = NULL;
+		vma->vm_ops = NULL;
+		return dma_buf_mmap(obj->dma_buf, vma, vma->vm_pgoff);
+	}
+
+	vma->vm_pgoff += drm_vma_node_start(&obj->vma_node);
+	vma->vm_ops = obj->funcs->vm_ops;
+
+	drm_gem_object_get(obj);
+	ret = drm_gem_shmem_mmap(shmem_obj, vma);
+	if (ret) {
+		vma->vm_ops = NULL;
+		drm_gem_object_put(obj);
+		return ret;
+	}
+	vma->vm_private_data = obj;
+
+	return 0;
+}
+
+static int pvr_gem_dmabuf_begin_cpu_access(struct dma_buf *dma_buf,
+					   enum dma_data_direction dir)
+{
+	struct drm_gem_object *obj = dma_buf->priv;
+	struct pvr_gem_object *pvr_obj = gem_to_pvr_gem(obj);
+	struct drm_gem_shmem_object *shmem = shmem_gem_from_pvr_gem(pvr_obj);
+
+	if (pvr_obj->flags & DRM_PVR_BO_PM_FW_PROTECT)
+		return -EPERM;
+
+	dma_resv_lock(obj->resv, NULL);
+	if (shmem->sgt)
+		dma_sync_sgtable_for_cpu(obj->dev->dev, shmem->sgt, dir);
+	dma_resv_unlock(obj->resv);
+
+	return 0;
+}
+
+static int pvr_gem_dmabuf_end_cpu_access(struct dma_buf *dma_buf,
+					 enum dma_data_direction dir)
+{
+	struct drm_gem_object *obj = dma_buf->priv;
+	struct pvr_gem_object *pvr_obj = gem_to_pvr_gem(obj);
+	struct drm_gem_shmem_object *shmem = shmem_gem_from_pvr_gem(pvr_obj);
+
+	if (pvr_obj->flags & DRM_PVR_BO_PM_FW_PROTECT)
+		return -EPERM;
+
+	dma_resv_lock(obj->resv, NULL);
+	if (shmem->sgt)
+		dma_sync_sgtable_for_device(obj->dev->dev, shmem->sgt, dir);
+	dma_resv_unlock(obj->resv);
+
+	return 0;
+}
+
+static const struct dma_buf_ops pvr_dma_buf_ops = {
+	.attach = drm_gem_map_attach,
+	.detach = drm_gem_map_detach,
+	.map_dma_buf = drm_gem_map_dma_buf,
+	.unmap_dma_buf = drm_gem_unmap_dma_buf,
+	.release = drm_gem_dmabuf_release,
+	.mmap = pvr_gem_dmabuf_mmap,
+	.vmap = drm_gem_dmabuf_vmap,
+	.vunmap = drm_gem_dmabuf_vunmap,
+	.begin_cpu_access = pvr_gem_dmabuf_begin_cpu_access,
+	.end_cpu_access = pvr_gem_dmabuf_end_cpu_access,
+};
+
 static struct dma_buf *pvr_gem_export(struct drm_gem_object *obj, int flags)
 {
 	struct pvr_gem_object *pvr_obj = gem_to_pvr_gem(obj);
+	struct drm_device *dev = obj->dev;
+	struct dma_buf_export_info exp_info = {
+		.exp_name = KBUILD_MODNAME,
+		.owner = THIS_MODULE,
+		.ops = &pvr_dma_buf_ops,
+		.size = obj->size,
+		.flags = flags,
+		.priv = obj,
+		.resv = obj->resv,
+	};
 
 	if (pvr_obj->flags & DRM_PVR_BO_PM_FW_PROTECT)
 		return ERR_PTR(-EPERM);
 
-	return drm_gem_prime_export(obj, flags);
+	return drm_gem_dmabuf_export(dev, &exp_info);
 }
 
 static int pvr_gem_mmap(struct drm_gem_object *gem_obj, struct vm_area_struct *vma)
