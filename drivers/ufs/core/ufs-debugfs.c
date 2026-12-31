@@ -441,6 +441,8 @@ static ssize_t ufs_tx_eq_ctrl_write(struct file *file, const char __user *buf,
 	kbuf[count] = '\0';
 
 	if (sysfs_streq(kbuf, "retrain")) {
+		if (ufshcd_is_read_only(hba))
+			return -EROFS;
 		ret = ufs_debugfs_get_user_access(hba);
 		if (ret)
 			return ret;

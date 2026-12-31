@@ -1618,6 +1618,9 @@ void ufshcd_store_tx_eq_settings(struct ufs_hba *hba)
 {
 	u8 gear = (u8)adaptive_txeq_gear;
 
+	if (ufshcd_is_read_only(hba))
+		return;
+
 	if (!hba->max_pwr_info.is_valid || !ufshcd_is_tx_eq_supported(hba) ||
 	    !use_adaptive_txeq || !store_txeq_setting)
 		return;
