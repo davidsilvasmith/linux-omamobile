@@ -175,7 +175,9 @@ static int ufs_bsg_request(struct bsg_job *job)
 	}
 	/* Replies persist across jobs; also clear the expanded ARPMB tail. */
 	memset(bsg_reply, 0, reply_len);
-	ufshcd_rpm_get_sync(hba);
+	ret = ufshcd_rpm_get_sync(hba);
+	if (ret < 0)
+		goto out;
 
 	switch (msgcode) {
 	case UPIU_TRANSACTION_QUERY_REQ:
