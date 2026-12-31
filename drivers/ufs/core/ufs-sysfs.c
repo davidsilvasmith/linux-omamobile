@@ -1651,6 +1651,9 @@ static ssize_t max_number_of_rtt_store(struct device *dev,
 		return -EINVAL;
 	}
 
+	if (ufshcd_is_read_only(hba))
+		return -EROFS;
+
 	down(&hba->host_sem);
 	if (!ufshcd_is_user_access_allowed(hba)) {
 		ret = -EBUSY;
