@@ -8,6 +8,15 @@
 
 void ufshcd_enable_intr(struct ufs_hba *hba, u32 intrs);
 
+/*
+ * Per-HBA policy, fixed before probe publishes administrative interfaces.
+ * Do not use this to deny required transport, thermal or recovery operations.
+ */
+static inline bool ufshcd_is_read_only(struct ufs_hba *hba)
+{
+	return hba->quirks & UFSHCD_QUIRK_READ_ONLY;
+}
+
 static inline bool ufshcd_is_user_access_allowed(struct ufs_hba *hba)
 {
 	return !hba->shutting_down;

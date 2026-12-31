@@ -152,6 +152,10 @@ static int ufs_bsg_request(struct bsg_job *job)
 		ret = -EMSGSIZE;
 		goto complete;
 	}
+	if (ufshcd_is_read_only(hba)) {
+		ret = -EROFS;
+		goto complete;
+	}
 
 	msgcode = bsg_request->msgcode;
 	if (msgcode == UPIU_TRANSACTION_ARPMB_CMD) {
