@@ -6468,6 +6468,9 @@ static int __ufshcd_wb_toggle(struct ufs_hba *hba, bool set, enum flag_idn idn)
 	enum query_opcode opcode = set ? UPIU_QUERY_OPCODE_SET_FLAG :
 				   UPIU_QUERY_OPCODE_CLEAR_FLAG;
 
+	if (ufshcd_is_read_only(hba))
+		return -EROFS;
+
 	index = ufshcd_wb_get_query_index(hba);
 	return ufshcd_query_flag_retry(hba, opcode, idn, index, NULL);
 }
@@ -6476,7 +6479,7 @@ int ufshcd_wb_toggle(struct ufs_hba *hba, bool enable)
 {
 	int ret;
 
-	if (!ufshcd_is_wb_allowed(hba) ||
+	if (ufshcd_is_read_only(hba) || !ufshcd_is_wb_allowed(hba) ||
 	    hba->dev_info.wb_enabled == enable)
 		return 0;
 
@@ -6499,6 +6502,9 @@ static void ufshcd_wb_toggle_buf_flush_during_h8(struct ufs_hba *hba,
 {
 	int ret;
 
+	if (ufshcd_is_read_only(hba))
+		return;
+
 	ret = __ufshcd_wb_toggle(hba, enable,
 			QUERY_FLAG_IDN_WB_BUFF_FLUSH_DURING_HIBERN8);
 	if (ret) {
@@ -6514,7 +6520,7 @@ int ufshcd_wb_toggle_buf_flush(struct ufs_hba *hba, bool enable)
 {
 	int ret;
 
-	if (!ufshcd_is_wb_allowed(hba) ||
+	if (ufshcd_is_read_only(hba) || !ufshcd_is_wb_allowed(hba) ||
 	    hba->dev_info.wb_buf_flush_enabled == enable)
 		return 0;
 
@@ -6536,6 +6542,9 @@ int ufshcd_wb_set_resize_en(struct ufs_hba *hba, enum wb_resize_en en_mode)
 {
 	int ret;
 	u8 index;
+
+	if (ufshcd_is_read_only(hba))
+		return -EROFS;
 
 	index = ufshcd_wb_get_query_index(hba);
 	ret = ufshcd_query_attr_retry(hba, UPIU_QUERY_OPCODE_WRITE_ATTR,

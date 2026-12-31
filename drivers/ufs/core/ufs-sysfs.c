@@ -344,6 +344,9 @@ static ssize_t wb_on_store(struct device *dev, struct device_attribute *attr,
 	if (wb_enable != 0 && wb_enable != 1)
 		return -EINVAL;
 
+	if (ufshcd_is_read_only(hba))
+		return -EROFS;
+
 	down(&hba->host_sem);
 	if (!ufshcd_is_user_access_allowed(hba)) {
 		res = -EBUSY;
@@ -415,6 +418,9 @@ static ssize_t enable_wb_buf_flush_store(struct device *dev,
 	if (enable_wb_buf_flush != 0 && enable_wb_buf_flush != 1)
 		return -EINVAL;
 
+	if (ufshcd_is_read_only(hba))
+		return -EROFS;
+
 	down(&hba->host_sem);
 	if (!ufshcd_is_user_access_allowed(hba)) {
 		res = -EBUSY;
@@ -483,6 +489,9 @@ static ssize_t wb_resize_enable_store(struct device *dev,
 	mode = sysfs_match_string(wb_resize_en_mode, buf);
 	if (mode < 0)
 		return -EINVAL;
+
+	if (ufshcd_is_read_only(hba))
+		return -EROFS;
 
 	down(&hba->host_sem);
 	if (!ufshcd_is_user_access_allowed(hba)) {
