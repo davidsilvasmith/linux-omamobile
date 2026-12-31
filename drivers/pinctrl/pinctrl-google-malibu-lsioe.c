@@ -265,7 +265,7 @@ static int malibu_lsioe_probe(struct platform_device *pdev)
 				 MALIBU_LSIOE_TXDATA + sizeof(u32))
 		return dev_err_probe(dev, -EINVAL, "LSIOE pad range is too small\n");
 
-	ret = devm_pm_runtime_set_active_enabled(dev);
+	ret = devm_pm_runtime_enable(dev);
 	if (ret)
 		return ret;
 	pm_runtime_set_autosuspend_delay(dev, MALIBU_LSIOE_CSR_AUTOSUSPEND_MS);
