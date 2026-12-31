@@ -4678,6 +4678,8 @@ static int pvr_laguna_devfreq_get_dev_status(struct device *dev,
 }
 
 static struct devfreq_dev_profile pvr_laguna_devfreq_profile = {
+	/* Keep the next idle check timely even when the CPU goes idle. */
+	.timer = DEVFREQ_TIMER_DELAYED,
 	.polling_ms = 50,
 	.target = pvr_laguna_devfreq_target,
 	.get_dev_status = pvr_laguna_devfreq_get_dev_status,
