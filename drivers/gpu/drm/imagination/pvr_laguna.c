@@ -4664,6 +4664,16 @@ static int pvr_laguna_devfreq_get_dev_status(struct device *dev,
 	stat->total_time = 100U;
 	stat->busy_time = (booting || !pvr_laguna_power_is_idle(pvr_dev)) ?
 			  100U : 0U;
+
+	/*
+	 * The last job may have dropped its PM reference while the
+	 * firmware or KCCB was still busy. Retry the normal idle check
+	 * on an idle sample. The PM core rechecks usage and observes
+	 * the existing autosuspend delay without waking the GPU.
+	 */
+	if (!stat->busy_time)
+		pm_request_idle(dev);
+
 	return 0;
 }
 
