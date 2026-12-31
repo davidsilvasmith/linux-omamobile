@@ -137,6 +137,7 @@ static int ufs_bsg_request(struct bsg_job *job)
 	u16 desc_len = 0;
 	int buff_len;
 	enum query_opcode desc_op = UPIU_QUERY_OPCODE_NOP;
+	unsigned int received = 0;
 	int ret;
 	bool rpmb = false;
 
@@ -194,15 +195,19 @@ static int ufs_bsg_request(struct bsg_job *job)
 out:
 	ufshcd_rpm_put_sync(hba);
 	kfree(buff);
+	if (!ret)
+		received = bsg_reply->reply_payload_rcv_len;
 	bsg_reply->result = ret;
-	/* complete the job here only if no error */
-	if (ret == 0) {
-		job->reply_len = rpmb ? sizeof(struct ufs_rpmb_reply) :
-					sizeof(struct ufs_bsg_reply);
-		bsg_job_done(job, ret, bsg_reply->reply_payload_rcv_len);
-	}
-
-	return ret;
+	bsg_reply->reply_payload_rcv_len = received;
+	/*
+	 * Complete errors too: the transport derives errno from job->result,
+	 * not this callback's return. Do not access job after completion.
+	 */
+	job->reply_len = ret < 0 ? sizeof(bsg_reply->result) :
+		min_t(unsigned int, job->reply_len,
+		      rpmb ? sizeof(struct ufs_rpmb_reply) : sizeof(*bsg_reply));
+	bsg_job_done(job, ret, received);
+	return 0;
 }
 
 /**
