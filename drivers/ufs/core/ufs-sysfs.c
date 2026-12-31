@@ -1854,6 +1854,9 @@ static int hid_query_attr(struct ufs_hba *hba, enum query_opcode opcode,
 {
 	int ret;
 
+	if (opcode != UPIU_QUERY_OPCODE_READ_ATTR && ufshcd_is_read_only(hba))
+		return -EROFS;
+
 	down(&hba->host_sem);
 	if (!ufshcd_is_user_access_allowed(hba)) {
 		up(&hba->host_sem);
