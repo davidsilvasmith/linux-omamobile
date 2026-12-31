@@ -137,15 +137,46 @@ static int ufs_bsg_request(struct bsg_job *job)
 	u16 desc_len = 0;
 	int buff_len;
 	enum query_opcode desc_op = UPIU_QUERY_OPCODE_NOP;
+	unsigned int reply_len = sizeof(*bsg_reply);
 	unsigned int received = 0;
 	int ret;
-	bool rpmb = false;
 
-	bsg_reply->reply_payload_rcv_len = 0;
-
-	ufshcd_rpm_get_sync(hba);
+	/*
+	 * The transport always allocates at least SCSI_SENSE_BUFFERSIZE.
+	 * Its negative-result ABI requires space for the result word.
+	 */
+	if (WARN_ON_ONCE(job->reply_len < sizeof(bsg_reply->result)))
+		return -EINVAL;
+	if (job->request_len < sizeof(*bsg_request) ||
+	    job->reply_len < sizeof(*bsg_reply)) {
+		ret = -EMSGSIZE;
+		goto complete;
+	}
 
 	msgcode = bsg_request->msgcode;
+	if (msgcode == UPIU_TRANSACTION_ARPMB_CMD) {
+		void *reply;
+
+		if (job->request_len < sizeof(struct ufs_rpmb_request)) {
+			ret = -EMSGSIZE;
+			goto complete;
+		}
+		reply_len = sizeof(struct ufs_rpmb_reply);
+		if (job->reply_len < reply_len) {
+			reply = krealloc(job->reply, reply_len, GFP_KERNEL);
+			if (!reply) {
+				ret = -ENOMEM;
+				goto complete;
+			}
+			job->reply = reply;
+			job->reply_len = reply_len;
+			bsg_reply = reply;
+		}
+	}
+	/* Replies persist across jobs; also clear the expanded ARPMB tail. */
+	memset(bsg_reply, 0, reply_len);
+	ufshcd_rpm_get_sync(hba);
+
 	switch (msgcode) {
 	case UPIU_TRANSACTION_QUERY_REQ:
 		desc_op = bsg_request->upiu_req.qr.opcode;
@@ -180,7 +211,6 @@ static int ufs_bsg_request(struct bsg_job *job)
 
 		break;
 	case UPIU_TRANSACTION_ARPMB_CMD:
-		rpmb = true;
 		ret = ufs_bsg_exec_advanced_rpmb_req(hba, job);
 		if (ret)
 			dev_err(hba->dev, "ARPMB OP failed: error code  %d\n", ret);
@@ -197,15 +227,15 @@ out:
 	kfree(buff);
 	if (!ret)
 		received = bsg_reply->reply_payload_rcv_len;
+complete:
 	bsg_reply->result = ret;
-	bsg_reply->reply_payload_rcv_len = received;
+	if (job->reply_len >= sizeof(*bsg_reply))
+		bsg_reply->reply_payload_rcv_len = received;
 	/*
 	 * Complete errors too: the transport derives errno from job->result,
 	 * not this callback's return. Do not access job after completion.
 	 */
-	job->reply_len = ret < 0 ? sizeof(bsg_reply->result) :
-		min_t(unsigned int, job->reply_len,
-		      rpmb ? sizeof(struct ufs_rpmb_reply) : sizeof(*bsg_reply));
+	job->reply_len = ret < 0 ? sizeof(bsg_reply->result) : reply_len;
 	bsg_job_done(job, ret, received);
 	return 0;
 }
