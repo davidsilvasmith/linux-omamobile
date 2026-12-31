@@ -17,6 +17,7 @@
 #include <drm/drm_print.h>
 #include <linux/atomic.h>
 #include <linux/bitfield.h>
+#include <linux/bitmap.h>
 #include <linux/bitops.h>
 #include <linux/dma-mapping.h>
 #include <linux/kmemleak.h>
@@ -720,12 +721,6 @@ struct pvr_page_flags_raw {
 static_assert(sizeof(struct pvr_page_flags_raw) ==
 	      sizeof(struct pvr_page_table_l0_entry_raw));
 
-static bool
-pvr_page_table_l0_entry_raw_is_valid(struct pvr_page_table_l0_entry_raw entry)
-{
-	return PVR_PAGE_TABLE_FIELD_GET(0, PT, VALID, entry);
-}
-
 /**
  * pvr_page_table_l0_entry_raw_set() - Write a valid entry into a raw level 0
  *                                     page table.
@@ -1206,8 +1201,9 @@ pvr_page_table_l1_entry_is_valid(struct pvr_page_table_l1 *table, u16 idx)
  * Alternatively to access a raw entry directly, use
  * pvr_page_table_l0_get_entry_raw().
  *
- * There is no mirror representation of an individual page, so this type has no
- * &entries member.
+ * Keep only the valid bits in normal memory. Reading back individual entries
+ * from a write-combined backing page can stall the CPU on every map and
+ * unmap. The VM context lock serializes updates with @entry_count.
  */
 struct pvr_page_table_l0 {
 	/**
@@ -1251,6 +1247,9 @@ struct pvr_page_table_l0 {
 	 * pvr_page_table_l0_remove().
 	 */
 	u16 entry_count;
+
+	/** @valid: Occupied slots, initially empty in the zeroed allocation. */
+	DECLARE_BITMAP(valid, ROGUE_MMUCTRL_ENTRIES_PT_VALUE_X);
 };
 
 /**
@@ -1342,7 +1341,7 @@ pvr_page_table_l0_get_raw(struct pvr_page_table_l0 *table)
  * Technically this function returns a pointer to a slot in a raw level 0 page
  * table, since the returned "entry" is not guaranteed to be valid. The caller
  * must verify the validity of the entry at the returned address (perhaps using
- * pvr_page_table_l0_entry_raw_is_valid()) before reading or overwriting it.
+ * pvr_page_table_l0_entry_is_valid()) before reading or overwriting it.
  *
  * The value of @idx is not checked here; it is the callers responsibility to
  * ensure @idx refers to a valid index within @table before dereferencing the
@@ -1371,10 +1370,7 @@ pvr_page_table_l0_get_entry_raw(struct pvr_page_table_l0 *table, u16 idx)
 static bool
 pvr_page_table_l0_entry_is_valid(struct pvr_page_table_l0 *table, u16 idx)
 {
-	struct pvr_page_table_l0_entry_raw entry_raw =
-		*pvr_page_table_l0_get_entry_raw(table, idx);
-
-	return pvr_page_table_l0_entry_raw_is_valid(entry_raw);
+	return test_bit(idx, table->valid);
 }
 
 /**
@@ -1643,11 +1639,7 @@ pvr_page_table_l0_insert(struct pvr_mmu_op_context *op_ctx,
 						op_ctx->curr_page.l0_idx);
 
 	pvr_page_table_l0_entry_raw_set(entry_raw, dma_addr, flags);
-
-	/*
-	 * There is no entry to set here - we don't keep a mirror of
-	 * individual pages.
-	 */
+	__set_bit(op_ctx->curr_page.l0_idx, op_ctx->curr_page.l0_table->valid);
 
 	++op_ctx->curr_page.l0_table->entry_count;
 }
@@ -1671,11 +1663,7 @@ pvr_page_table_l0_remove(struct pvr_mmu_op_context *op_ctx)
 						op_ctx->curr_page.l0_idx);
 
 	pvr_page_table_l0_entry_raw_clear(entry_raw);
-
-	/*
-	 * There is no entry to clear here - we don't keep a mirror of
-	 * individual pages.
-	 */
+	__clear_bit(op_ctx->curr_page.l0_idx, op_ctx->curr_page.l0_table->valid);
 
 	if (--op_ctx->curr_page.l0_table->entry_count == 0) {
 		/* Clear the parent L1 page table entry. */
