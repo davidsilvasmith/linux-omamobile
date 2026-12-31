@@ -8805,6 +8805,9 @@ static void ufshcd_update_rtc(struct ufs_hba *hba)
 	int err;
 	u32 val;
 
+	if (ufshcd_is_read_only(hba))
+		return;
+
 	ktime_get_real_ts64(&ts64);
 
 	if (ts64.tv_sec < hba->dev_info.rtc_time_baseline) {
@@ -8837,6 +8840,10 @@ static void ufshcd_rtc_work(struct work_struct *work)
 	struct ufs_hba *hba;
 
 	hba = container_of(to_delayed_work(work), struct ufs_hba, ufs_rtc_update_work);
+
+	/* Previously queued work is inert and cannot requeue under RO. */
+	if (ufshcd_is_read_only(hba))
+		return;
 
 	 /* Update RTC only when there are no requests in progress and UFSHCI is operational */
 	if (!ufshcd_is_ufs_dev_busy(hba) &&
@@ -9374,8 +9381,9 @@ static int ufshcd_add_lus(struct ufs_hba *hba)
 	 * pointer and hence must only be started after the WLUN pointer has
 	 * been initialized by ufshcd_scsi_add_wlus().
 	 */
-	schedule_delayed_work(&hba->ufs_rtc_update_work,
-			      msecs_to_jiffies(UFS_RTC_UPDATE_INTERVAL_MS));
+	if (!ufshcd_is_read_only(hba))
+		schedule_delayed_work(&hba->ufs_rtc_update_work,
+				      msecs_to_jiffies(UFS_RTC_UPDATE_INTERVAL_MS));
 
 	ufs_bsg_probe(hba);
 	scsi_scan_host(hba->host);
@@ -10677,8 +10685,9 @@ static int __ufshcd_wl_resume(struct ufs_hba *hba, enum ufs_pm_op pm_op)
 		ufshcd_set_timestamp_attr(hba);
 	}
 
-	schedule_delayed_work(&hba->ufs_rtc_update_work,
-			      msecs_to_jiffies(UFS_RTC_UPDATE_INTERVAL_MS));
+	if (!ufshcd_is_read_only(hba))
+		schedule_delayed_work(&hba->ufs_rtc_update_work,
+				      msecs_to_jiffies(UFS_RTC_UPDATE_INTERVAL_MS));
 
 	if (ufshcd_keep_autobkops_enabled_except_suspend(hba))
 		ufshcd_enable_auto_bkops(hba);

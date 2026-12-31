@@ -379,6 +379,9 @@ static ssize_t rtc_update_ms_store(struct device *dev, struct device_attribute *
 	if (kstrtouint(buf, 0, &ms))
 		return -EINVAL;
 
+	if (ms && ufshcd_is_read_only(hba))
+		return -EROFS;
+
 	if (!hba->dev_info.rtc_update_period && ms > 0)
 		resume_period_update =  true;
 	/* Minimum and maximum update frequency should be synchronized with all UFS vendors */
