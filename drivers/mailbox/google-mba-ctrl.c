@@ -21,6 +21,7 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/regmap.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
@@ -62,12 +63,14 @@ struct google_mba_ctrl {
 	u32 payload_words;
 	u32 db_rx_chans;
 	u32 db_tx_chans;
+	u32 saved_db_irq_enable;
 	unsigned int active_chans;
 	int irq;
 	bool doorbell_mode;
 	bool started;
 	bool tx_pending;
 	bool irq_disabled;
+	bool db_irq_masked_for_suspend;
 };
 
 /* Clients must pass a buffer of at least payload_words words. */
@@ -557,6 +560,8 @@ static int mba_ctrl_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to request mailbox IRQ\n");
 
+	platform_set_drvdata(pdev, mba);
+
 	for (i = 0; i < num_chans; i++)
 		mba->chans[i].con_priv = mba;
 
@@ -586,6 +591,73 @@ static int mba_ctrl_probe(struct platform_device *pdev)
 	return 0;
 }
 
+static int mba_ctrl_suspend_noirq(struct device *dev)
+{
+	struct google_mba_ctrl *mba = dev_get_drvdata(dev);
+	unsigned long flags;
+	u32 val = 0;
+	int ret = 0;
+
+	/*
+	 * The IRQ is requested with IRQF_NO_SUSPEND, so each doorbell would
+	 * interrupt s2idle. Mask it unless this mailbox may wake the system.
+	 * The status register is left alone, for resume to handle.
+	 */
+	if (!mba->doorbell_mode || device_may_wakeup(dev))
+		return 0;
+
+	spin_lock_irqsave(&mba->lock, flags);
+	if (mba->irq_disabled) {
+		spin_unlock_irqrestore(&mba->lock, flags);
+		return 0;
+	}
+
+	ret = regmap_read(mba->client_regmap, MBA_DB_IRQ_ENABLE, &val);
+	if (!ret)
+		ret = regmap_write(mba->client_regmap, MBA_DB_IRQ_ENABLE, 0);
+	if (!ret) {
+		mba->saved_db_irq_enable = val;
+		mba->db_irq_masked_for_suspend = true;
+	}
+	spin_unlock_irqrestore(&mba->lock, flags);
+
+	if (!ret)
+		disable_irq_nosync(mba->irq);
+
+	return ret;
+}
+
+static int mba_ctrl_resume_noirq(struct device *dev)
+{
+	struct google_mba_ctrl *mba = dev_get_drvdata(dev);
+	unsigned long flags;
+	bool was_masked = false;
+	u32 saved = 0;
+	int ret = 0;
+
+	if (!mba->doorbell_mode)
+		return 0;
+
+	spin_lock_irqsave(&mba->lock, flags);
+	if (mba->db_irq_masked_for_suspend) {
+		saved = mba->saved_db_irq_enable;
+		mba->db_irq_masked_for_suspend = false;
+		was_masked = true;
+	}
+	spin_unlock_irqrestore(&mba->lock, flags);
+
+	if (!was_masked)
+		return 0;
+
+	ret = regmap_write(mba->client_regmap, MBA_DB_IRQ_ENABLE, saved);
+	enable_irq(mba->irq);
+
+	return ret;
+}
+
+static DEFINE_NOIRQ_DEV_PM_OPS(mba_ctrl_pm_ops, mba_ctrl_suspend_noirq,
+			       mba_ctrl_resume_noirq);
+
 static const struct of_device_id mba_ctrl_of_match[] = {
 	{ .compatible = "google,mba-ctrl" },
 	{ }
@@ -597,6 +669,7 @@ static struct platform_driver mba_ctrl_driver = {
 	.driver = {
 		.name = "google-mba-ctrl",
 		.of_match_table = mba_ctrl_of_match,
+		.pm = pm_sleep_ptr(&mba_ctrl_pm_ops),
 	},
 };
 module_platform_driver(mba_ctrl_driver);
