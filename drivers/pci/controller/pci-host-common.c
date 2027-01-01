@@ -274,6 +274,10 @@ static int __pci_host_common_d3cold_possible(struct pci_dev *pdev,
 	if (!pdev->dev.driver && !pci_is_enabled(pdev))
 		return 0;
 
+	/* Its driver or the user needs the device to keep its state */
+	if (pdev->no_d3cold || !pdev->d3cold_allowed)
+		goto exit;
+
 	if (pdev->current_state != PCI_D3hot)
 		goto exit;
 
@@ -304,8 +308,9 @@ exit:
  * is permitted to transition the devices into D3cold.
  *
  * Devices under host bridge can enter D3cold only if all active PCIe
- * endpoints are in PCI_D3hot and any wakeup-enabled endpoint is capable of
- * generating PME from D3cold.  Inactive endpoints are ignored.
+ * endpoints are in PCI_D3hot, none of them has D3cold disabled, and any
+ * wakeup-enabled endpoint is capable of generating PME from D3cold.  Inactive
+ * endpoints are ignored.
  *
  * The @pme_capable output allows PCIe controller drivers to apply
  * platform-specific handling to preserve wakeup functionality.
