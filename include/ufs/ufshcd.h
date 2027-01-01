@@ -999,6 +999,8 @@ enum ufshcd_mcq_opr {
  * @sg_entry_size: size of struct ufshcd_sg_entry (may include variant fields)
  * @irq: Irq number of the controller
  * @is_irq_enabled: whether or not the UFS controller interrupt is enabled.
+ * @irq_no_access: reject this IRQ action before touching controller registers.
+ * @irq_action_registered: whether this host owns its managed IRQ action.
  * @dev_ref_clk_freq: reference clock frequency
  * @quirks: bitmask with information about deviations from the UFSHCI standard.
  * @dev_quirks: bitmask with information about deviations from the UFS standard.
@@ -1160,6 +1162,8 @@ struct ufs_hba {
 #endif
 	unsigned int irq;
 	bool is_irq_enabled;
+	bool irq_no_access;
+	bool irq_action_registered;
 	enum ufs_ref_clk_freq dev_ref_clk_freq;
 
 	unsigned int quirks;	/* Deviations from standard UFSHCI spec. */

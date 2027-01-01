@@ -7520,6 +7520,9 @@ static irqreturn_t ufshcd_intr(int irq, void *__hba)
 	struct ufs_hba *hba = __hba;
 	int retries = hba->nutrs;
 
+	if (READ_ONCE(hba->irq_no_access))
+		return IRQ_NONE;
+
 	last_intr_status = intr_status = ufshcd_readl(hba, REG_INTERRUPT_STATUS);
 
 	/*
@@ -7550,6 +7553,22 @@ static irqreturn_t ufshcd_intr(int irq, void *__hba)
 	}
 
 	return retval;
+}
+
+/* Keep our action guarded while balancing its shared-line disable depth. */
+static void ufshcd_release_irq(struct ufs_hba *hba)
+{
+	if (!hba->irq_action_registered)
+		return;
+
+	WRITE_ONCE(hba->irq_no_access, true);
+	ufshcd_disable_irq(hba);
+	synchronize_irq(hba->irq);
+	/* Balance before removal, while our guarded action still exists. */
+	ufshcd_enable_irq(hba);
+	devm_free_irq(hba->dev, hba->irq, hba);
+	hba->irq_action_registered = false;
+	hba->is_irq_enabled = false;
 }
 
 static int ufshcd_clear_tm_cmd(struct ufs_hba *hba, int tag)
@@ -10117,6 +10136,7 @@ static void ufshcd_hba_exit(struct ufs_hba *hba)
 		ufshcd_exit_clk_gating(hba);
 		if (hba->eh_wq)
 			destroy_workqueue(hba->eh_wq);
+		ufshcd_release_irq(hba);
 		ufs_debugfs_hba_exit(hba);
 		ufshcd_vops_exit(hba);
 		ufshcd_setup_vreg(hba, false);
@@ -10124,6 +10144,8 @@ static void ufshcd_hba_exit(struct ufs_hba *hba)
 		ufshcd_setup_hba_vreg(hba, false);
 		hba->is_powered = false;
 		ufs_put_device_desc(hba);
+	} else {
+		ufshcd_release_irq(hba);
 	}
 	sysfs_put(hba->dme_qos_sysfs_handle);
 }
@@ -11379,12 +11401,15 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
 	ufshcd_readl(hba, REG_INTERRUPT_ENABLE);
 
 	/* IRQ registration */
+	WRITE_ONCE(hba->irq_no_access, false);
 	err = devm_request_irq(dev, irq, ufshcd_intr, IRQF_SHARED, UFSHCD, hba);
 	if (err) {
+		WRITE_ONCE(hba->irq_no_access, true);
 		dev_err(hba->dev, "request irq failed\n");
 		goto out_disable;
 	} else {
 		hba->is_irq_enabled = true;
+		hba->irq_action_registered = true;
 	}
 
 	/* Reset the attached device */
@@ -11486,7 +11511,6 @@ initialized:
 	return 0;
 
 out_disable:
-	hba->is_irq_enabled = false;
 	ufshcd_hba_exit(hba);
 out_error:
 	return err > 0 ? -EIO : err;
