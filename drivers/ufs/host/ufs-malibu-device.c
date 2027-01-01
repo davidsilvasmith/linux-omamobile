@@ -89,9 +89,9 @@ int ufs_malibu_device_prepare(struct ufs_malibu_device *device)
 	return 0;
 }
 
-int ufs_malibu_device_off(struct ufs_malibu_device *device)
+static int malibu_device_off(struct ufs_malibu_device *device,
+			     enum malibu_device_stage stage)
 {
-	enum malibu_device_stage stage = device->stage;
 	int err, ret = 0;
 
 	if (stage == MALIBU_DEVICE_OFF)
@@ -120,6 +120,34 @@ int ufs_malibu_device_off(struct ufs_malibu_device *device)
 	if (!ret)
 		device->lss_active = false;
 	device->stage = ret ? MALIBU_DEVICE_FAULT : MALIBU_DEVICE_OFF;
+
+	return ret;
+}
+
+int ufs_malibu_device_off(struct ufs_malibu_device *device)
+{
+	return malibu_device_off(device, device->stage);
+}
+
+int ufs_malibu_device_suspend(struct ufs_malibu_device *device)
+{
+	int ret, retry;
+
+	if (device->stage != MALIBU_DEVICE_ON)
+		return -EIO;
+
+	ret = ufs_malibu_device_off(device);
+	if (!ret)
+		return 0;
+
+	/*
+	 * Retry only this ON to OFF transition, never a pre-existing fault.
+	 * Replay all off levels and refresh the discharge timestamp. Even if
+	 * that succeeds the caller must unwind the original suspend error.
+	 */
+	retry = malibu_device_off(device, MALIBU_DEVICE_ON);
+	if (retry)
+		dev_err(device->dev, "device power-off retry failed: %d\n", retry);
 
 	return ret;
 }

@@ -685,30 +685,63 @@ static void ufs_malibu_shutdown(struct platform_device *pdev)
 	ufs_malibu_power_down(ufs, false);
 }
 
+static void ufs_malibu_recovery_failed(struct ufs_malibu *ufs, int err)
+{
+	struct ufs_hba *hba = ufs->hba;
+	unsigned long flags;
+
+	ufs->recovery_failed = true;
+	spin_lock_irqsave(hba->host->host_lock, flags);
+	hba->ufshcd_state = UFSHCD_STATE_ERROR;
+	spin_unlock_irqrestore(hba->host->host_lock, flags);
+	dev_err(hba->dev, "platform recovery failed: %d, host unavailable\n", err);
+}
+
+static int ufs_malibu_suspend_prepare(struct device *dev)
+{
+	struct ufs_hba *hba = dev_get_drvdata(dev);
+	struct ufs_malibu *ufs = ufshcd_get_variant(hba);
+
+	if (ufs->recovery_failed)
+		return -EHOSTDOWN;
+
+	return ufshcd_suspend_prepare(dev);
+}
+
+static int ufs_malibu_resume(struct device *dev);
+
 static int ufs_malibu_suspend(struct device *dev)
 {
 	struct ufs_hba *hba = dev_get_drvdata(dev);
 	struct ufs_malibu *ufs = ufshcd_get_variant(hba);
 	int ret;
 
+	if (ufs->recovery_failed || ufs->device.stage != MALIBU_DEVICE_ON)
+		return -EHOSTDOWN;
+
+	/* A cold restart cannot resume a retained or hibernating link. */
+	if (!ufshcd_is_link_off(hba) || !ufshcd_is_ufs_dev_poweroff(hba))
+		return -EBUSY;
+
 	ret = ufshcd_system_suspend(dev);
 	if (ret)
 		return ret;
 
+	/* A failed reset request does not prove the PHY stayed active. */
+	ufs->phy.initialized = false;
 	ret = reset_control_assert(ufs->phy.reset);
 	if (ret) {
-		ufshcd_system_resume(dev);
+		ufs_malibu_recovery_failed(ufs, ret);
 		return ret;
 	}
-	ufs->phy.initialized = false;
 
 	/*
 	 * Disable device refclk (malibu-ufs-gpio-ref) before tearing down
 	 * the subsystem refclk mux in 0x3c34a000 so CPM LPCM gates cleanly.
 	 */
-	ret = ufs_malibu_device_off(&ufs->device);
-	if (ret) {
-		ufshcd_system_resume(dev);
+	ret = ufs_malibu_device_suspend(&ufs->device);
+	if (ufs->device.stage != MALIBU_DEVICE_OFF) {
+		ufs_malibu_recovery_failed(ufs, ret);
 		return ret;
 	}
 
@@ -722,7 +755,14 @@ static int ufs_malibu_suspend(struct device *dev)
 	ufs->prep_resume_err = 0;
 	ufs->prep_prepared = false;
 	ufs->suspended = true;
-	return 0;
+
+	/* No later platform resume is guaranteed on a failed suspend. */
+	if (ret) {
+		dev_err(dev, "device power-off failed: %d, rolling back\n", ret);
+		ufs_malibu_resume(dev);
+	}
+
+	return ret;
 }
 
 /*
@@ -750,7 +790,7 @@ static int ufs_malibu_cycle_domains(struct ufs_malibu *ufs)
 	return ufs->prep_prepared ? 0 : -EIO;
 }
 
-static int ufs_malibu_resume(struct device *dev)
+static int ufs_malibu_restore(struct device *dev)
 {
 	struct ufs_hba *hba = dev_get_drvdata(dev);
 	struct ufs_malibu *ufs = ufshcd_get_variant(hba);
@@ -827,9 +867,25 @@ restore_refclk:
 	return ret;
 }
 
+static int ufs_malibu_resume(struct device *dev)
+{
+	struct ufs_hba *hba = dev_get_drvdata(dev);
+	struct ufs_malibu *ufs = ufshcd_get_variant(hba);
+	int ret;
+
+	if (ufs->recovery_failed)
+		return -EHOSTDOWN;
+
+	ret = ufs_malibu_restore(dev);
+	if (ret)
+		ufs_malibu_recovery_failed(ufs, ret);
+
+	return ret;
+}
+
 static const struct dev_pm_ops ufs_malibu_pm_ops = {
 	SYSTEM_SLEEP_PM_OPS(ufs_malibu_suspend, ufs_malibu_resume)
-	.prepare = pm_sleep_ptr(ufshcd_suspend_prepare),
+	.prepare = pm_sleep_ptr(ufs_malibu_suspend_prepare),
 	.complete = pm_sleep_ptr(ufshcd_resume_complete),
 };
 

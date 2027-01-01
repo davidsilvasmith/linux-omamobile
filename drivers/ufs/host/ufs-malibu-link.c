@@ -59,8 +59,17 @@ static int ufs_malibu_set_dma_mask(struct ufs_hba *hba)
 	return dma_set_mask_and_coherent(hba->dev, DMA_BIT_MASK(MALIBU_UFS_DMA_BITS));
 }
 
+/* The device W-LUN can be resumed even if its parent failed to suspend. */
+static int ufs_malibu_wl_resume(struct ufs_hba *hba, enum ufs_pm_op op)
+{
+	struct ufs_malibu *ufs = ufshcd_get_variant(hba);
+
+	return ufs->recovery_failed || ufs->suspended ? -EHOSTDOWN : 0;
+}
+
 const struct ufs_hba_variant_ops ufs_malibu_vops = {
 	.name = "malibu",
+	.resume = ufs_malibu_wl_resume,
 	.set_dma_mask = ufs_malibu_set_dma_mask,
 	.prepare_link_startup = ufs_malibu_prepare_link_startup,
 	.negotiate_pwr_mode = ufs_malibu_negotiate_pwr_mode,

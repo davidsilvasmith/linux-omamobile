@@ -67,12 +67,14 @@ struct ufs_malibu {
 	bool prep_prepared;
 	bool core_pd_active;
 	bool suspended;
+	bool recovery_failed;
 	bool clks_suspended;
 };
 
 int ufs_malibu_device_init_gpios(struct ufs_malibu_device *device);
 int ufs_malibu_device_prepare(struct ufs_malibu_device *device);
 int ufs_malibu_device_on(struct ufs_malibu_device *device, bool hs_lss);
+int ufs_malibu_device_suspend(struct ufs_malibu_device *device);
 int ufs_malibu_device_off(struct ufs_malibu_device *device);
 
 extern const struct ufs_hba_variant_ops ufs_malibu_vops;
