@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include <linux/bits.h>
+#include <linux/cleanup.h>
 #include <linux/clk.h>
 #include <linux/io.h>
 #include <linux/limits.h>
@@ -24,20 +25,22 @@
 #define MALIBU_WDT_CTRL_UNLOCKED	BIT(2)
 #define MALIBU_WDT_UNLOCK		0x00c0ffee
 #define MALIBU_WDT_LOCK			0
+
+/* The 32-bit counter runs at 38.4 MHz, so it cannot hold more than 111 s. */
 #define MALIBU_WDT_SUSPEND_SEC		105
 
 struct malibu_wdt {
 	void __iomem *base;
-	spinlock_t lock; /* Serializes the key, reload, and suspend state. */
+	spinlock_t lock; /* Protects the key and reload sequence and suspended. */
 	u32 reload;
 	u32 suspend_reload;
 	bool suspended;
 	struct watchdog_device wdd;
 };
 
-static int malibu_wdt_reload(struct malibu_wdt *wdt, u32 reload)
+static int malibu_wdt_ping(struct watchdog_device *wdd)
 {
-	struct watchdog_device *wdd = &wdt->wdd;
+	struct malibu_wdt *wdt = watchdog_get_drvdata(wdd);
 	unsigned long flags;
 	u32 ctrl;
 	int ret = 0;
@@ -60,7 +63,8 @@ static int malibu_wdt_reload(struct malibu_wdt *wdt, u32 reload)
 		ret = -EIO;
 		goto out;
 	}
-	writel(reload, wdt->base + MALIBU_WDT_RELOAD);
+	writel(wdt->suspended ? wdt->suspend_reload : wdt->reload,
+	       wdt->base + MALIBU_WDT_RELOAD);
 	writel(MALIBU_WDT_LOCK, wdt->base + MALIBU_WDT_KEY);
 	if (readl(wdt->base + MALIBU_WDT_CTRL) & MALIBU_WDT_CTRL_UNLOCKED)
 		ret = -EIO;
@@ -70,19 +74,6 @@ out:
 	if (ret && test_bit(WDOG_HW_RUNNING, &wdd->status))
 		dev_warn_ratelimited(wdd->parent, "watchdog reload failed: %d\n", ret);
 	return ret;
-}
-
-static int malibu_wdt_ping(struct watchdog_device *wdd)
-{
-	struct malibu_wdt *wdt = watchdog_get_drvdata(wdd);
-	unsigned long flags;
-	u32 reload;
-
-	spin_lock_irqsave(&wdt->lock, flags);
-	reload = wdt->suspended ? wdt->suspend_reload : wdt->reload;
-	spin_unlock_irqrestore(&wdt->lock, flags);
-
-	return malibu_wdt_reload(wdt, reload);
 }
 
 static const struct watchdog_info malibu_wdt_info = {
@@ -132,15 +123,14 @@ static int malibu_wdt_probe(struct platform_device *pdev)
 
 	spin_lock_init(&wdt->lock);
 	wdt->reload = timeout * rate;
-	wdt->suspend_reload = min_t(u64, (u64)MALIBU_WDT_SUSPEND_SEC * rate,
-				    U32_MAX);
-	if (wdt->suspend_reload < wdt->reload)
-		wdt->suspend_reload = wdt->reload;
+	wdt->suspend_reload = clamp_t(u64, (u64)MALIBU_WDT_SUSPEND_SEC * rate,
+				      wdt->reload, U32_MAX);
 	wdt->wdd.info = &malibu_wdt_info;
 	wdt->wdd.ops = &malibu_wdt_ops;
 	wdt->wdd.parent = dev;
 	wdt->wdd.timeout = timeout;
 	wdt->wdd.max_hw_heartbeat_ms = timeout * MSEC_PER_SEC;
+	platform_set_drvdata(pdev, wdt);
 	watchdog_set_drvdata(&wdt->wdd, wdt);
 	watchdog_set_nowayout(&wdt->wdd, true);
 
@@ -149,7 +139,6 @@ static int malibu_wdt_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, ret, "could not service the running watchdog\n");
 
 	set_bit(WDOG_HW_RUNNING, &wdt->wdd.status);
-	platform_set_drvdata(pdev, wdt);
 	ret = devm_watchdog_register_device(dev, &wdt->wdd);
 	if (ret)
 		return dev_err_probe(dev, ret, "could not register the running watchdog\n");
@@ -158,38 +147,30 @@ static int malibu_wdt_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static int malibu_wdt_pm_ping(struct device *dev, bool suspend)
+static int malibu_wdt_set_suspended(struct device *dev, bool suspended)
 {
 	struct malibu_wdt *wdt = dev_get_drvdata(dev);
-	unsigned long flags;
-	u32 reload;
 
-	/*
-	 * Extend the hardware reload up to 105 s across s2idle without
-	 * stopping the nowayout watchdog so sleeps >30 s survive while hung
-	 * sleeps still trigger Priority #0 recovery, and restore the normal
-	 * reload on wake.
-	 */
-	if (!wdt || !test_bit(WDOG_HW_RUNNING, &wdt->wdd.status))
-		return 0;
+	scoped_guard(spinlock_irqsave, &wdt->lock)
+		wdt->suspended = suspended;
 
-	spin_lock_irqsave(&wdt->lock, flags);
-	wdt->suspended = suspend;
-	reload = suspend ? wdt->suspend_reload : wdt->reload;
-	spin_unlock_irqrestore(&wdt->lock, flags);
-
-	malibu_wdt_reload(wdt, reload);
-	return 0;
+	return malibu_wdt_ping(&wdt->wdd);
 }
 
 static int malibu_wdt_suspend(struct device *dev)
 {
-	return malibu_wdt_pm_ping(dev, true);
+	int ret;
+
+	ret = malibu_wdt_set_suspended(dev, true);
+	if (ret)
+		malibu_wdt_set_suspended(dev, false);
+
+	return ret;
 }
 
 static int malibu_wdt_resume(struct device *dev)
 {
-	return malibu_wdt_pm_ping(dev, false);
+	return malibu_wdt_set_suspended(dev, false);
 }
 
 static DEFINE_SIMPLE_DEV_PM_OPS(malibu_wdt_pm_ops, malibu_wdt_suspend,
