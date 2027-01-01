@@ -2,6 +2,7 @@
 
 #include <linux/bitops.h>
 #include <linux/cleanup.h>
+#include <linux/delay.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/mailbox_client.h>
@@ -9,6 +10,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/reboot.h>
 #include <linux/spinlock.h>
 
 #define MALIBU_MBA_KICK			0x00
@@ -28,6 +30,7 @@ struct malibu_mba {
 	void __iomem *base;
 	struct mbox_controller controller;
 	struct mbox_chan channel;
+	struct notifier_block restart_nb;
 	spinlock_t lock; /* Serialize queue cursors and IRQ control. */
 	unsigned int slots;
 	unsigned int tx_slot;
@@ -37,6 +40,7 @@ struct malibu_mba {
 	bool used;
 	bool tx_pending;
 	bool tx_reset;
+	bool irq_disabled;
 };
 
 static void __iomem *malibu_mba_slot(struct malibu_mba *mba, unsigned int slot)
@@ -147,6 +151,7 @@ static irqreturn_t malibu_mba_irq(int irq, void *data)
 static int malibu_mba_startup(struct mbox_chan *chan)
 {
 	struct malibu_mba *mba = chan->con_priv;
+	bool need_enable = false;
 	u32 config;
 	u32 outstanding, status;
 	bool used;
@@ -166,9 +171,14 @@ static int malibu_mba_startup(struct mbox_chan *chan)
 		config = readl(mba->base + MALIBU_MBA_IRQ_CONTROL);
 		writel(config | MALIBU_MBA_IRQ_ENABLE_MASK, mba->base + MALIBU_MBA_IRQ_CONTROL);
 		mba->started = true;
+		if (mba->irq_disabled) {
+			mba->irq_disabled = false;
+			need_enable = true;
+		}
 	}
 
-	enable_irq(mba->irq);
+	if (need_enable)
+		enable_irq(mba->irq);
 	return 0;
 
 busy:
@@ -181,6 +191,7 @@ busy:
 static void malibu_mba_shutdown(struct mbox_chan *chan)
 {
 	struct malibu_mba *mba = chan->con_priv;
+	bool need_disable = false;
 	u32 config;
 
 	scoped_guard(spinlock_irqsave, &mba->lock) {
@@ -188,9 +199,14 @@ static void malibu_mba_shutdown(struct mbox_chan *chan)
 		config = readl(mba->base + MALIBU_MBA_IRQ_CONTROL);
 		writel(config & ~MALIBU_MBA_IRQ_ENABLE_MASK, mba->base + MALIBU_MBA_IRQ_CONTROL);
 		readl(mba->base + MALIBU_MBA_IRQ_CONTROL);
+		if (!mba->irq_disabled) {
+			mba->irq_disabled = true;
+			need_disable = true;
+		}
 	}
 
-	disable_irq(mba->irq);
+	if (need_disable)
+		disable_irq(mba->irq);
 }
 
 static const struct mbox_chan_ops malibu_mba_ops = {
@@ -198,6 +214,95 @@ static const struct mbox_chan_ops malibu_mba_ops = {
 	.startup = malibu_mba_startup,
 	.shutdown = malibu_mba_shutdown,
 };
+
+static void malibu_mba_quiesce_hw_locked(struct malibu_mba *mba)
+{
+	unsigned int i;
+	u32 status;
+
+	for (i = 0; i < 2500; i++) {
+		status = readl(mba->base + MALIBU_MBA_IRQ_STATUS);
+		if (status & MALIBU_MBA_TX_IRQ)
+			writel(MALIBU_MBA_TX_IRQ, mba->base + MALIBU_MBA_IRQ_STATUS);
+		if (!readl(mba->base + MALIBU_MBA_OUTSTANDING))
+			break;
+		udelay(100);
+	}
+
+	for (i = 0; i < mba->slots; i++) {
+		status = readl(mba->base + MALIBU_MBA_IRQ_STATUS);
+		if (!(status & MALIBU_MBA_RX_IRQ))
+			break;
+		mba->rx_slot = (mba->rx_slot + 1) % mba->slots;
+		writel(MALIBU_MBA_RX_IRQ, mba->base + MALIBU_MBA_IRQ_STATUS);
+		readl(mba->base + MALIBU_MBA_IRQ_STATUS);
+	}
+
+	writel(MALIBU_MBA_RX_IRQ | MALIBU_MBA_TX_IRQ,
+	       mba->base + MALIBU_MBA_IRQ_STATUS);
+	readl(mba->base + MALIBU_MBA_IRQ_STATUS);
+}
+
+static void malibu_mba_quiesce_hw(struct malibu_mba *mba, bool atomic_ctx)
+{
+	bool need_disable = false;
+	bool locked = true;
+	unsigned long flags = 0;
+	u32 config;
+
+	if (atomic_ctx)
+		locked = spin_trylock_irqsave(&mba->lock, flags);
+	else
+		spin_lock_irqsave(&mba->lock, flags);
+
+	mba->started = false;
+	config = readl(mba->base + MALIBU_MBA_IRQ_CONTROL);
+	writel(config & ~MALIBU_MBA_IRQ_ENABLE_MASK,
+	       mba->base + MALIBU_MBA_IRQ_CONTROL);
+	readl(mba->base + MALIBU_MBA_IRQ_CONTROL);
+	if (!atomic_ctx && !mba->irq_disabled) {
+		mba->irq_disabled = true;
+		need_disable = true;
+	}
+	if (locked)
+		spin_unlock_irqrestore(&mba->lock, flags);
+
+	if (need_disable)
+		disable_irq(mba->irq);
+
+	if (atomic_ctx) {
+		locked = spin_trylock_irqsave(&mba->lock, flags);
+	} else {
+		spin_lock_irqsave(&mba->lock, flags);
+		locked = true;
+	}
+
+	malibu_mba_quiesce_hw_locked(mba);
+	if (locked)
+		spin_unlock_irqrestore(&mba->lock, flags);
+}
+
+static int malibu_mba_restart_notify(struct notifier_block *nb,
+				     unsigned long action, void *data)
+{
+	struct malibu_mba *mba = container_of(nb, struct malibu_mba, restart_nb);
+
+	malibu_mba_quiesce_hw(mba, true);
+	return NOTIFY_DONE;
+}
+
+static void malibu_mba_unregister_restart(void *data)
+{
+	unregister_restart_handler(data);
+}
+
+static void malibu_mba_platform_shutdown(struct platform_device *pdev)
+{
+	struct malibu_mba *mba = platform_get_drvdata(pdev);
+
+	if (mba)
+		malibu_mba_quiesce_hw(mba, irqs_disabled());
+}
 
 static int malibu_mba_probe(struct platform_device *pdev)
 {
@@ -234,10 +339,22 @@ static int malibu_mba_probe(struct platform_device *pdev)
 		dev_info(dev, "mailbox probe acknowledged IRQ status %#x\n", pending);
 	}
 
+	mba->irq_disabled = true;
 	ret = devm_request_irq(dev, mba->irq, malibu_mba_irq,
 			       IRQF_NO_AUTOEN | IRQF_NO_SUSPEND, dev_name(dev), mba);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to request mailbox IRQ\n");
+
+	platform_set_drvdata(pdev, mba);
+	mba->restart_nb.notifier_call = malibu_mba_restart_notify;
+	mba->restart_nb.priority = SYS_OFF_PRIO_FIRMWARE;
+	ret = register_restart_handler(&mba->restart_nb);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to register MBA restart handler\n");
+	ret = devm_add_action_or_reset(dev, malibu_mba_unregister_restart,
+				       &mba->restart_nb);
+	if (ret)
+		return ret;
 
 	mba->channel.con_priv = mba;
 	mba->controller.dev = dev;
@@ -256,6 +373,7 @@ MODULE_DEVICE_TABLE(of, malibu_mba_of_match);
 
 static struct platform_driver malibu_mba_driver = {
 	.probe = malibu_mba_probe,
+	.shutdown = malibu_mba_platform_shutdown,
 	.driver = {
 		.name = "google-malibu-mba",
 		.of_match_table = malibu_mba_of_match,
