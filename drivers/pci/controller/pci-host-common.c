@@ -274,6 +274,19 @@ static int __pci_host_common_d3cold_possible(struct pci_dev *pdev,
 	if (!pdev->dev.driver && !pci_is_enabled(pdev))
 		return 0;
 
+	/*
+	 * Only endpoints decide. The PCI core may leave the root port in D0
+	 * during system suspend, and it goes down with the host bridge.
+	 */
+	switch (pci_pcie_type(pdev)) {
+	case PCI_EXP_TYPE_ENDPOINT:
+	case PCI_EXP_TYPE_LEG_END:
+	case PCI_EXP_TYPE_RC_END:
+		break;
+	default:
+		return 0;
+	}
+
 	/* Its driver or the user needs the device to keep its state */
 	if (pdev->no_d3cold || !pdev->d3cold_allowed)
 		goto exit;
