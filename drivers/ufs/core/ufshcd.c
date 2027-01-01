@@ -11009,8 +11009,11 @@ static void ufshcd_wl_shutdown(struct scsi_device *sdev)
  */
 void ufshcd_remove(struct ufs_hba *hba)
 {
+	/* Close admission before PM, then drain with query dependencies intact. */
+	disable_work(&hba->eeh_work);
 	if (hba->ufs_device_wlun)
 		ufshcd_rpm_get_sync(hba);
+	flush_work(&hba->eeh_work);
 	ufs_hwmon_remove(hba);
 	ufs_bsg_remove(hba);
 	ufs_rpmb_remove(hba);
