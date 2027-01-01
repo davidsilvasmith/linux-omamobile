@@ -241,6 +241,7 @@ config USB_DWC3_GOOGLE_MALIBU
 	depends on IOMMU_DMA
 	depends on RESET_CONTROLLER
 	depends on USB_ROLE_SWITCH && I2C
+	select GENERIC_PHY
 	help
 	  Support a USB2 peripheral on the Google Tensor G6 (Malibu)
 	  DesignWare DWC3 controller using the Google wrapper. The wrapper

@@ -11,6 +11,7 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
+#include <linux/phy/phy.h>
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
@@ -35,12 +36,31 @@ struct malibu_dwc3 {
 	struct clk_bulk_data clks[3];
 	struct reset_control_bulk_data resets[5];
 	struct usb_role_switch *phy_switch;
+	/* The repeater is one of these two, depending on the board. */
 	struct usb_role_switch *repeater_switch;
+	struct phy *repeater_phy;
+	bool repeater_phy_on;
 	struct usb_role_switch *role_switch;
 };
 
 /* Serialize callback entry with clearing a removed switch's private data. */
 static DEFINE_MUTEX(malibu_dwc3_role_lock);
+
+static int malibu_dwc3_set_repeater(struct malibu_dwc3 *malibu, enum usb_role role)
+{
+	bool on = role != USB_ROLE_NONE;
+	int ret;
+
+	if (malibu->repeater_switch)
+		return usb_role_switch_set_role(malibu->repeater_switch, role);
+
+	if (on == malibu->repeater_phy_on)
+		return 0;
+	ret = on ? phy_init(malibu->repeater_phy) : phy_exit(malibu->repeater_phy);
+	if (!ret)
+		malibu->repeater_phy_on = on;
+	return ret;
+}
 
 static int malibu_dwc3_disconnect(struct malibu_dwc3 *malibu)
 {
@@ -48,7 +68,7 @@ static int malibu_dwc3_disconnect(struct malibu_dwc3 *malibu)
 
 	/* One failing side must not leave the other enabled. */
 	ret = usb_role_switch_set_role(malibu->phy_switch, USB_ROLE_NONE);
-	err = usb_role_switch_set_role(malibu->repeater_switch, USB_ROLE_NONE);
+	err = malibu_dwc3_set_repeater(malibu, USB_ROLE_NONE);
 	return ret ?: err;
 }
 
@@ -71,7 +91,7 @@ static int malibu_dwc3_set_role(struct usb_role_switch *sw, enum usb_role role)
 	if (role != USB_ROLE_DEVICE)
 		return -EOPNOTSUPP;
 
-	ret = usb_role_switch_set_role(malibu->repeater_switch, USB_ROLE_DEVICE);
+	ret = malibu_dwc3_set_repeater(malibu, USB_ROLE_DEVICE);
 	if (!ret) {
 		stage = "PHY";
 		ret = usb_role_switch_set_role(malibu->phy_switch, USB_ROLE_DEVICE);
@@ -144,6 +164,15 @@ static int malibu_dwc3_get_role_endpoints(struct malibu_dwc3 *malibu)
 				     "google,malibu-usb2-phy", &malibu->phy_switch);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to get USB2 PHY switch\n");
+
+	if (!repeater) {
+		malibu->repeater_phy = devm_phy_get(dev, "repeater");
+		if (IS_ERR(malibu->repeater_phy))
+			return dev_err_probe(dev, PTR_ERR(malibu->repeater_phy),
+					     "failed to get USB2 repeater PHY\n");
+		return 0;
+	}
+
 	ret = malibu_dwc3_get_switch(dev, repeater, &i2c_bus_type,
 				     "ti,tusb2e11", &malibu->repeater_switch);
 	if (ret)
