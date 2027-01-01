@@ -38,39 +38,40 @@ struct malibu_wdt {
 	struct watchdog_device wdd;
 };
 
-static int malibu_wdt_ping(struct watchdog_device *wdd)
+static int malibu_wdt_reload_locked(struct malibu_wdt *wdt)
 {
-	struct malibu_wdt *wdt = watchdog_get_drvdata(wdd);
-	unsigned long flags;
 	u32 ctrl;
-	int ret = 0;
 
-	spin_lock_irqsave(&wdt->lock, flags);
+	lockdep_assert_held(&wdt->lock);
 
 	ctrl = readl(wdt->base + MALIBU_WDT_CTRL);
-	if (!(ctrl & MALIBU_WDT_CTRL_ENABLE)) {
-		ret = -EOPNOTSUPP;
-		goto out;
-	}
-	if (ctrl & MALIBU_WDT_CTRL_UNLOCKED) {
-		ret = -EBUSY;
-		goto out;
-	}
+	if (!(ctrl & MALIBU_WDT_CTRL_ENABLE))
+		return -EOPNOTSUPP;
+	if (ctrl & MALIBU_WDT_CTRL_UNLOCKED)
+		return -EBUSY;
 
 	/* Preserve the firmware's control and expiry settings. */
 	writel(MALIBU_WDT_UNLOCK, wdt->base + MALIBU_WDT_KEY);
-	if (!(readl(wdt->base + MALIBU_WDT_CTRL) & MALIBU_WDT_CTRL_UNLOCKED)) {
-		ret = -EIO;
-		goto out;
-	}
+	if (!(readl(wdt->base + MALIBU_WDT_CTRL) & MALIBU_WDT_CTRL_UNLOCKED))
+		return -EIO;
+
 	writel(wdt->suspended ? wdt->suspend_reload : wdt->reload,
 	       wdt->base + MALIBU_WDT_RELOAD);
 	writel(MALIBU_WDT_LOCK, wdt->base + MALIBU_WDT_KEY);
 	if (readl(wdt->base + MALIBU_WDT_CTRL) & MALIBU_WDT_CTRL_UNLOCKED)
-		ret = -EIO;
+		return -EIO;
 
-out:
-	spin_unlock_irqrestore(&wdt->lock, flags);
+	return 0;
+}
+
+static int malibu_wdt_ping(struct watchdog_device *wdd)
+{
+	struct malibu_wdt *wdt = watchdog_get_drvdata(wdd);
+	int ret;
+
+	scoped_guard(spinlock_irqsave, &wdt->lock)
+		ret = malibu_wdt_reload_locked(wdt);
+
 	if (ret && test_bit(WDOG_HW_RUNNING, &wdd->status))
 		dev_warn_ratelimited(wdd->parent, "watchdog reload failed: %d\n", ret);
 	return ret;
@@ -150,22 +151,30 @@ static int malibu_wdt_probe(struct platform_device *pdev)
 static int malibu_wdt_set_suspended(struct device *dev, bool suspended)
 {
 	struct malibu_wdt *wdt = dev_get_drvdata(dev);
+	int ret, rollback = 0;
 
-	scoped_guard(spinlock_irqsave, &wdt->lock)
+	/* Keep late pings out until the timeout choice is final. */
+	scoped_guard(spinlock_irqsave, &wdt->lock) {
 		wdt->suspended = suspended;
+		ret = malibu_wdt_reload_locked(wdt);
+		if (ret && suspended) {
+			wdt->suspended = false;
+			rollback = malibu_wdt_reload_locked(wdt);
+		}
+	}
 
-	return malibu_wdt_ping(&wdt->wdd);
+	if (rollback)
+		dev_err(dev, "suspend reload failed: %d, normal timeout restore failed: %d\n",
+			ret, rollback);
+	else if (ret)
+		dev_warn_ratelimited(dev, "watchdog reload failed: %d\n", ret);
+
+	return ret;
 }
 
 static int malibu_wdt_suspend(struct device *dev)
 {
-	int ret;
-
-	ret = malibu_wdt_set_suspended(dev, true);
-	if (ret)
-		malibu_wdt_set_suspended(dev, false);
-
-	return ret;
+	return malibu_wdt_set_suspended(dev, true);
 }
 
 static int malibu_wdt_resume(struct device *dev)
