@@ -403,7 +403,8 @@ void scsi_device_unbusy(struct scsi_device *sdev, struct scsi_cmnd *cmd)
 
 	scsi_dec_host_busy(shost, cmd);
 
-	if (starget->can_queue > 0)
+	if (!blk_mq_is_reserved_rq(scsi_cmd_to_rq(cmd)) &&
+	    starget->can_queue > 0)
 		atomic_dec(&starget->target_busy);
 
 	if (sdev->budget_map.map)
@@ -1572,8 +1573,9 @@ static void scsi_complete(struct request *rq)
 	if (blk_mq_is_reserved_rq(rq)) {
 		/* Only pass-through requests are supported in this code path. */
 		WARN_ON_ONCE(!blk_rq_is_passthrough(scsi_cmd_to_rq(cmd)));
-		scsi_mq_uninit_cmd(cmd);
-		__blk_mq_end_request(rq, scsi_result_to_blk_status(cmd->result));
+		scsi_device_unbusy(cmd->device, cmd);
+		scsi_end_request(rq, scsi_result_to_blk_status(cmd->result),
+				 blk_rq_bytes(rq));
 		return;
 	}
 
@@ -1889,6 +1891,9 @@ static blk_status_t scsi_queue_rq(struct blk_mq_hw_ctx *hctx,
 		}
 		if (!scsi_host_queue_ready(q, shost, sdev, cmd))
 			goto out_dec_target_busy;
+	} else {
+		/* Reserved commands still participate in host EH accounting. */
+		__set_bit(SCMD_STATE_INFLIGHT, &cmd->state);
 	}
 
 	/*
@@ -1922,7 +1927,7 @@ static blk_status_t scsi_queue_rq(struct blk_mq_hw_ctx *hctx,
 		reason = shost->hostt->queue_reserved_command(shost, cmd);
 		if (reason) {
 			ret = BLK_STS_RESOURCE;
-			goto out_put_budget;
+			goto out_dec_host_busy;
 		}
 		return BLK_STS_OK;
 	}
@@ -1938,7 +1943,8 @@ static blk_status_t scsi_queue_rq(struct blk_mq_hw_ctx *hctx,
 out_dec_host_busy:
 	scsi_dec_host_busy(shost, cmd);
 out_dec_target_busy:
-	if (scsi_target(sdev)->can_queue > 0)
+	if (!blk_mq_is_reserved_rq(req) &&
+	    scsi_target(sdev)->can_queue > 0)
 		atomic_dec(&scsi_target(sdev)->target_busy);
 out_put_budget:
 	scsi_mq_put_budget(q, cmd->budget_token);
