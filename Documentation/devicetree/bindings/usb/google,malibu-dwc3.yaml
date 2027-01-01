@@ -76,7 +76,17 @@ properties:
 
   google,usb2-repeater:
     $ref: /schemas/types.yaml#/definitions/phandle
-    description: USB2 repeater on the path between the PHY and the connector.
+    description: |
+      USB2 repeater on the path between the PHY and the connector, when the
+      repeater is a role switch. Use phys when it is a PHY.
+
+  phys:
+    items:
+      - description: USB2 repeater, when it is a PHY.
+
+  phy-names:
+    items:
+      - const: repeater
 
 patternProperties:
   '^usb@[0-9a-f]+$':
@@ -116,7 +126,17 @@ required:
   - ranges
 
 dependencies:
-  usb-role-switch: ["google,usb2-repeater"]
   google,usb2-repeater: [usb-role-switch]
+  phys: [usb-role-switch, phy-names]
+
+if:
+  required:
+    - usb-role-switch
+then:
+  oneOf:
+    - required:
+        - google,usb2-repeater
+    - required:
+        - phys
 
 additionalProperties: false
