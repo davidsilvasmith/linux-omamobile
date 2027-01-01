@@ -3100,6 +3100,10 @@ int aoc_audio_read(struct aoc_alsa_stream *alsa_stream, struct iov_iter *dest,
 	struct aoc_service_dev *dev = alsa_stream->dev;
 	uint32_t avail;
 
+	/* The service went away under the stream */
+	if (!dev)
+		return -ENODEV;
+
 	tmp = (void *)(alsa_stream->substream->runtime->dma_area);
 
 	memset(tmp, 0, count);
@@ -3146,6 +3150,10 @@ int aoc_audio_write(struct aoc_alsa_stream *alsa_stream, struct iov_iter *src,
 	void *tmp;
 	int avail;
 	uint32_t block_size;
+
+	/* The service went away under the stream */
+	if (!dev)
+		return -ENODEV;
 
 	avail = aoc_ring_bytes_available_to_write(dev->service, AOC_DOWN);
 	if (unlikely(avail < count)) {

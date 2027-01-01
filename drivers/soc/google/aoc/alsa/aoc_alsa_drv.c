@@ -9,12 +9,16 @@
  * published by the Free Software Foundation.
  */
 
+#include <linux/jiffies.h>
 #include <linux/module.h>
 #include <linux/string.h>
 #include "aoc_alsa_drv.h"
 #include "aoc_alsa.h"
 
 #define AOC_ALSA_NAME "aoc_alsa"
+
+/* How long a restart or power-off waits for a service's user */
+#define AOC_ALSA_SHUTDOWN_WAIT_MS 500
 
 /* Driver methods */
 static int aoc_alsa_probe(struct aoc_service_dev *dev);
@@ -483,10 +487,21 @@ static int aoc_alsa_remove(struct aoc_service_dev *adev)
 	/*
 	 * We should block the remove function until the ref
 	 * is 0, otherwise, it might cause "use after free".
+	 *
+	 * Not for good when the system goes down: user space may still run
+	 * and keep a stream open, and the restart would never finish. The
+	 * device then stays allocated for that user.
 	 */
-	wait_event(service_lists[i].wait_head, service_lists[i].ref == 0);
+	if (!aoc_alsa_system_going_down()) {
+		wait_event(service_lists[i].wait_head, service_lists[i].ref == 0);
+		dev_info(dev, "alsa wait %s done\n", dev_name(dev));
+	} else if (!wait_event_timeout(service_lists[i].wait_head,
+				       service_lists[i].ref == 0,
+				       msecs_to_jiffies(AOC_ALSA_SHUTDOWN_WAIT_MS))) {
+		dev_warn(dev, "still in use, going down without waiting\n");
+		get_device(dev);
+	}
 
-	dev_info(dev, "alsa wait %s done\n", dev_name(dev));
 	spin_lock(&service_lock);
 	service_lists[i].waiting = false;
 
