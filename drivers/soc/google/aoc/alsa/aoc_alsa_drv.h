@@ -15,6 +15,7 @@
 #undef pr_fmt
 #define pr_fmt(fmt) "alsa: " fmt
 
+#include <linux/kernel.h>
 #include <linux/poll.h>
 #include "aoc.h"
 
@@ -24,6 +25,12 @@ typedef enum {
 } aoc_aud_service_event_t;
 
 typedef void(*service_event_cb_t)(aoc_aud_service_event_t event, void *cookies);
+
+/* A restart, halt or power-off is shutting the devices down */
+static inline bool aoc_alsa_system_going_down(void)
+{
+	return system_state > SYSTEM_RUNNING && system_state < SYSTEM_SUSPEND;
+}
 
 struct aoc_state_client_t {
 	bool inuse;
