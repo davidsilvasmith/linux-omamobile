@@ -31,7 +31,12 @@ static void free_aoc_service_work_handler(struct work_struct *work)
 	struct snd_soc_pcm_runtime *rtd = alsa_stream->substream->private_data;
 	struct aoc_chip *chip = alsa_stream->chip;
 
-	if (!is_aaudio_mmaped_service(rtd->dai_link->name))
+	/*
+	 * Other streams keep the service until they are closed, except when the
+	 * system goes down: nothing may close them any more.
+	 */
+	if (!is_aaudio_mmaped_service(rtd->dai_link->name) &&
+	    !aoc_alsa_system_going_down())
 		return;
 
 	aoc_timer_stop_sync(alsa_stream);
