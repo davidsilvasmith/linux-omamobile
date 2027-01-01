@@ -66,6 +66,10 @@ void ufs_fault_inject_hba_init(struct ufs_hba *hba)
 	hba->trigger_eh_attr = ufs_trigger_eh_attr;
 	hba->timeout_attr = ufs_timeout_attr;
 #ifdef CONFIG_FAULT_INJECTION_DEBUG_FS
+	/* A missing host directory must not publish files at debugfs root. */
+	if (!hba->debugfs_root)
+		return;
+
 	fault_create_debugfs_attr("trigger_eh_inject", hba->debugfs_root, &hba->trigger_eh_attr);
 	fault_create_debugfs_attr("timeout_inject", hba->debugfs_root, &hba->timeout_attr);
 #endif
