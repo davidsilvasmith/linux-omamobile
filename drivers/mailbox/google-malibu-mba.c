@@ -94,24 +94,40 @@ static void malibu_mba_tx_irq(struct malibu_mba *mba)
 	mbox_chan_txdone(&mba->channel, 0);
 }
 
-static void malibu_mba_rx_irq(struct malibu_mba *mba)
+static bool malibu_mba_pop_rx(struct malibu_mba *mba,
+			      u32 words[MALIBU_MBA_FRAME_WORDS])
 {
-	u32 words[MALIBU_MBA_FRAME_WORDS];
 	void __iomem *slot;
+	u32 status;
 	unsigned int i;
 
-	scoped_guard(spinlock_irqsave, &mba->lock) {
-		if (!mba->started)
-			return;
-		slot = malibu_mba_slot(mba, mba->rx_slot);
-		for (i = 0; i < MALIBU_MBA_FRAME_WORDS; i++)
-			words[i] = readl(slot + i * sizeof(u32));
-		mba->rx_slot = (mba->rx_slot + 1) % mba->slots;
-		mba->used = true;
-	}
+	guard(spinlock_irqsave)(&mba->lock);
+	if (!mba->started)
+		return false;
+	status = readl(mba->base + MALIBU_MBA_IRQ_STATUS);
+	if (!(status & MALIBU_MBA_RX_IRQ))
+		return false;
 
-	mbox_chan_received_data(&mba->channel, words);
+	slot = malibu_mba_slot(mba, mba->rx_slot);
+	for (i = 0; i < MALIBU_MBA_FRAME_WORDS; i++)
+		words[i] = readl(slot + i * sizeof(u32));
+	mba->rx_slot = (mba->rx_slot + 1) % mba->slots;
+	mba->used = true;
 	writel(MALIBU_MBA_RX_IRQ, mba->base + MALIBU_MBA_IRQ_STATUS);
+	readl(mba->base + MALIBU_MBA_IRQ_STATUS);
+	return true;
+}
+
+static void malibu_mba_drain_rx(struct malibu_mba *mba)
+{
+	u32 words[MALIBU_MBA_FRAME_WORDS];
+	unsigned int i;
+
+	for (i = 0; i < mba->slots; i++) {
+		if (!malibu_mba_pop_rx(mba, words))
+			break;
+		mbox_chan_received_data(&mba->channel, words);
+	}
 }
 
 static irqreturn_t malibu_mba_irq(int irq, void *data)
@@ -124,7 +140,7 @@ static irqreturn_t malibu_mba_irq(int irq, void *data)
 	if (status & MALIBU_MBA_TX_IRQ)
 		malibu_mba_tx_irq(mba);
 	if (status & MALIBU_MBA_RX_IRQ)
-		malibu_mba_rx_irq(mba);
+		malibu_mba_drain_rx(mba);
 	return IRQ_HANDLED;
 }
 
