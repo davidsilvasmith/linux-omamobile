@@ -13,6 +13,7 @@
 #include <linux/of_platform.h>
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
 #include <linux/reset.h>
@@ -33,6 +34,7 @@ static const struct dev_pm_domain_attach_data malibu_dwc3_pd_data = {
 
 struct malibu_dwc3 {
 	struct device *dev;
+	void __iomem *top;
 	struct clk_bulk_data clks[3];
 	struct reset_control_bulk_data resets[5];
 	struct usb_role_switch *phy_switch;
@@ -41,6 +43,10 @@ struct malibu_dwc3 {
 	struct phy *repeater_phy;
 	bool repeater_phy_on;
 	struct usb_role_switch *role_switch;
+	/* The last role asked for, to go back to it after system sleep. */
+	enum usb_role role;
+	bool suspended;
+	bool powered;
 };
 
 /* Serialize callback entry with clearing a removed switch's private data. */
@@ -72,24 +78,16 @@ static int malibu_dwc3_disconnect(struct malibu_dwc3 *malibu)
 	return ret ?: err;
 }
 
-static int malibu_dwc3_set_role(struct usb_role_switch *sw, enum usb_role role)
+static int malibu_dwc3_apply_role(struct malibu_dwc3 *malibu, enum usb_role role)
 {
 	const char *stage = "repeater";
-	struct malibu_dwc3 *malibu;
 	int ret;
 
-	guard(mutex)(&malibu_dwc3_role_lock);
-	malibu = usb_role_switch_get_drvdata(sw);
-	if (!malibu)
-		return -ENODEV;
-	dev_info_ratelimited(malibu->dev, "USB2 role request: %s\n", usb_role_string(role));
 	if (role == USB_ROLE_NONE) {
 		ret = malibu_dwc3_disconnect(malibu);
 		dev_info_ratelimited(malibu->dev, "USB2 disconnect result: %d\n", ret);
 		return ret;
 	}
-	if (role != USB_ROLE_DEVICE)
-		return -EOPNOTSUPP;
 
 	ret = malibu_dwc3_set_repeater(malibu, USB_ROLE_DEVICE);
 	if (!ret) {
@@ -100,6 +98,25 @@ static int malibu_dwc3_set_role(struct usb_role_switch *sw, enum usb_role role)
 	if (ret && malibu_dwc3_disconnect(malibu))
 		dev_warn(malibu->dev, "failed to fully roll back USB2 role\n");
 	return ret;
+}
+
+static int malibu_dwc3_set_role(struct usb_role_switch *sw, enum usb_role role)
+{
+	struct malibu_dwc3 *malibu;
+
+	guard(mutex)(&malibu_dwc3_role_lock);
+	malibu = usb_role_switch_get_drvdata(sw);
+	if (!malibu)
+		return -ENODEV;
+	dev_info_ratelimited(malibu->dev, "USB2 role request: %s\n", usb_role_string(role));
+	if (role != USB_ROLE_NONE && role != USB_ROLE_DEVICE)
+		return -EOPNOTSUPP;
+
+	malibu->role = role;
+	/* The wrapper is off; resume applies the role. */
+	if (malibu->suspended)
+		return 0;
+	return malibu_dwc3_apply_role(malibu, role);
 }
 
 static void malibu_dwc3_unregister_role(void *data)
@@ -238,23 +255,108 @@ static void malibu_dwc3_put_runtime(void *data)
 	pm_runtime_put_sync_suspend(data);
 }
 
-static void malibu_dwc3_disable_clks(void *data)
+static int malibu_dwc3_power_on(struct malibu_dwc3 *malibu)
 {
-	struct malibu_dwc3 *malibu = data;
+	struct device *dev = malibu->dev;
+	u32 value;
+	int ret;
 
+	ret = clk_bulk_prepare_enable(ARRAY_SIZE(malibu->clks), malibu->clks);
+	if (ret) {
+		dev_err(dev, "failed to enable wrapper clocks: %pe\n", ERR_PTR(ret));
+		return ret;
+	}
+
+	/* The top register needs the APB and top resets released to keep a write. */
+	ret = reset_control_bulk_deassert(2, &malibu->resets[3]);
+	if (ret) {
+		dev_err(dev, "failed to release APB and top resets: %pe\n", ERR_PTR(ret));
+		goto disable_clks;
+	}
+
+	/* Select USB2-only mode while the controller is still in reset. */
+	value = readl(malibu->top + MALIBU_USB_TOP_CFG1);
+	writel(value | MALIBU_USB_TOP_CFG1_USB2_ONLY, malibu->top + MALIBU_USB_TOP_CFG1);
+	if (!(readl(malibu->top + MALIBU_USB_TOP_CFG1) & MALIBU_USB_TOP_CFG1_USB2_ONLY)) {
+		dev_err(dev, "USB2-only mode did not latch\n");
+		ret = -EIO;
+		goto assert_resets;
+	}
+
+	ret = reset_control_bulk_deassert(3, malibu->resets);
+	if (ret) {
+		dev_err(dev, "failed to release controller resets: %pe\n", ERR_PTR(ret));
+		goto assert_resets;
+	}
+
+	malibu->powered = true;
+	return 0;
+
+assert_resets:
+	reset_control_bulk_assert(2, &malibu->resets[3]);
+disable_clks:
 	clk_bulk_disable_unprepare(ARRAY_SIZE(malibu->clks), malibu->clks);
+	return ret;
 }
 
-static void malibu_dwc3_assert_resets(void *data)
+static void malibu_dwc3_power_off(void *data)
 {
 	struct malibu_dwc3 *malibu = data;
 	int ret;
+
+	/* Already off if the last resume failed. */
+	if (!malibu->powered)
+		return;
+	malibu->powered = false;
 
 	ret = reset_control_bulk_assert(ARRAY_SIZE(malibu->resets), malibu->resets);
 	if (ret)
 		dev_warn(malibu->dev, "failed to assert wrapper resets: %pe\n",
 			 ERR_PTR(ret));
+	clk_bulk_disable_unprepare(ARRAY_SIZE(malibu->clks), malibu->clks);
 }
+
+static int malibu_dwc3_suspend(struct device *dev)
+{
+	struct malibu_dwc3 *malibu = dev_get_drvdata(dev);
+	int ret;
+
+	guard(mutex)(&malibu_dwc3_role_lock);
+	if (malibu->role_switch) {
+		ret = malibu_dwc3_disconnect(malibu);
+		if (ret) {
+			/* This device is not resumed when its suspend fails. */
+			if (malibu->role == USB_ROLE_DEVICE)
+				malibu_dwc3_apply_role(malibu, USB_ROLE_DEVICE);
+			return ret;
+		}
+	}
+	malibu->suspended = true;
+	malibu_dwc3_power_off(malibu);
+	return 0;
+}
+
+static int malibu_dwc3_resume(struct device *dev)
+{
+	struct malibu_dwc3 *malibu = dev_get_drvdata(dev);
+	int ret;
+
+	guard(mutex)(&malibu_dwc3_role_lock);
+	ret = malibu_dwc3_power_on(malibu);
+	if (ret)
+		return ret;
+	malibu->suspended = false;
+
+	/*
+	 * Keep the wrapper on if this fails: the DWC3 child resumes next and uses
+	 * its registers. The next role request tries again.
+	 */
+	if (malibu->role_switch && malibu->role == USB_ROLE_DEVICE)
+		return malibu_dwc3_apply_role(malibu, USB_ROLE_DEVICE);
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(malibu_dwc3_pm_ops, malibu_dwc3_suspend, malibu_dwc3_resume);
 
 static int malibu_dwc3_probe(struct platform_device *pdev)
 {
@@ -262,8 +364,6 @@ static int malibu_dwc3_probe(struct platform_device *pdev)
 	struct dev_pm_domain_list *domains;
 	struct malibu_dwc3 *malibu;
 	struct resource *res;
-	void __iomem *top;
-	u32 value;
 	bool role_routing;
 	int ret;
 
@@ -275,6 +375,7 @@ static int malibu_dwc3_probe(struct platform_device *pdev)
 	if (!malibu)
 		return -ENOMEM;
 	malibu->dev = dev;
+	platform_set_drvdata(pdev, malibu);
 
 	role_routing = of_property_read_bool(dev->of_node, "usb-role-switch");
 	if (role_routing) {
@@ -283,10 +384,10 @@ static int malibu_dwc3_probe(struct platform_device *pdev)
 			return ret;
 	}
 
-	top = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
-	if (IS_ERR(top))
-		return PTR_ERR(top);
-	if (resource_size(res) < MALIBU_USB_TOP_CFG1 + sizeof(value))
+	malibu->top = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
+	if (IS_ERR(malibu->top))
+		return PTR_ERR(malibu->top);
+	if (resource_size(res) < MALIBU_USB_TOP_CFG1 + sizeof(u32))
 		return dev_err_probe(dev, -EINVAL, "USB top register range is too small\n");
 
 	malibu->clks[0].id = "non-sticky";
@@ -324,25 +425,12 @@ static int malibu_dwc3_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	value = readl(top + MALIBU_USB_TOP_CFG1);
-	writel(value | MALIBU_USB_TOP_CFG1_USB2_ONLY, top + MALIBU_USB_TOP_CFG1);
-
-	ret = clk_bulk_prepare_enable(ARRAY_SIZE(malibu->clks), malibu->clks);
-	if (ret)
-		return dev_err_probe(dev, ret, "failed to enable wrapper clocks\n");
-	ret = devm_add_action_or_reset(dev, malibu_dwc3_disable_clks, malibu);
+	ret = malibu_dwc3_power_on(malibu);
 	if (ret)
 		return ret;
-
-	ret = reset_control_bulk_deassert(ARRAY_SIZE(malibu->resets), malibu->resets);
-	if (ret)
-		return dev_err_probe(dev, ret, "failed to release wrapper resets\n");
-	ret = devm_add_action_or_reset(dev, malibu_dwc3_assert_resets, malibu);
+	ret = devm_add_action_or_reset(dev, malibu_dwc3_power_off, malibu);
 	if (ret)
 		return ret;
-
-	if (!(readl(top + MALIBU_USB_TOP_CFG1) & MALIBU_USB_TOP_CFG1_USB2_ONLY))
-		return dev_err_probe(dev, -EIO, "USB2-only mode did not latch\n");
 
 	/* The child PHY accesses its configuration registers via the USB2 APB. */
 	ret = devm_of_platform_populate(dev);
@@ -364,6 +452,7 @@ static struct platform_driver malibu_dwc3_driver = {
 	.driver = {
 		.name = "dwc3-google-malibu",
 		.of_match_table = malibu_dwc3_of_match,
+		.pm = pm_sleep_ptr(&malibu_dwc3_pm_ops),
 	},
 };
 module_platform_driver(malibu_dwc3_driver);
