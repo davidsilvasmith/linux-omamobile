@@ -3389,6 +3389,132 @@ static void ufshcd_put_dev_mgmt_cmd(struct scsi_cmnd *cmd)
 }
 
 /*
+ * The synchronous issuer keeps this tracker and its command alive until all
+ * admitted SDB callbacks and abort waiters leave. Unlike command-private data,
+ * it may be touched after scsi_done() without racing the caller's command put.
+ * All fields except the completion internals use outstanding_lock.
+ */
+struct ufshcd_sdb_query {
+	struct completion callbacks_idle;
+	struct completion users_idle;
+	struct scsi_cmnd *cmd;
+	unsigned int tag;
+	unsigned int callbacks;
+	unsigned int users;
+	bool claimed;
+	bool closed;
+	bool owner_done;
+};
+
+static bool ufshcd_sdb_query_register(struct ufs_hba *hba,
+				      struct ufshcd_sdb_query *query,
+				      struct scsi_cmnd *cmd, unsigned int tag)
+{
+	unsigned long flags;
+	bool registered = false;
+
+	lockdep_assert_held(&hba->dev_cmd.lock);
+	*query = (struct ufshcd_sdb_query) { .cmd = cmd, .tag = tag };
+	init_completion(&query->callbacks_idle);
+	init_completion(&query->users_idle);
+	complete_all(&query->callbacks_idle);
+	complete_all(&query->users_idle);
+
+	spin_lock_irqsave(&hba->outstanding_lock, flags);
+	if (!hba->dev_cmd.sdb_query) {
+		hba->dev_cmd.sdb_query = query;
+		registered = true;
+	}
+	spin_unlock_irqrestore(&hba->outstanding_lock, flags);
+	return registered;
+}
+
+/* Called under the same lock that makes a completed bit invisible. */
+static struct ufshcd_sdb_query *
+ufshcd_sdb_query_claim(struct ufs_hba *hba, unsigned long *completed)
+{
+	struct ufshcd_sdb_query *query = hba->dev_cmd.sdb_query;
+
+	lockdep_assert_held(&hba->outstanding_lock);
+	if (!query || !test_bit(query->tag, completed))
+		return NULL;
+	if (query->closed) {
+		__clear_bit(query->tag, completed);
+		return NULL;
+	}
+
+	if (!query->callbacks++)
+		reinit_completion(&query->callbacks_idle);
+	if (!query->users++)
+		reinit_completion(&query->users_idle);
+	query->claimed = true;
+	return query;
+}
+
+static void ufshcd_sdb_query_put(struct ufs_hba *hba,
+				 struct ufshcd_sdb_query *query, bool callback)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&hba->outstanding_lock, flags);
+	if (WARN_ON_ONCE(!query->users || (callback && !query->callbacks)))
+		goto unlock;
+	if (callback && !--query->callbacks)
+		complete_all(&query->callbacks_idle);
+	if (!--query->users)
+		complete_all(&query->users_idle);
+
+unlock:
+	/* No query access after this unlock: the issuer may leave its stack. */
+	spin_unlock_irqrestore(&hba->outstanding_lock, flags);
+}
+
+static void ufshcd_sdb_query_finish(struct ufs_hba *hba,
+				    struct ufshcd_sdb_query *query)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&hba->outstanding_lock, flags);
+	query->closed = true;
+	query->owner_done = true;
+	spin_unlock_irqrestore(&hba->outstanding_lock, flags);
+	wait_for_completion(&query->users_idle);
+	/* Join the last put's wakeup as well as its zero-count publication. */
+	spin_lock_irqsave(&hba->outstanding_lock, flags);
+	hba->dev_cmd.sdb_query = NULL;
+	spin_unlock_irqrestore(&hba->outstanding_lock, flags);
+}
+
+/*
+ * Only a matching CQ claim or our successful clear winner can qualify.
+ * A sleeping abort caller joins outside the claim lock, before generic SCSI
+ * abort work publishes DID_TIME_OUT and runs its existing finish path.
+ */
+static bool ufshcd_sdb_query_abort(struct ufs_hba *hba, struct scsi_cmnd *cmd,
+				   bool cleared)
+{
+	struct ufshcd_sdb_query *query;
+	unsigned long flags;
+
+	spin_lock_irqsave(&hba->outstanding_lock, flags);
+	query = hba->dev_cmd.sdb_query;
+	if (!query || query->cmd != cmd || query->owner_done ||
+	    query->tag != scsi_cmd_to_rq(cmd)->tag ||
+	    (!cleared && !query->claimed)) {
+		spin_unlock_irqrestore(&hba->outstanding_lock, flags);
+		return false;
+	}
+	query->closed = true;
+	if (!query->users++)
+		reinit_completion(&query->users_idle);
+	spin_unlock_irqrestore(&hba->outstanding_lock, flags);
+
+	wait_for_completion(&query->callbacks_idle);
+	ufshcd_sdb_query_put(hba, query, false);
+	return true;
+}
+
+/*
  * Return: 0 upon success; > 0 in case the UFS device reported an OCS error;
  * < 0 if another error occurred.
  */
@@ -3397,10 +3523,16 @@ static int ufshcd_issue_dev_cmd(struct ufs_hba *hba, struct scsi_cmnd *cmd,
 {
 	struct ufshcd_lrb *lrbp = scsi_cmd_priv(cmd);
 	struct request *rq = scsi_cmd_to_rq(cmd);
+	struct ufshcd_sdb_query query;
+	bool sdb = !hba->mcq_enabled;
 	blk_status_t sts;
 
+	if (sdb && !ufshcd_sdb_query_register(hba, &query, cmd, tag))
+		return -EBUSY;
 	rq->timeout = timeout;
 	sts = blk_execute_rq(rq, true);
+	if (sdb)
+		ufshcd_sdb_query_finish(hba, &query);
 	if (sts != BLK_STS_OK)
 		return blk_status_to_errno(sts);
 	return lrbp->utr_descriptor_ptr->header.ocs;
@@ -6020,14 +6152,23 @@ void ufshcd_compl_one_cqe(struct ufs_hba *hba, int task_tag,
  * __ufshcd_transfer_req_compl - handle SCSI and query command completion
  * @hba: per adapter instance
  * @completed_reqs: bitmask that indicates which requests to complete
+ * @query: preclaimed SDB query callback lease, or NULL
  */
 static void __ufshcd_transfer_req_compl(struct ufs_hba *hba,
-					unsigned long completed_reqs)
+					unsigned long completed_reqs,
+					struct ufshcd_sdb_query *query)
 {
 	int tag;
 
-	for_each_set_bit(tag, &completed_reqs, hba->nutrs)
+	for_each_set_bit(tag, &completed_reqs, hba->nutrs) {
 		ufshcd_compl_one_cqe(hba, tag, NULL);
+		if (query && tag == query->tag) {
+			struct ufshcd_sdb_query *done = query;
+
+			query = NULL;
+			ufshcd_sdb_query_put(hba, done, true);
+		}
+	}
 }
 
 /* Any value that is not an existing queue number is fine for this constant. */
@@ -6060,6 +6201,7 @@ static int ufshcd_poll(struct Scsi_Host *shost, unsigned int queue_num)
 	unsigned long completed_reqs, flags;
 	u32 tr_doorbell;
 	struct ufs_hw_queue *hwq;
+	struct ufshcd_sdb_query *query;
 
 	if (hba->mcq_enabled) {
 		hwq = &hba->uhq[queue_num];
@@ -6077,11 +6219,12 @@ static int ufshcd_poll(struct Scsi_Host *shost, unsigned int queue_num)
 		/* Do not complete polled requests from interrupt context. */
 		ufshcd_clear_polled(hba, &completed_reqs);
 	}
+	query = ufshcd_sdb_query_claim(hba, &completed_reqs);
 	hba->outstanding_reqs &= ~completed_reqs;
 	spin_unlock_irqrestore(&hba->outstanding_lock, flags);
 
 	if (completed_reqs)
-		__ufshcd_transfer_req_compl(hba, completed_reqs);
+		__ufshcd_transfer_req_compl(hba, completed_reqs, query);
 
 	return completed_reqs != 0;
 }
@@ -8148,7 +8291,13 @@ static int ufshcd_abort(struct scsi_cmnd *cmd)
 	if (!hba->mcq_enabled) {
 		reg = ufshcd_readl(hba, REG_UTP_TRANSFER_REQ_DOOR_BELL);
 		if (!test_bit(tag, &hba->outstanding_reqs)) {
-			/* If command is already aborted/completed, return FAILED. */
+			if (blk_mq_is_reserved_rq(rq) &&
+			    lrbp->lun != UFS_UPIU_UFS_DEVICE_WLUN &&
+			    ufshcd_sdb_query_abort(hba, cmd, false)) {
+				err = SUCCESS;
+				goto release;
+			}
+			/* An unknown absent bit is not callback retirement. */
 			dev_err(hba->dev,
 				"%s: cmd at tag %d already completed, outstanding=0x%lx, doorbell=0x%x\n",
 				__func__, tag, hba->outstanding_reqs, reg);
@@ -8185,7 +8334,24 @@ static int ufshcd_abort(struct scsi_cmnd *cmd)
 		dev_err(hba->dev,
 		"%s: cmd was completed, but without a notifying intr, tag = %d",
 		__func__, tag);
-		__ufshcd_transfer_req_compl(hba, 1UL << tag);
+		if (blk_mq_is_reserved_rq(rq)) {
+			struct ufshcd_sdb_query *query;
+			unsigned long completed;
+
+			spin_lock_irqsave(&hba->outstanding_lock, flags);
+			completed = hba->outstanding_reqs & (1UL << tag);
+			query = ufshcd_sdb_query_claim(hba, &completed);
+			hba->outstanding_reqs &= ~completed;
+			spin_unlock_irqrestore(&hba->outstanding_lock, flags);
+			if (completed)
+				__ufshcd_transfer_req_compl(hba, completed, query);
+			/* The direct callback has returned before joining it. */
+			if (lrbp->lun != UFS_UPIU_UFS_DEVICE_WLUN &&
+			    ufshcd_sdb_query_abort(hba, cmd, false))
+				err = SUCCESS;
+		} else {
+			__ufshcd_transfer_req_compl(hba, 1UL << tag, NULL);
+		}
 		goto release;
 	}
 
@@ -8239,10 +8405,14 @@ static int ufshcd_abort(struct scsi_cmnd *cmd)
 	outstanding = __test_and_clear_bit(tag, &hba->outstanding_reqs);
 	spin_unlock_irqrestore(&hba->outstanding_lock, flags);
 
-	if (outstanding && ufshcd_is_scsi_cmd(cmd))
-		ufshcd_release_scsi_cmd(hba, cmd);
-
-	err = SUCCESS;
+	if (blk_mq_is_reserved_rq(rq)) {
+		err = ufshcd_sdb_query_abort(hba, cmd, outstanding) ?
+			SUCCESS : FAILED;
+	} else {
+		if (outstanding)
+			ufshcd_release_scsi_cmd(hba, cmd);
+		err = SUCCESS;
+	}
 
 release:
 	/* Matches the ufshcd_hold() call at the start of this function. */

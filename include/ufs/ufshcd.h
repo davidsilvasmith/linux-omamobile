@@ -230,18 +230,22 @@ struct ufs_query {
 	struct ufs_query_res response;
 };
 
+struct ufshcd_sdb_query;
+
 /**
  * struct ufs_dev_cmd - all assosiated fields with device management commands
  * @type: device management command type - Query, NOP OUT
  * @lock: lock to allow one command at a time
  * @query: Device management query information
  * @tag: tag of the reserved request in use
+ * @sdb_query: stack-owned SDB callback tracker, protected by outstanding_lock
  */
 struct ufs_dev_cmd {
 	enum dev_cmd_type type;
 	struct mutex lock;
 	struct ufs_query query;
 	u8 tag;
+	struct ufshcd_sdb_query *sdb_query;
 };
 
 /**
