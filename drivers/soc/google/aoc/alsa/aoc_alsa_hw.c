@@ -227,6 +227,7 @@ static int aoc_audio_control(const char *cmd_channel, const uint8_t *cmd,
 	const u8 *tx_cmd = cmd;
 	int buffer_size = 1024;
 	struct timespec64 tv0, tv1;
+	ssize_t written;
 	int err, count;
 	unsigned long time_expired;
 	u16 raw_id;
@@ -287,8 +288,28 @@ static int aoc_audio_control(const char *cmd_channel, const uint8_t *cmd,
 		pr_debug("%d messages read for previous commands\n", count);
 
 	/* Sending cmd to AoC */
-	if ((aoc_service_write(dev, tx_cmd, cmd_size, NONBLOCKING)) != cmd_size) {
-		pr_err(ALSA_AOC_CMD " ERR: ring full - cmd id %#06x\n",
+	written = aoc_service_write(dev, tx_cmd, cmd_size, NONBLOCKING);
+	if (written < 0) {
+		u16 cmd_id = ((const struct CMD_HDR *)tx_cmd)->id;
+
+		if (written == -ENODEV)
+			pr_err_ratelimited(ALSA_AOC_CMD
+					   " ERR: AoC offline - cmd [%s] id %#06x\n",
+					   CMD_CHANNEL(dev), cmd_id);
+		else if (written == -EAGAIN)
+			pr_err(ALSA_AOC_CMD " ERR: ring full - cmd id %#06x\n",
+			       cmd_id);
+		else
+			pr_err_ratelimited(ALSA_AOC_CMD
+					   " ERR: write failed (%zd) - cmd [%s] id %#06x\n",
+					   written, CMD_CHANNEL(dev), cmd_id);
+		err = written;
+		goto exit;
+	}
+	if ((size_t)written != cmd_size) {
+		pr_err(ALSA_AOC_CMD
+		       " ERR: short write (%zd/%zu) - cmd [%s] id %#06x\n",
+		       written, cmd_size, CMD_CHANNEL(dev),
 		       ((const struct CMD_HDR *)tx_cmd)->id);
 		err = -EAGAIN;
 		goto exit;
@@ -332,6 +353,8 @@ static int aoc_audio_control(const char *cmd_channel, const uint8_t *cmd,
 		print_hex_dump(KERN_ERR, ALSA_AOC_CMD " :mem ",
 			       DUMP_PREFIX_OFFSET, 16, 1, tx_cmd, cmd_size, false);
 		aoc_trigger_watchdog(reset_reason);
+		err = -EAGAIN;
+		goto exit;
 	} else if (err == 4) {
 		pr_err(ALSA_AOC_CMD " ERR:%#x - cmd [%s] id %#06x\n",
 		       *(uint32_t *)buffer, CMD_CHANNEL(dev),
@@ -346,6 +369,7 @@ static int aoc_audio_control(const char *cmd_channel, const uint8_t *cmd,
 
 	if (response != NULL)
 		memcpy(response, buffer, cmd_size);
+	err = 0;
 
 exit:
 	kfree(tx_alloc);
@@ -354,7 +378,7 @@ exit:
 
 	mutex_unlock(&chip->audio_cmd_chan_mutex);
 
-	return err < 1 ? -EAGAIN : 0;
+	return err;
 }
 
 static int aoc_audio_control_simple_cmd(const char *cmd_channel, int cmd_id, struct aoc_chip *chip)
