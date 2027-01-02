@@ -2228,6 +2228,19 @@ void aoc_trigger_watchdog(const char *reason)
 	if (!prvdata)
 		return;
 
+	/*
+	 * Firmware-managed AoCs have no ramdump or SSR restart path (see
+	 * aoc_watchdog()). Latching AOC_STATE_SSR on an AP-side command
+	 * timeout would permanently wedge all AoC services until reboot, so
+	 * log the timeout and keep AoC online.
+	 */
+	if (prvdata->soc->firmware_managed_mmu) {
+		dev_warn_ratelimited(prvdata->dev,
+				     "AP watchdog (%s) ignored: no SSR restart\n",
+				     reason ? reason : "unknown");
+		return;
+	}
+
 	if (work_busy(&prvdata->watchdog_work))
 		return;
 

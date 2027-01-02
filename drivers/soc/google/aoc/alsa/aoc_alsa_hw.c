@@ -353,7 +353,7 @@ static int aoc_audio_control(const char *cmd_channel, const uint8_t *cmd,
 		print_hex_dump(KERN_ERR, ALSA_AOC_CMD " :mem ",
 			       DUMP_PREFIX_OFFSET, 16, 1, tx_cmd, cmd_size, false);
 		aoc_trigger_watchdog(reset_reason);
-		err = -EAGAIN;
+		err = -ETIMEDOUT;
 		goto exit;
 	} else if (err == 4) {
 		pr_err(ALSA_AOC_CMD " ERR:%#x - cmd [%s] id %#06x\n",
