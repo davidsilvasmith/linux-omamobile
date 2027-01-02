@@ -452,14 +452,28 @@ bool brcmf_feat_is_quirk_enabled(struct brcmf_if *ifp,
 	return (ifp->drvr->chip_quirks & BIT(quirk));
 }
 
+static bool brcmf_kodiak_enable_6g_sae;
+module_param_named(kodiak_enable_6g_sae, brcmf_kodiak_enable_6g_sae,
+		   bool, 0444);
+MODULE_PARM_DESC(kodiak_enable_6g_sae,
+		 "Opt-in 6 GHz and external SAE on Malibu Kodiak BCM4390 (default: false)");
+
 bool brcmf_feat_6g_sae_board(struct brcmf_pub *drvr)
 {
 	/*
 	 * 6 GHz and external SAE have run on the Pixel 10a's BCM4383 only.
 	 * Other boards with this chip (the Pixel 9a and 8a among them) keep
 	 * 2.4 and 5 GHz and the firmware's own SAE until they have run it.
+	 * Google Malibu Kodiak (BCM4390) requires explicit opt-in via the
+	 * kodiak_enable_6g_sae module parameter so default behaviour stays
+	 * unchanged for A/B hardware testing.
 	 */
-	return drvr->bus_if->chip == BRCM_CC_4383_CHIP_ID &&
-	       of_machine_is_compatible("google,zumapro-stallion");
+	if (drvr->bus_if->chip == BRCM_CC_4383_CHIP_ID &&
+	    of_machine_is_compatible("google,zumapro-stallion"))
+		return true;
+
+	return brcmf_kodiak_enable_6g_sae &&
+	       drvr->bus_if->chip == BRCM_CC_4390_CHIP_ID &&
+	       of_machine_is_compatible("google,malibu-kodiak");
 }
 BRCMF_EXPORT_SYMBOL_GPL(brcmf_feat_6g_sae_board);
