@@ -545,16 +545,19 @@ static int cs40l26_dsp_post_run(struct cs_dsp *dsp)
 	if (ret)
 		return ret;
 
-	ret = cs40l26_lbst_short_test(cs40l26);
-	if (ret)
-		return ret;
+	/* Later revisions do not have the A1 errata */
+	if (cs40l26->revid < CS40L26_REVID_B2) {
+		ret = cs40l26_lbst_short_test(cs40l26);
+		if (ret)
+			return ret;
 
-	ret = cs_dsp_wseq_multi_write(dsp, &cs40l26->wseqs[CS40L26_PSEQ],
-				      cs40l26_a1_errata,
-				      ARRAY_SIZE(cs40l26_a1_errata),
-				      CS_DSP_WSEQ_FULL, false);
-	if (ret)
-		return ret;
+		ret = cs_dsp_wseq_multi_write(dsp, &cs40l26->wseqs[CS40L26_PSEQ],
+					      cs40l26_a1_errata,
+					      ARRAY_SIZE(cs40l26_a1_errata),
+					      CS_DSP_WSEQ_FULL, false);
+		if (ret)
+			return ret;
+	}
 
 	/* Start the RAM firmware */
 	ret = regmap_write(regmap, CS40L26_CCM_CORE_CONTROL, CS40L26_CCM_CORE_RESET);
