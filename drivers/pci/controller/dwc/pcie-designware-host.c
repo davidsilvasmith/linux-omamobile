@@ -44,6 +44,8 @@ static bool dw_pcie_init_dev_msi_info(struct device *dev, struct irq_domain *dom
 #else
 	info->chip->irq_ack = irq_chip_ack_parent;
 #endif
+	info->chip->flags |= IRQCHIP_SKIP_SET_WAKE;
+
 	return true;
 }
 
