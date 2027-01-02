@@ -52,6 +52,7 @@ static int ufs_hwmon_read(struct device *dev, enum hwmon_sensor_types type, u32 
 {
 	struct ufs_hwmon_data *data = dev_get_drvdata(dev);
 	struct ufs_hba *hba = data->hba;
+	u8 mask;
 	int err;
 
 	down(&hba->host_sem);
@@ -61,11 +62,17 @@ static int ufs_hwmon_read(struct device *dev, enum hwmon_sensor_types type, u32 
 		return -EBUSY;
 	}
 
+	mask = READ_ONCE(data->mask);
+	if (!mask) {
+		up(&hba->host_sem);
+		return -ENODATA;
+	}
+
 	ufshcd_rpm_get_sync(hba);
 
 	switch (attr) {
 	case hwmon_temp_enable:
-		err = ufs_read_temp_enable(hba, data->mask, val);
+		err = ufs_read_temp_enable(hba, mask, val);
 
 		break;
 	case hwmon_temp_crit:
@@ -98,6 +105,7 @@ static int ufs_hwmon_write(struct device *dev, enum hwmon_sensor_types type, u32
 {
 	struct ufs_hwmon_data *data = dev_get_drvdata(dev);
 	struct ufs_hba *hba = data->hba;
+	u8 mask;
 	int err;
 
 	if (attr != hwmon_temp_enable)
@@ -113,10 +121,16 @@ static int ufs_hwmon_write(struct device *dev, enum hwmon_sensor_types type, u32
 		return -EBUSY;
 	}
 
+	mask = READ_ONCE(data->mask);
+	if (!mask) {
+		up(&hba->host_sem);
+		return -EOPNOTSUPP;
+	}
+
 	ufshcd_rpm_get_sync(hba);
 
 	if (val == 1)
-		err = ufshcd_update_ee_usr_mask(hba, MASK_EE_URGENT_TEMP, 0);
+		err = ufshcd_update_ee_usr_mask(hba, mask, MASK_EE_URGENT_TEMP);
 	else
 		err = ufshcd_update_ee_usr_mask(hba, 0, MASK_EE_URGENT_TEMP);
 
@@ -169,7 +183,12 @@ void ufs_hwmon_probe(struct ufs_hba *hba, u8 mask)
 	struct ufs_hwmon_data *data;
 	struct device *hwmon;
 
-	if (hba->hwmon_device)
+	if (hba->hwmon_device) {
+		data = dev_get_drvdata(hba->hwmon_device);
+		WRITE_ONCE(data->mask, mask);
+		return;
+	}
+	if (!mask)
 		return;
 
 	data = kzalloc_obj(*data);
@@ -205,12 +224,19 @@ void ufs_hwmon_remove(struct ufs_hba *hba)
 
 void ufs_hwmon_notify_event(struct ufs_hba *hba, u8 ee_mask)
 {
-	if (!hba->hwmon_device)
+	/* Pair with probe release; EEH does not hold host_sem. */
+	struct device *hwmon = smp_load_acquire(&hba->hwmon_device);
+	struct ufs_hwmon_data *data;
+
+	if (!hwmon)
 		return;
 
+	data = dev_get_drvdata(hwmon);
+	ee_mask &= READ_ONCE(data->mask);
+
 	if (ee_mask & MASK_EE_TOO_HIGH_TEMP)
-		hwmon_notify_event(hba->hwmon_device, hwmon_temp, hwmon_temp_max_alarm, 0);
+		hwmon_notify_event(hwmon, hwmon_temp, hwmon_temp_max_alarm, 0);
 
 	if (ee_mask & MASK_EE_TOO_LOW_TEMP)
-		hwmon_notify_event(hba->hwmon_device, hwmon_temp, hwmon_temp_min_alarm, 0);
+		hwmon_notify_event(hwmon, hwmon_temp, hwmon_temp_min_alarm, 0);
 }

@@ -8695,7 +8695,7 @@ static void ufshcd_temp_notif_probe(struct ufs_hba *hba, const u8 *desc_buf)
 	u8 mask = 0;
 
 	if (!(hba->caps & UFSHCD_CAP_TEMP_NOTIF) || dev_info->wspecversion < 0x300)
-		return;
+		goto out;
 
 	ext_ufs_feature = get_unaligned_be32(desc_buf + DEVICE_DESC_PARAM_EXT_UFS_FEATURE_SUP);
 
@@ -8705,10 +8705,11 @@ static void ufshcd_temp_notif_probe(struct ufs_hba *hba, const u8 *desc_buf)
 	if (ext_ufs_feature & UFS_DEV_HIGH_TEMP_NOTIF)
 		mask |= MASK_EE_TOO_HIGH_TEMP;
 
-	if (mask) {
+	if (mask)
 		ufshcd_enable_ee(hba, mask);
-		ufs_hwmon_probe(hba, mask);
-	}
+out:
+	/* Retain the registration, but refresh withdrawn capabilities too. */
+	ufs_hwmon_probe(hba, mask);
 }
 
 static void ufshcd_device_lvl_exception_probe(struct ufs_hba *hba, u8 *desc_buf)
