@@ -713,8 +713,12 @@ static int max77779_parse_model(struct max77779_battery *battery)
 /* Battery current in uA from the gauge's raw register, positive while charging */
 static int max77779_current_ua(struct max77779_battery *battery, u32 raw, int *ua)
 {
-	s64 ibat = div_s64((s64)(s16)raw * 1562500, battery->rsense);
+	s64 ibat;
 
+	if (!battery->rsense)
+		return -ENODATA;
+
+	ibat = div_s64((s64)(s16)raw * 1562500, battery->rsense);
 	if (ibat > INT_MAX || ibat < INT_MIN)
 		return -ERANGE;
 	*ua = ibat;
@@ -726,6 +730,7 @@ static int max77779_get_property(struct power_supply *supply,
 				 union power_supply_propval *value)
 {
 	struct max77779_battery *battery = power_supply_get_drvdata(supply);
+	s64 power;
 	u64 charge;
 	int ibat;
 	u32 status, raw;
@@ -776,8 +781,11 @@ static int max77779_get_property(struct power_supply *supply,
 		ret = regmap_read(battery->map, MAX77779_VCELL, &reg);
 		if (ret)
 			return ret;
-		value->intval = div_s64((s64)ibat * div_u64((u64)reg * 78125, 1000),
-					1000000);
+		power = div_s64((s64)ibat * (s64)div_u64((u64)reg * 78125, 1000),
+				1000000);
+		if (power > INT_MAX || power < INT_MIN)
+			return -ERANGE;
+		value->intval = power;
 		return 0;
 	case POWER_SUPPLY_PROP_CAPACITY:
 		reg = MAX77779_REPSOC;
