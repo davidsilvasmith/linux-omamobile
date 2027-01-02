@@ -10120,6 +10120,9 @@ out:
 
 static void ufshcd_hba_exit(struct ufs_hba *hba)
 {
+	/* Empty on synchronous failure before async scan was scheduled. */
+	async_synchronize_full_domain(&hba->async_scan_domain);
+
 	if (hba->is_powered) {
 		ufshcd_pm_qos_exit(hba);
 		ufshcd_exit_clk_scaling(hba);
@@ -11001,6 +11004,9 @@ static void ufshcd_wl_shutdown(struct scsi_device *sdev)
  */
 void ufshcd_remove(struct ufs_hba *hba)
 {
+	/* Probe/remove serialization closes scheduling before this scoped join. */
+	async_synchronize_full_domain(&hba->async_scan_domain);
+
 	if (hba->ufs_device_wlun)
 		ufshcd_rpm_get_sync(hba);
 	ufs_hwmon_remove(hba);
@@ -11095,6 +11101,13 @@ static void ufshcd_devres_release(void *host)
 	scsi_host_put(host);
 }
 
+static void ufshcd_async_scan_domain_init(struct ufs_hba *hba)
+{
+	INIT_LIST_HEAD(&hba->async_scan_domain.pending);
+	/* Preserve participation in wait_for_device_probe() global waits. */
+	hba->async_scan_domain.registered = 1;
+}
+
 /**
  * ufshcd_alloc_host - allocate Host Bus Adapter (HBA)
  * @dev: pointer to device handle
@@ -11136,6 +11149,7 @@ int ufshcd_alloc_host(struct device *dev, struct ufs_hba **hba_handle)
 	hba = shost_priv(host);
 	hba->host = host;
 	hba->dev = dev;
+	ufshcd_async_scan_domain_init(hba);
 	hba->dev_ref_clk_freq = REF_CLK_FREQ_INVAL;
 	hba->nop_out_timeout = NOP_OUT_TIMEOUT;
 	ufshcd_set_sg_entry_size(hba, sizeof(struct ufshcd_sg_entry));
@@ -11480,7 +11494,7 @@ initialized:
 	ufs_sysfs_add_nodes(hba->dev);
 	hba->dme_qos_sysfs_handle = sysfs_get_dirent(hba->dev->kobj.sd,
 						     "dme_qos_notification");
-	async_schedule(ufshcd_async_scan, hba);
+	async_schedule_domain(ufshcd_async_scan, hba, &hba->async_scan_domain);
 
 	device_enable_async_suspend(dev);
 	/*

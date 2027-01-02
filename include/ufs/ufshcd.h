@@ -12,6 +12,7 @@
 #ifndef _UFSHCD_H
 #define _UFSHCD_H
 
+#include <linux/async.h>
 #include <linux/bitfield.h>
 #include <linux/blk-crypto-profile.h>
 #include <linux/blk-mq.h>
@@ -1018,6 +1019,7 @@ enum ufshcd_mcq_opr {
  * @ee_ctrl_mutex: Used to serialize exception event information.
  * @is_powered: flag to check if HBA is powered
  * @shutting_down: flag to check if shutdown has been invoked
+ * @async_scan_domain: registered async domain joined before host teardown
  * @host_sem: semaphore used to serialize concurrent contexts
  * @eh_wq: Workqueue that eh_work works on
  * @eh_work: Worker to handle UFS errors that require s/w attention
@@ -1184,6 +1186,7 @@ struct ufs_hba {
 	struct mutex ee_ctrl_mutex;
 	bool is_powered;
 	bool shutting_down;
+	struct async_domain async_scan_domain;
 	struct semaphore host_sem;
 
 	/* Work Queues */
