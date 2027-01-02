@@ -169,6 +169,9 @@ void ufs_hwmon_probe(struct ufs_hba *hba, u8 mask)
 	struct ufs_hwmon_data *data;
 	struct device *hwmon;
 
+	if (hba->hwmon_device)
+		return;
+
 	data = kzalloc_obj(*data);
 	if (!data)
 		return;
@@ -183,7 +186,8 @@ void ufs_hwmon_probe(struct ufs_hba *hba, u8 mask)
 		return;
 	}
 
-	hba->hwmon_device = hwmon;
+	/* Pair with the EEH notifier's acquire of initialized data. */
+	smp_store_release(&hba->hwmon_device, hwmon);
 }
 
 void ufs_hwmon_remove(struct ufs_hba *hba)
